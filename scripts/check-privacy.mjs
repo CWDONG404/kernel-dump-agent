@@ -7,6 +7,14 @@ const index = split(git('ls-files', '--stage', '-z'))
 if (!index.length) throw new Error('请在已跟踪源码的 Git 工作区运行检查')
 const dirty = new Set(split(git('diff', '--name-only', '-z')))
 const issues = new Set()
+const knownKey = process.env.KIMI_API_KEY?.trim()
+const seen = new Set()
+function checkBlob(path, id) {
+  const pair = id + '\0' + path
+  if (seen.has(pair)) return
+  seen.add(pair)
+  check(path, git('cat-file', 'blob', id))
+}
 const issue = (path, what) => issues.add(path + ' · ' + what)
 const denyPath = /(?:^|\/)(?:\.env[^/]*|\.npmrc|(?:settings|session|credentials|auth|secrets?|dbgeng-runtime)\.json|(?:sessions|symbols|exports|coverage|node_modules|release|out|\.native-cache)\/)|\.(?:[m]?dmp|dump|zip|rar|cab|7z|exe|dll|pdb|etl|log|key|pfx|pem|p12|sqlite3?|bak|nupkg|map|bin|db|rtf)$/i
 const secretChecks = [
@@ -19,10 +27,11 @@ const secretChecks = [
   ['非示例邮箱', /[\w.+-]+@(?!(?:example\.(?:invalid|com|org)|users\.noreply\.github\.com)\b)[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/i]
 ]
 function check(path, data) {
+  if (knownKey && knownKey.length >= 8 && data.includes(knownKey)) issue(path, '包含本地模型凭据')
   if (denyPath.test(path)) return issue(path, '禁止提交诊断数据、私有配置和本地产物')
   if (data.length > 3 * 1024 * 1024) issue(path, '单文件超出检查范围')
-  if (/^docs\/images\/(?:overview|evidence|review)\.png$/.test(path)) {
-    if (data.readUInt32BE(0) !== 0x89504e47) return issue(path, '截图格式有误')
+  if (/^docs\/images\/(?:overview|evidence|review|loop|welcome)\.png$/.test(path)) {
+    if (data.length < 20 || !data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return issue(path, '截图格式有误')
     let pos = 8
     while (pos + 12 <= data.length) {
       const chunk = data.toString('ascii', pos + 4, pos + 8)
@@ -51,14 +60,30 @@ function check(path, data) {
 }
 
 for (const row of index) {
-  const [info, path] = row.split('\t')
+  const [info, path, extra] = row.split('\t')
   const [mode, id, stage] = info.split(' ')
-  if (!path || stage !== '0' || !['100644', '100755'].includes(mode)) {
+  if (!path || extra !== undefined || stage !== '0' || !['100644', '100755'].includes(mode)) {
     issue(path ?? '索引', '不接受链接、子模块或未合并文件')
     continue
   }
-  check(path, git('cat-file', 'blob', id))
+  checkBlob(path, id)
   if (dirty.has(path) && lstatSync(path, { throwIfNoEntry: false })?.isFile()) check(path, readFileSync(path))
+}
+if (process.argv.includes('--history')) {
+  const commits = git('rev-list', '--all').toString('utf8').trim().split(/\r?\n/).filter(Boolean)
+  for (const sha of commits) {
+    check('commit-' + sha.slice(0, 10), git('show', '--no-patch', '--format=%B', sha))
+    for (const row of split(git('ls-tree', '-r', '-z', sha))) {
+      const [info, path, extra] = row.split('\t')
+      const [mode, kind, id] = info.split(' ')
+      if (!path || extra !== undefined || !['100644', '100755'].includes(mode) || kind !== 'blob') {
+        issue(path ?? '历史记录', '历史中含链接、子模块或异常文件名')
+        continue
+      }
+      checkBlob(path, id)
+    }
+  }
+  console.log('已扫描 ' + commits.length + ' 条可达提交的说明与文件，共 ' + seen.size + ' 个不同的文件版本（含索引）。')
 }
 if (issues.size) {
   for (const text of issues) console.error(text)

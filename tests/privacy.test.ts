@@ -130,3 +130,23 @@ test('撤销当前授权立即失效，迟到的旧窗口关闭事件不能撤�
   gate.clear(last.previewId)
   assert.throws(() => gate.consume(ctx, last.previewId))
 })
+
+test('异常码与地址分开处理。只允许 0x3B 和 0x7E 的参数一还原 32 位异常码', () => {
+  for (const [content, code] of [
+    ['Bugcheck code 0000003B\nArguments 00000000`c0000005 ffff800012345678 ffffffff`c0000005 0', '0x3b'],
+    ['BugCheck 7E, {ffffffffc0000005, ffff800012345678, 0, 0}', '0x7e']
+  ]) {
+    const item = evidence({ content: content!, category: 'bugcheck', command: 'ReadBugCheckData' })
+    const safe = redactReportForExport(buildLocalReport('unit', fixedDump, [item]))
+    assert.equal(safe.bugcheck.code, code)
+    assert.equal(safe.bugcheck.parameters[0], '0xC0000005')
+    assert.equal(safe.bugcheck.parameters[1], '[ADDR_001]')
+    assert.match(safe.evidence[0]!.redactedContent, /0xC0000005/)
+    assert.doesNotMatch(JSON.stringify(safe), /ffff8000|ffffffff|00000000`/i)
+    const view = new ReviewConsent().preview(ctx, 'model', [item], undefined, 'loop')
+    assert.match(JSON.stringify(view.request), /0xC0000005/)
+    assert.doesNotMatch(JSON.stringify(view.request), /ffff8000|ffffffff|00000000`/i)
+  }
+  const item = evidence({ category: 'bugcheck', content: 'Bugcheck code 000000D1\nArguments ffffffffc0000005 2 0 ffff800012345678' })
+  assert.doesNotMatch(redactEvidence([item])[0]!.redactedContent, /C0000005/i)
+})

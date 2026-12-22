@@ -1,44 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  ArrowRight, ChevronDown, ChevronRight, CircleCheck, CircleX, CloudUpload, Database, Download,
-  FileBox, FlaskConical, FolderOpen, HardDrive, History, Layers3, LoaderCircle, LockKeyhole, Menu,
-  Monitor, Search, Settings2, ShieldCheck, Check, Trash2, X
+  ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleX, CloudUpload, Database, Download,
+  FileBox, FlaskConical, FolderOpen, HardDrive, History, LoaderCircle, Menu, PanelLeftClose,
+  Monitor, Search, Settings2, ShieldCheck, Check, Trash2, X, Workflow, PanelLeftOpen
 } from 'lucide-react'
-import type { AppSettings, ProviderPublicState, SessionIndex, SessionSummary } from '../../shared/contracts'
+import type { AppSettings, ProviderPublicState, ReviewMode, SessionIndex, SessionSummary } from '../../shared/contracts'
 import { EXAMPLE_ID } from '../../shared/constants'
-import { Dialog, ExportDialog, ReviewDialog, SettingsDialog } from './Dialogs'
+import { Dialog, ExportDialog, SettingsDialog } from './Dialogs'
+import { ReviewDialog } from './ReviewDialog'
+import { Mark, Welcome } from './Welcome'
 import { ReportView } from './ReportView'
-import { api, describeError, isActive, sizeOf, stamp, states, stopCode, type Pane } from './ui'
+import { api, describeError, isActive, lastReviewProblem, sizeOf, stamp, states, stopCode, type Pane } from './ui'
 
 type Popup = 'settings' | 'export' | 'review' | 'delete'
 type AsyncAction = () => Promise<void>
 const tabs = { overview: '诊断概览', evidence: '调试证据', activity: '分析记录' } as const
-
-function Mark() {
-  return <svg className="mark" width="30" height="30" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-    <path d="m2 21 14 7 14-7v4l-14 7-14-7z" fill="#5673de"/>
-    <path d="m2 13 14 7 14-7v5l-14 7-14-7z" fill="#7c9eff"/>
-    <path d="m2 7.5 14-7 14 7-14 7z" fill="#aac5ff"/>
-    <path d="m2 7.5 14 7 14-7V11l-14 7-14-7z" fill="#7393f4"/>
-  </svg>
-}
-
-function Welcome({ open, example, disabled }: { open: () => void; example: () => void; disabled: boolean }) {
-  return <main className="welcome">
-    <div className="welcome-box">
-      <div className="dropzone">
-        <div className="drop-mark"><FileBox strokeWidth={1.35}/></div>
-        <h1>打开内核转储</h1>
-        <p>将 Windows x64 内核转储文件拖到窗口，或从本机选择。</p>
-        <button className="primary" disabled={disabled} onClick={open}><FolderOpen/>选择 .dmp 文件</button>
-        <small><LockKeyhole/>默认离线分析 · 无需 API Key</small>
-      </div>
-      <button className="sample-link" onClick={example} data-action="welcome-demo">
-        <FlaskConical/><span><b>试读一份睡眠唤醒故障报告</b>
-          <small>0x9F · 合成示例 · 不写入历史记录</small></span><ArrowRight/></button>
-    </div>
-  </main>
-}
 
 export function App() {
   const [sessions, setSessions] = useState<SessionIndex[]>([])
@@ -51,6 +27,9 @@ export function App() {
   const [notice, setNotice] = useState<{ text: string; error?: boolean }>()
   const [drag, setDrag] = useState(false)
   const [drawer, setDrawer] = useState(false)
+  const [compact, setCompact] = useState(false)
+  const [resume, setResume] = useState<{ ids: string[]; mode: ReviewMode }>()
+  const [localView, setLocalView] = useState(false)
   const [opening, setOpening] = useState(false)
   const currentId = useRef('')
   const request = useRef(0)
@@ -60,7 +39,13 @@ export function App() {
   const running = !!session && isActive(session.state)
   const busy = !!active || running || opening
   const synthetic = session?.id === EXAMPLE_ID
-  const configured = providers.find(p => p.id === settings?.selectedProviderId)?.configured
+  const provider = providers.find(p => p.id === settings?.selectedProviderId)
+  const hasCompare = !!session?.localAssessment && session.report?.source === 'kimi'
+  const report = hasCompare && localView && session?.report
+    ? { ...session.report, ...session.localAssessment!, source: 'local' as const, apiUsage: undefined, review: undefined }
+    : session?.report
+  const issue = session && lastReviewProblem(session)
+  const browse = () => { setResume(undefined); setDrawer(false); setPopup('review') }
   const search = filter.toLowerCase().trim()
   const visible = sessions.filter(item => [item.fileName, item.stopCode, states[item.state]]
     .some(field => field?.toLowerCase().includes(search)))
@@ -84,8 +69,11 @@ export function App() {
 
   function select(id: string) {
     setDrawer(false)
+    setNotice(undefined)
     if (currentId.current === id && session?.id === id) return
     currentId.current = id
+    setResume(undefined)
+    setLocalView(false)
     setPane('overview')
     setSession(null)
     run(() => load(id))
@@ -119,12 +107,15 @@ export function App() {
   const open = useCallback(async (path?: string) => {
     if (busy || popup) return
     setOpening(true)
+    setNotice(undefined)
     setDrawer(false)
     try {
       const file = path || await api.selectDump()
       if (!file) return
       const created = await api.startAnalysis(file)
       currentId.current = created.id
+      setLocalView(false)
+      setResume(undefined)
       setSession(created)
       setPane('overview')
       setFilter('')
@@ -160,11 +151,19 @@ export function App() {
   }
   const exportFile = async (format: 'html' | 'json') => {
     close()
-    if (session && await api.exportReport(session.id, format)) setNotice({ text: '已导出脱敏报告' })
+    if (session && await api.exportReport(session.id, format, report?.source)) setNotice({ text: '已导出脱敏报告' })
   }
-  const action = (name: Popup) => { setDrawer(false); setPopup(name) }
+  const action = (name: Popup) => { setResume(undefined); setDrawer(false); setPopup(name) }
+  const home = () => {
+    setNotice(undefined)
+    currentId.current = ''
+    request.current++
+    setSession(null)
+    setDrawer(false)
+    setResume(undefined)
+  }
 
-  return <div className="app-shell" onDragOver={e => {
+  return <div className={'app-shell' + (compact ? ' compact' : '')} onDragOver={e => {
     e.preventDefault()
     if (!popup && !busy && e.dataTransfer.types.includes('Files')) setDrag(true)
   }} onDragLeave={e => { if (!e.relatedTarget) setDrag(false) }} onDrop={e => {
@@ -181,17 +180,21 @@ export function App() {
   }}>
     {drawer && <button className="backdrop" aria-label="收起侧边栏" onClick={() => setDrawer(false)}/>}
     <aside className={'sidebar' + (drawer ? ' expanded' : '')}>
-      <header className="brand"><Mark/><span>Kernel Dump Agent</span></header>
+      <header className="brand">
+        <button title="回到首页" aria-label="回到首页" onClick={home}><Mark/>
+          <span>Kernel Dump<small>AGENT <i>PRO</i></small></span></button>
+        <button className="icon fold" title="收起侧边栏" aria-label="折叠导航" onClick={() => setCompact(true)}><PanelLeftClose/></button>
+      </header>
       <div className="nav-top">
-        <button className="primary open-dump" disabled={busy} onClick={newDump} title="打开转储 (Ctrl+O)">
-          <FolderOpen/><span>打开转储</span><kbd>Ctrl O</kbd></button>
+        <button className={(session ? 'primary' : 'secondary') + ' open-dump'} disabled={busy} onClick={newDump} title="打开转储 (Ctrl+O)">
+          <FolderOpen/><span>打开转储</span><kbd>Ctrl+O</kbd></button>
         <button className={'demo-entry' + (synthetic ? ' active' : '')} onClick={example} data-action="example" title="查看合成示例">
           <FlaskConical/><span>合成示例</span><ChevronRight/></button>
       </div>
       <nav aria-label="历史记录" className="history">
         <header><History/>历史记录 <span>{sessions.length}</span></header>
-        <label className="filter"><Search/><input type="search" aria-label="筛选历史记录"
-          placeholder="文件名或停止码" value={filter} onChange={e => setFilter(e.target.value)}/></label>
+        {(!!sessions.length || !!filter) && <label className="filter"><Search/><input type="search" aria-label="筛选历史记录"
+          placeholder="文件名或停止码" value={filter} onChange={e => setFilter(e.target.value)}/></label>}
         <div className="history-rows scroll">
           {visible.map(item => <button title={item.fileName} key={item.id} onClick={() => select(item.id)}
             className={'history-item' + (session?.id === item.id ? ' active' : '')}>
@@ -206,7 +209,7 @@ export function App() {
       </nav>
       <div className="nav-bottom">
         <div><Database/>调试符号<span>{settings?.symbolServerEnabled ? '按需联网' : '本机缓存'}</span></div>
-        <div><CloudUpload/>云端复核<span>{configured ? '已配置' : '未配置'}</span></div>
+        <div><CloudUpload/>云端复核<span>{provider?.configured ? provider.name.split(' ')[0] + ' 已配置' : '未配置'}</span></div>
         <button className="settings-button" data-action="settings" disabled={!settings || !providers.length}
           onClick={() => action('settings')}><Settings2/>分析设置<ChevronRight/></button>
       </div>
@@ -214,13 +217,14 @@ export function App() {
     <section className="workspace">
       <header className="work-head">
         <button aria-label="展开侧边栏" className="icon menu" onClick={() => setDrawer(true)}><Menu/></button>
+        <button aria-label="还原侧边栏" title="还原侧边栏" className="icon unfold" onClick={() => setCompact(false)}><PanelLeftOpen/></button>
         <div className="file-info">
           {session ? <><FileBox className="file-icon"/><div>
             <div className="file-name"><strong title={session.dump.fileName}>{session.dump.fileName}</strong>
               {synthetic && <span className="tag">合成示例</span>}</div>
             <div className="file-meta">{session.dump.architecture} <i/>{session.dump.dumpClass}
               {!!session.dump.size && <> <i/>{sizeOf(session.dump.size)}</>}</div>
-          </div></> : <><Layers3 className="file-icon"/><strong>分析工作台</strong></>}
+          </div></> : <><strong>分析工作台</strong><span className="slash">/</span><span className="dim">新建分析</span></>}
         </div>
         <div className="actions">
           {active && session?.id !== active.id && <button className="secondary" onClick={() => select(active.id)}>
@@ -233,9 +237,11 @@ export function App() {
             {session.state === 'awaiting_cloud_consent' && <button className="link" onClick={() => run(async () => {
               await api.declineCloudAnalysis(session.id)
               await refresh()
-            })}><Check/>保留本地</button>}
-            {session.report.source === 'local' && <button className="secondary" disabled={busy} data-action="review"
-              onClick={() => action('review')}><CloudUpload/>复核预览</button>}
+            })} title="结束本次本地分析，之后仍可复核"><Check/>仅本地</button>}
+            {session.report.source === 'local' && <button className="primary" disabled={busy} data-action="review"
+              title="预览并选择本次复核可读的证据" onClick={browse}><Workflow/>{synthetic ? '演练 AI 复核' : 'AI 复核'}</button>}
+            {hasCompare && session.report.review && <button className="secondary" disabled={busy} data-action="review"
+              title="调整上次授权的证据，再次复核" onClick={browse}><Workflow/>重选证据</button>}
             <button className="secondary export-button" data-action="export" onClick={() => action('export')}>
               <Download/>导出报告<ChevronDown size={13}/></button>
           </>}
@@ -250,28 +256,37 @@ export function App() {
             disabled={!session.report && id !== 'activity'} data-tab={id} onClick={() => setPane(id)}>
             {tabs[id]}{id === 'evidence' && <span className="count">{session.evidence.length}</span>}
           </button>)}
-          <span className={'session-state' + (session.state === 'failed' ? ' warning' : '')}>
-            {running ? <LoaderCircle className="spin"/> : session.report ? <CircleCheck/> : <CircleX/>}
-            {states[session.state]}</span>
+          <div className="tab-end">
+            {hasCompare && <div className="switcher" role="group" aria-label="报告来源">
+              <button data-source="local" aria-pressed={localView} onClick={() => { setLocalView(true); setPane('overview') }}>本地判断</button>
+              <button data-source="kimi" aria-pressed={!localView} onClick={() => { setLocalView(false); setPane('overview') }}>AI 复核</button>
+            </div>}
+            <span role="status" className={'session-state' + (session.state === 'failed' || issue ? ' warning' : '')}>
+              {running ? <LoaderCircle className="spin"/> : issue ? <CircleAlert/> : session.report ? <CircleCheck/> : <CircleX/>}
+              {issue && hasCompare && !localView ? '上次复核' : issue && !hasCompare ? '仅有本地结果'
+                : hasCompare && localView && !running ? '本地报告' : states[session.state]}</span>
+          </div>
         </nav>
         <main className="work-area">
-          <ReportView key={session.id} session={session} pane={pane} change={setPane}/>
+          <ReportView key={session.id} session={session} report={report} pane={pane} change={setPane}
+            issue={issue || undefined} retry={browse} open={newDump} busy={busy}/>
         </main>
-      </> : <Welcome open={newDump} example={example} disabled={busy}/>}
+      </> : <Welcome open={newDump} example={example} disabled={busy} online={!!settings?.symbolServerEnabled}/>}
       <footer className="statusbar">
         <span><Monitor/>Windows x64<span className="status-divider"/>DbgEng</span>
         <span><ShieldCheck/>{synthetic ? '示例数据 · 仅在本机展示' : session?.state === 'cloud_analyzing'
-          ? '正在复核已确认的内容' : session?.state === 'completed_ai' ? '已检查引用编号' : '转储文件保留在本机'}</span>
+          ? '正在复核已确认的内容' : session?.state === 'completed_ai' ? localView ? '正在查看本地判断' : '已核对证据编号 · 结论仍需人工确认' : '转储文件保留在本机'}</span>
       </footer>
     </section>
     {drag && <div className="drop-overlay"><FileBox/>松开以打开单个 .dmp 文件</div>}
     {notice && <div className={'toast' + (notice.error ? ' error' : '')} role="status">{notice.text}
       <button className="icon" aria-label="关闭通知" onClick={() => setNotice(undefined)}><X/></button></div>}
-    {popup === 'settings' && settings && <SettingsDialog initial={settings} providers={providers} close={close}
-      update={updateSettings} analyzing={busy}/>}
-    {popup === 'review' && session && <ReviewDialog session={session} providers={providers} close={close}
-      sent={() => run(refresh)}/>}
-    {popup === 'export' && <ExportDialog close={close} synthetic={synthetic} onSave={format => run(() => exportFile(format))}/>}
+    {popup === 'settings' && settings && <SettingsDialog initial={settings} providers={providers} resume={!!resume}
+      close={resume ? () => setPopup('review') : close} update={updateSettings} analyzing={busy}/>}
+    {popup === 'review' && session && <ReviewDialog session={session} providers={providers} close={close} draft={resume}
+      configure={draft => { setResume(draft); setPopup('settings') }}
+      sent={() => { setLocalView(false); setPane('overview'); run(refresh) }}/>}
+    {popup === 'export' && report && <ExportDialog close={close} report={report} onSave={format => run(() => exportFile(format))}/>}
     {popup === 'delete' && session && <Dialog close={close} title="删除历史记录">
       <div className="modal-copy"><p>删除 {session.dump.fileName} 的本地报告和调试证据？原始转储文件和已导出的副本都会保留。</p></div>
       <footer className="modal-actions"><button className="secondary" onClick={close}>取消</button>

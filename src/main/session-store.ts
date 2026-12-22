@@ -1,7 +1,7 @@
 import { readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import {
-  SessionSummarySchema, type AnalysisEvent, type AnalysisState, type DumpMetadata,
+  AssessmentSchema, SessionSummarySchema, type AnalysisEvent, type AnalysisState, type DumpMetadata,
   type ReportV1, type SessionIndex, type SessionSummary
 } from '../shared/contracts'
 import { assertTransition } from './state-machine'
@@ -100,6 +100,9 @@ export class SessionStore {
       session.error = state === 'failed' ? event.message : undefined
       session.events.push(event)
       if (report) {
+        if (report.source === 'kimi' && session.report?.source === 'local') {
+          session.localAssessment = AssessmentSchema.parse(session.report)
+        }
         session.report = report
         session.hypotheses = report.hypotheses
         session.evidence = report.evidence

@@ -1,4 +1,4 @@
-import type { AnalysisState, EvidenceCategory } from '../../shared/contracts'
+import type { AnalysisState, EvidenceCategory, SessionSummary } from '../../shared/contracts'
 
 export const api = window.kernelDump
 export const states: Record<AnalysisState, string> = {
@@ -38,5 +38,15 @@ export function stamp(value: string, clockOnly = false) {
 
 export const sizeOf = (n: number) => n >= 1024 ** 3 ? (n / 1024 ** 3).toFixed(2) + ' GiB'
   : n >= 1024 ** 2 ? (n / 1024 ** 2).toFixed(1) + ' MiB' : Math.ceil(n / 1024) + ' KiB'
+
+export const seq = (id: string) => id.replace(/^ev-0*/i, '').padStart(2, '0')
+
+export function lastReviewProblem(session: SessionSummary) {
+  if (!session.report || !['completed_local', 'completed_ai'].includes(session.state)) return
+  if (session.error) return session.error
+  const event = [...session.events].reverse().find(event => event.phase === 'kimi' ||
+    (event.type === 'state.changed' && /取消复核|开始多轮复核|开始单次复核|已完成复核/.test(event.message)))
+  if (event?.type === 'warning' || event?.message.includes('取消复核')) return event.message
+}
 
 export type Pane = 'overview' | 'evidence' | 'activity'

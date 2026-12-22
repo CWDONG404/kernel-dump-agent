@@ -1,7 +1,7 @@
 {
   "name": "kernel-dump-agent",
-  "version": "0.2.0",
-  "description": "Windows x64 内核转储分析工具，支持本地诊断、证据核对与可选 Kimi 复核",
+  "version": "0.3.0",
+  "description": "Windows x64 内核转储分析工作台，支持本地诊断、按证据补查的 Agent Loop 和离线报告",
   "main": "out/main/index.js",
   "author": "CWDONG404",
   "license": "UNLICENSED",
@@ -17,6 +17,7 @@
     "dist": "npm run test && npm run native:build && npm run test:native && npm run build && electron-builder --win nsis --x64",
     "dist:app": "npm run test && npm run native:build && npm run build && electron-builder --win dir --x64",
     "test:ui": "node scripts/smoke-ui.mjs",
+    "test:live": "node --import tsx scripts/test-live.ts",
     "test:native": "node scripts/smoke-native.mjs",
     "check:privacy": "node scripts/check-privacy.mjs",
     "check": "npm run typecheck && npm test && npm run check:privacy",

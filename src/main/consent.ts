@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { CloudPreviewSchema, type AppSettings, type Evidence, type ProviderId } from '../shared/contracts'
+import { CloudPreviewSchema, type AppSettings, type Evidence, type ProviderId, type ReviewMode } from '../shared/contracts'
+import { firstId, MAX_BODY, previewLoop, ReviewStopped, roundLimit, type AgentScope } from './agent-loop'
 import { buildKimiRequest } from './kimi-client'
 import { shareableEvidence } from './redaction'
 
@@ -15,6 +16,7 @@ interface Envelope {
   providerId: ProviderId
   expiresAt: number
   selectedIds: string[]
+  scope?: AgentScope
   binding: string
   body: string
 }
@@ -27,13 +29,19 @@ function binding({ sessionId, settings, key }: ReviewContext) {
 export class ReviewConsent {
   private pending?: Envelope
 
-  preview(ctx: ReviewContext, model: string, evidence: Evidence[], ids?: string[]) {
+  preview(ctx: ReviewContext, model: string, evidence: Evidence[], ids?: string[], mode: ReviewMode = 'single') {
     this.pending = undefined
     const items = shareableEvidence(evidence)
     const { sessionId, settings, key } = ctx
     const providerId = settings.selectedProviderId
-    const makeRequest = (list: Evidence[]) => buildKimiRequest(providerId, model, settings, list)
-    const limit = 512 * 1024
+    const snapshot = (list: Evidence[]): AgentScope => ({
+      model, settings: { ...settings },
+      items: list.map(({ id, category, title, command, redactedContent }) =>
+        ({ id, category, title, command, redactedContent }))
+    })
+    const makeRequest = (list: Evidence[]) => mode === 'loop'
+      ? previewLoop(snapshot(list))
+      : buildKimiRequest(providerId, model, settings, list)
     const selected: Evidence[] = []
     const previewId = randomUUID()
     const expiresAt = Date.now() + 5 * 60_000
@@ -41,11 +49,15 @@ export class ReviewConsent {
     else {
       for (const item of items) {
         if (!item.shareByDefault) continue
-        if (Buffer.byteLength(JSON.stringify(makeRequest([...selected, item]))) <= limit) selected.push(item)
+        try {
+          if (Buffer.byteLength(JSON.stringify(makeRequest([...selected, item]))) <= MAX_BODY) selected.push(item)
+        } catch (error) {
+          if (!(error instanceof ReviewStopped)) throw error
+        }
       }
       if (!selected.length && items.length) {
         return CloudPreviewSchema.parse({
-          previewId, expiresAt, sessionId,
+          previewId, expiresAt, sessionId, mode, maxRounds: 1, initialIds: [],
           providerId, model, evidence: items, request: {}, canSend: false, selectedIds: [],
           reasoningEffort: settings.reasoningEffort
         })
@@ -55,11 +67,14 @@ export class ReviewConsent {
     if (ids && selected.length !== ids.length) throw new Error('证据已变化，请重新预览')
     const request = makeRequest(selected)
     const body = JSON.stringify(request)
-    if (Buffer.byteLength(body) > limit) throw new Error('所选内容超过 512 KiB，请缩小证据范围')
+    if (Buffer.byteLength(body) > MAX_BODY) throw new Error('所选内容超过 512 KiB，请缩小证据范围')
     const selectedIds = selected.map(item => item.id)
-    if (key) this.pending = { previewId, expiresAt, sessionId, providerId, selectedIds, binding: binding(ctx), body }
+    const scope = mode === 'loop' ? snapshot(selected) : undefined
+    if (key) this.pending = { previewId, expiresAt, sessionId, providerId, selectedIds, binding: binding(ctx), body, scope }
     return CloudPreviewSchema.parse({
       previewId, expiresAt, sessionId, providerId, model, evidence: items, request,
+      mode, maxRounds: scope ? roundLimit(selected.length) : 1,
+      initialIds: scope ? [firstId(scope)] : selectedIds,
       canSend: Boolean(key), selectedIds, reasoningEffort: settings.reasoningEffort
     })
   }
@@ -73,7 +88,7 @@ export class ReviewConsent {
     if (!ctx.key || approved.expiresAt <= Date.now() || approved.binding !== binding(ctx)) {
       throw new Error('预览已过期或设置已更改，请重新确认')
     }
-    return { body: approved.body, selectedIds: approved.selectedIds, providerId: approved.providerId, key: ctx.key }
+    return { body: approved.body, scope: approved.scope, selectedIds: approved.selectedIds, providerId: approved.providerId, key: ctx.key }
   }
 
   clear(previewId?: string) {

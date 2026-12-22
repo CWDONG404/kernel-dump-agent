@@ -10,7 +10,7 @@ export async function exportReport(report: ReportV1, format: 'html' | 'json'): P
   const extension = format === 'html' ? 'html' : 'json'
   const result = await dialog.showSaveDialog({
     title: '导出脱敏分析报告',
-    defaultPath: join(app.getPath('documents'), `kernel-report-${label}.${extension}`),
+    defaultPath: join(app.getPath('documents'), `kernel-report-${label}${report.source === 'kimi' ? '-review' : ''}.${extension}`),
     filters: [
       format === 'html'
         ? { name: 'HTML 报告', extensions: ['html'] }

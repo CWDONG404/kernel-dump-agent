@@ -29,6 +29,29 @@ function findIrp(value: string | undefined, evidence: Evidence[]) {
   }).map(item => item.id)
 }
 
+// lm 的区间右端不包含在模块内。重叠、截断或缺少完整地址时宁可不报模块。
+export function instructionModule(check: ReportV1['bugcheck'], evidence: Evidence[]) {
+  const position = ({ '0xa': 3, '0xd1': 3, '0x3b': 1, '0x7e': 1, '0x50': 2 } as Record<string, number>)[check.code]
+  if (position === undefined) return
+  const ip = hex(check.parameters[position])
+  const rawIp = check.parameters[position]?.trim()
+  if (!ip || ip === '0' || !rawIp || !/^(?:0x)?[\da-f]{8}`?[\da-f]{8}$/i.test(rawIp)) return
+  const address = BigInt('0x' + ip)
+  const matches: { name: string; id: string }[] = []
+  const pattern = /^\s*((?:0x)?[\da-f]{8}`?[\da-f]{8})[ \t]+((?:0x)?[\da-f]{8}`?[\da-f]{8})[ \t]+([\w.-]+)/gim
+  for (const item of evidence) {
+    if (item.category !== 'modules' || commandFailed(item.content) || /(?:truncated|已截断)/i.test(item.content)) continue
+    const loaded = item.content.split(/^\s*Unloaded modules\s*:/im, 1)[0]!
+    for (const line of loaded.matchAll(pattern)) {
+      const start = BigInt('0x' + hex(line[1]))
+      const end = BigInt('0x' + hex(line[2]))
+      if (start <= address && address < end) matches.push({ name: line[3]!, id: item.id })
+      if (matches.length > 1) return
+    }
+  }
+  return matches[0]
+}
+
 export function triage(check: ReportV1['bugcheck'], evidence: Evidence[]): Finding | undefined {
   const subtype = hex(check.parameters[0])
   const source = evidence.find(item => item.category === 'bugcheck' && !commandFailed(item.content) &&
@@ -61,6 +84,23 @@ export function triage(check: ReportV1['bugcheck'], evidence: Evidence[]): Findi
     summary: '系统在 DISPATCH_LEVEL 或更高级别累计停留过久。',
     detail: '参数 2 给出观察周期。最后一帧只能说明触发看门狗时的执行位置。',
     next: '结合多次转储或性能跟踪，核对各模块的 DPC 与中断耗时分布。', evidenceIds
+  }
+  const advice: Record<string, [string, string, string]> = {
+    '0xa': ['在较高 IRQL 下发生了无效的内存访问。', '参数 1 是访问目标，参数 4 是发起访问的指令。', '先核对参数 4 所属模块，再对照参数 2 的 IRQL 与参数 3 的操作类型。'],
+    '0xd1': ['驱动在不合适的 IRQL 下访问了内存。', '参数 1 是被访问的地址，参数 4 是访问它的指令地址。', '对照模块范围和故障栈，确认参数 4 所在函数及其调用方。'],
+    '0x3b': ['系统服务例程发生异常。', '参数 1 为异常代码，参数 2 为异常指令，参数 3 指向异常上下文。', '对照异常上下文和故障指令，先确认发生了哪种异常。'],
+    '0x7e': ['系统线程遇到未处理的异常。', '参数 2 为异常地址，参数 3 和参数 4 分别指向异常记录与上下文。', '结合参数 1 的异常代码，核对故障指令与异常记录是否一致。'],
+    '0x50': ['内核访问了无效的系统内存。', '参数 1 为访问目标，参数 3 在可用时标出指令地址。参数 4 为缺页类型。', '结合系统版本核对访问类型和缺页类型，检查指令与目标地址的关系。'],
+    '0x124': ['WHEA 报告了严重错误。', '参数 1 标明来源类型，参数 2 指向错误记录。仅靠停止码无法确认故障部件。', '对照 WHEA 错误记录与同一时间的系统事件，确认错误来源。']
+  }
+  const guidance = advice[check.code]
+  if (guidance && origin) {
+    const owner = instructionModule(check, evidence)
+    return {
+      summary: guidance[0],
+      detail: guidance[1] + (owner ? '故障指令落在 ' + owner.name + ' 的加载范围内，仍需核对上下文。' : ''),
+      next: guidance[2], evidenceIds: owner ? [...evidenceIds, owner.id] : evidenceIds
+    }
   }
   return undefined
 }

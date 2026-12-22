@@ -4,38 +4,39 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>内核转储复核 · 0x9F</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#edf1f5;color:#182a39;font:15px/1.75 "Segoe UI","Microsoft YaHei UI",sans-serif}
-main{margin:32px auto;max-width:1024px;padding:clamp(18px,5vw,65px);background:white;border-top:6px solid #1166b1;overflow-wrap:anywhere}
-header,footer,section,article{border-bottom:1px solid #dde4ea;padding:19px 0}header{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
-header b{color:#104977}h1{margin:0;font:600 clamp(22px,4vw,36px)/1.4 Consolas,monospace;letter-spacing:-.04em}
-h1 strong{color:#156cb8;margin-right:16px}h2{font-size:17px;margin:0 0 8px;color:#1166a2}
+*{box-sizing:border-box}body{margin:0;background:#eef3f0;color:#1c3434;font:15px/1.75 "Segoe UI","Microsoft YaHei UI",sans-serif}
+main{margin:32px auto;max-width:1024px;padding:clamp(18px,5vw,65px);background:white;border-top:6px solid #09675c;overflow-wrap:anywhere}
+header,footer,section,article{border-bottom:1px solid #d9e5df;padding:19px 0}header{display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px}
+header b{color:#09675c}h1{margin:0;font:600 clamp(22px,4vw,36px)/1.4 Consolas,monospace;letter-spacing:-.04em}
+h1 strong{color:#09675c;margin-right:16px}h2{font-size:17px;margin:0 0 8px;color:#09675c}
 h3{font-size:16px;margin:8px 0}small,footer,header{color:#53697c;font-size:13px}p{margin:6px 0 12px}
-code,pre,small,a{font-family:Consolas,"Microsoft YaHei UI",monospace}pre{white-space:pre-wrap;word-break:break-word;padding:16px;background:#f3f6f9;font-size:13px;border-left:3px solid #9cb9cf}
-a{display:inline-block;padding:2px 8px;background:#ebf3ff;color:#125d9d;font-size:13px;text-underline-offset:3px}
-article:target{outline:3px solid #8ebceb;outline-offset:6px;scroll-margin-top:16px}
+code,pre,small,a{font-family:Consolas,"Microsoft YaHei UI",monospace}pre{white-space:pre;overflow:auto;tab-size:8;padding:16px;background:#13292d;color:#e4f5ef;font-size:13px;border-radius:7px}
+a{display:inline-block;padding:2px 8px;background:#e8f3ee;color:#09675c;font-size:13px;text-underline-offset:3px}
+article:target{outline:3px solid #75b7a5;outline-offset:6px;scroll-margin-top:16px}
 ul{margin:0;padding-left:22px}li+li{margin-top:7px}footer{border-bottom:0}
-@media print{body{background:white}main{padding:0;margin:0}article a{display:none}h2,h3,small{break-after:avoid}#sources{break-before:page}}
+@media print{pre{white-space:pre-wrap;overflow:visible;background:#fff;color:#13292d;overflow-wrap:anywhere}body{background:white}main{padding:0;margin:0}article a{display:none}h2,h3,small{break-after:avoid}#sources{break-before:page}}
 </style></head><body><main id="top">
-<header><b>Kernel Dump Agent　 /　 内核转储复核　·　合成示例</b><span>2026-01-02 02:15:09 UTC　 ·　 本地分析</span></header>
+<header><b>Kernel Dump Agent Pro　 /　 内核转储复核　·　合成示例</b><span>2026-01-02 02:15:09 UTC　 ·　 本地分析</span></header>
 <section><h1><strong>0x9F</strong>DRIVER_POWER_STATE_FAILURE</h1>
-<small>Arg 1　0x3　　 Arg 2　[ADDR_001]　　 Arg 3　[ADDR_002]　　 Arg 4　[ADDR_003]</small><p>系统从睡眠状态恢复时，一条设备电源请求迟迟没有完成。</p>
+<small>Arg 1 子类型　0x3　　 Arg 2 物理设备　[ADDR_001]　　 Arg 3 诊断结构　[ADDR_002]　　 Arg 4 阻塞 IRP　[ADDR_003]</small><p>系统从睡眠状态恢复时，一条设备电源请求迟迟没有完成。</p>
 <small>部分符号未加载，相关函数名和栈帧可能不完整。</small></section>
 <section><h2>主要线索　 /　 置信度中</h2><h3>samplebus.sys</h3>
-<p>参数 4 对应的 IRP 仍挂在 SampleBus 设备栈上。需要核对每一层驱动的完成状态，才能确认谁还持有请求。</p><a href="#ev-0">ev-001</a> <a href="#ev-4">ev-005</a> <a href="#ev-5">ev-006</a></section>
+<p>参数 4 对应的 IRP 仍挂在 SampleBus 设备栈上。需要核对每一层驱动的完成状态，才能确认谁还持有请求。</p><a href="#ev-0">01</a> <a href="#ev-4">05</a> <a href="#ev-5">06</a></section>
+
 <section><small>待核实 · 置信度中</small>
-<h3>总线驱动未完成电源请求</h3><p>自动分析指向 samplebus.sys，待处理列表中也有对应设备。</p><a href="#ev-4">ev-005</a> <a href="#ev-5">ev-006</a></section><section><small>已排除 · 置信度中</small>
-<h3>内核定时器自身故障</h3><p>堆栈显示看门狗报告超时，不能据此把定时器当作故障源。</p><a href="#ev-3">ev-004</a></section>
+<h3>总线驱动未完成电源请求</h3><p>自动分析指向 samplebus.sys，待处理列表中也有对应设备。</p><a href="#ev-4">05</a> <a href="#ev-5">06</a></section><section><small>已排除 · 置信度中</small>
+<h3>内核定时器自身故障</h3><p>堆栈显示看门狗报告超时，不能据此把定时器当作故障源。</p><a href="#ev-3">04</a></section>
 <section><h2>下一步核查</h2><ul><li>核对同一 IRP 上各层驱动的完成状态。</li><li>固定外设和电源设置，对照不同驱动版本复测睡眠唤醒。</li></ul></section><section><h2>尚未确认</h2><ul><li>缺少 samplebus.sys 的私有符号，暂时无法定位到具体函数。</li></ul></section>
-<h2 id="sources">调试证据　 /　 7 条</h2><article id="ev-0">
-    <small>ev-001 &nbsp; .bugcheck</small>
+<h2 id="sources">调试证据　 /　 全部 7 条</h2><article id="ev-0">
+    <small>01 &nbsp; .bugcheck</small>
     <h3>停止码与参数</h3><pre>Bugcheck code 0000009F
 Arguments 0x3 [ADDR_001] [ADDR_002] [ADDR_003]</pre><a href="#top">回到摘要 ↑</a></article><article id="ev-1">
-    <small>ev-002 &nbsp; .reload</small>
+    <small>02 &nbsp; .reload</small>
     <h3>符号加载</h3><pre>Kernel symbols loaded
 WARNING: samplebus.sys — private symbols unavailable</pre><a href="#top">回到摘要 ↑</a></article><article id="ev-2">
-    <small>ev-003 &nbsp; vertarget</small>
+    <small>03 &nbsp; vertarget</small>
     <h3>目标系统</h3><pre>Windows 11 Kernel Version 26100 MP (8 procs) Free x64</pre><a href="#top">回到摘要 ↑</a></article><article id="ev-3">
-    <small>ev-004 &nbsp; kv</small>
+    <small>04 &nbsp; kv</small>
     <h3>故障线程调用栈</h3><pre> #   Call Site
 00   nt!KeBugCheckEx
 01   nt!PopIrpWatchdogBugcheck+0x1f2
@@ -43,22 +44,22 @@ WARNING: samplebus.sys — private symbols unavailable</pre><a href="#top">回�
 03   nt!KiProcessExpiredTimerList+0x118
 04   nt!KiRetireDpcList+0x7d
 05   nt!KiIdleLoop+0x59</pre><a href="#top">回到摘要 ↑</a></article><article id="ev-4">
-    <small>ev-005 &nbsp; !analyze -v</small>
+    <small>05 &nbsp; !analyze -v</small>
     <h3>自动分析摘要</h3><pre>DRIVER_POWER_STATE_FAILURE (9f)
 A driver has failed to complete a power IRP within a specific time.
 Arg1: 3, A device object has been blocking an IRP for too long
 Probably caused by : samplebus.sys
 IMAGE_NAME: samplebus.sys</pre><a href="#top">回到摘要 ↑</a></article><article id="ev-5">
-    <small>ev-006 &nbsp; !poaction</small>
+    <small>06 &nbsp; !poaction</small>
     <h3>待完成的电源请求</h3><pre>Power Action: Resume from sleep
 Outstanding power IRPs
   IRP                PDO                Device
-  [ADDR_003]  [ADDR_001]  \Driver\SampleBus
+  [ADDR_003]         [ADDR_001]         \Driver\SampleBus
   IRP_MJ_POWER / IRP_MN_SET_POWER     Pending</pre><a href="#top">回到摘要 ↑</a></article><article id="ev-6">
-    <small>ev-007 &nbsp; lm t n</small>
+    <small>07 &nbsp; lm t n</small>
     <h3>已加载模块</h3><pre>start             end               module name
-[ADDR_004]  [ADDR_005]  nt
-[ADDR_006]  [ADDR_007]  samplebus
-[ADDR_008]  [ADDR_009]  ACPI</pre><a href="#top">回到摘要 ↑</a></article>
-<footer>Kernel Dump Agent 0.2.0　 ·　 已按规则过滤常见标识，分享前请复查业务名称与上下文。</footer>
+[ADDR_004]         [ADDR_005]         nt
+[ADDR_006]         [ADDR_007]         samplebus
+[ADDR_008]         [ADDR_009]         ACPI</pre><a href="#top">回到摘要 ↑</a></article>
+<footer>Kernel Dump Agent Pro 0.3.0　 ·　 已按规则过滤常见标识，分享前请复查业务名称与上下文。</footer>
 </main></body></html>

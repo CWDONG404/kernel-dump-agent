@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { AnalysisOrchestrator } from '../src/main/orchestrator'
 import { SessionStore } from '../src/main/session-store'
-import { sessionView } from '../src/main/session-view'
+import { localReport, sessionView } from '../src/main/session-view'
 import { createExample } from '../src/main/example'
 import { EXAMPLE_ID } from '../src/shared/constants'
 import type { AnalysisEvent, KimiAnalysis } from '../src/shared/contracts'
@@ -216,4 +216,164 @@ test('持续读取同一会话时，90 条事件全部写入且每个读取者�
   const all = await Promise.allSettled([writer(), ...Array.from({ length: 8 }, reader)])
   for (const result of all) if (result.status === 'rejected') throw result.reason
   assert.deepEqual((await store.get(id))?.events.map(item => item.id), Array.from({ length: 90 }, (_, n) => String(n)))
+})
+
+test('多轮结束后重开会话，保留本地判断和复核轨迹，两份共用脱敏证据', async t => {
+  const log: string[] = []
+  const { store, service, settle, root } = await prepare(t, {}, {
+    analyze: async () => { throw new Error('不应走单次复核') },
+    completeJson: async ({ body }) => {
+      log.push(body)
+      const reply = result('ev-002')
+      const decision = log.length === 1
+        ? { action: 'read_evidence', evidenceIds: ['ev-002'] }
+        : { action: 'finish', analysis: reply.analysis }
+      return { value: { decision }, usage: { ...reply.usage, totalTokens: 8 } }
+    }
+  })
+  const { id } = await service.start('one')
+  await settle()
+  const before = (await store.get(id))!.report!
+  const preview = await service.getCloudPreview(id, ['ev-001', 'ev-002'], 'loop')
+  assert.equal(preview.mode, 'loop')
+  assert.equal(preview.maxRounds, 2)
+  await service.confirmCloud(id, preview.previewId)
+  await settle()
+  assert.equal(log.length, 2)
+  assert.equal(log[0], JSON.stringify(preview.request))
+  assert.doesNotMatch(log[0]!, /not-selected\.sys/)
+  assert.match(log[1]!, /not-selected\.sys/)
+  const reopened = new SessionStore(root)
+  await reopened.initialize()
+  const session = (await reopened.get(id))!
+  assert.equal(session.state, 'completed_ai')
+  assert.equal(session.report!.apiUsage?.totalTokens, 16)
+  assert.equal(session.report!.review?.rounds.length, 2)
+  assert.deepEqual(localReport(session), { ...before, apiUsage: undefined, review: undefined })
+  assert.equal(session.localAssessment && 'evidence' in session.localAssessment, false)
+  const view = sessionView(session)
+  assert.equal(view.localAssessment?.summary, before.summary)
+  assert.notEqual(view.localAssessment?.summary, view.report?.summary)
+  assert.doesNotMatch(JSON.stringify(view), /ffff800012340000|C:\\\\Dumps/)
+  assert.doesNotMatch(JSON.stringify(session.events), /not-selected\.sys|evidence_id|authorization|unit-test/i)
+  assert.deepEqual(session.events.filter(e => e.round).map(e => e.round?.round), [1, 2])
+})
+
+test('第二轮失败时保留完整的本地判断，能够重新预览但不会自行重试', async t => {
+  let calls = 0
+  const { store, service, settle } = await prepare(t, {}, {
+    analyze: async () => result('ev-001'),
+    completeJson: async () => {
+      if (++calls === 2) throw new Error('HTTP 503 private-echo')
+      return { value: { decision: { action: 'read_evidence', evidenceIds: ['ev-002'] } }, usage: result('').usage }
+    }
+  })
+  const { id } = await service.start('local')
+  await settle()
+  const before = (await store.get(id))!.report
+  await service.confirmCloud(id, (await service.getCloudPreview(id, ['ev-001','ev-002'], 'loop')).previewId)
+  await settle()
+  assert.equal(calls, 2)
+  const session = (await store.get(id))!
+  assert.equal(session.state, 'completed_local')
+  assert.match(session.events.find(e => e.type === 'warning')!.message, /HTTP 503/)
+  assert.doesNotMatch(JSON.stringify(session.events), /private-echo/)
+  assert.deepEqual(session.report, before)
+  assert.ok((await service.getCloudPreview(id, ['ev-001'], 'single')).canSend)
+})
+
+test('多轮复核中止时迟到决策不会发出另一轮请求，也不会改变本地报告', async t => {
+  let calls = 0
+  const started = latch()
+  const { store, service, settle } = await prepare(t, {}, {
+    analyze: async () => result('ev-001'),
+    completeJson: async ({ signal }) => {
+      calls++
+      started.resolve()
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      return { value: { decision: { action: 'read_evidence', evidenceIds: ['ev-002'] } }, usage: result('').usage }
+    }
+  })
+  const { id } = await service.start('one')
+  await settle()
+  const preview = await service.getCloudPreview(id, ['ev-001','ev-002'], 'loop')
+  await service.confirmCloud(id, preview.previewId)
+  await started.promise
+  await service.cancel(id)
+  await settle()
+  assert.equal(calls, 1)
+  assert.equal((await store.get(id))!.state, 'completed_local')
+  assert.equal((await store.get(id))!.report?.source, 'local')
+  await assert.rejects(service.confirmCloud(id, preview.previewId))
+})
+
+test('重选只沿用上次范围。失败保留原复核，成功覆盖意见但保留最初本地判断', async t => {
+  let attempts = 0
+  const { service, store, settle } = await prepare(t, {}, {
+    analyze: async ({ body }) => {
+      attempts++
+      assert.doesNotMatch(body, /上一份意见|合成的服务响应/)
+      if (attempts === 2) throw new Error('HTTP 503')
+      const reply = result(attempts === 1 ? 'ev-002' : 'ev-001')
+      reply.analysis.summary = attempts === 1 ? '上一份意见' : '重新复核的判断'
+      return reply
+    }
+  })
+  const { id } = await service.start('retry')
+  await settle()
+  const initial = (await store.get(id))!.report!
+  const first = await service.getCloudPreview(id, ['ev-002'])
+  await service.confirmCloud(id, first.previewId)
+  await settle()
+  const prior = (await store.get(id))!
+  assert.equal(prior.report?.summary, '上一份意见')
+  const next = await service.getCloudPreview(id)
+  assert.deepEqual(next.selectedIds, ['ev-002'])
+  assert.equal(attempts, 1)
+  await service.confirmCloud(id, next.previewId)
+  await settle()
+  const failed = (await store.get(id))!
+  assert.equal(failed.state, 'completed_ai')
+  assert.deepEqual(failed.report, prior.report)
+  assert.deepEqual(failed.localAssessment, prior.localAssessment)
+  assert.ok(failed.events.some(e => e.message.includes('已保留上次复核结果。HTTP 503')))
+  await assert.rejects(service.confirmCloud(id, next.previewId))
+  const changed = await service.getCloudPreview(id, ['ev-001'])
+  await service.confirmCloud(id, changed.previewId)
+  await settle()
+  const latest = (await store.get(id))!
+  assert.equal(latest.report?.summary, '重新复核的判断')
+  assert.deepEqual(latest.report?.review?.allowedIds, ['ev-001'])
+  assert.equal(localReport(latest)?.summary, initial.summary)
+  assert.deepEqual(latest.localAssessment, prior.localAssessment)
+  assert.equal(attempts, 3)
+})
+
+test('重选后取消复核，迟到的回复不能覆盖已有的两份报告', async t => {
+  const started = latch()
+  let calls = 0
+  const { service, store, settle } = await prepare(t, {}, {
+    analyze: async ({ signal }) => {
+      if (calls++ === 0) return result('ev-001')
+      started.resolve()
+      await new Promise<void>(done => signal.addEventListener('abort', () => done(), { once: true }))
+      const unexpected = result('ev-001')
+      unexpected.analysis.summary = '不应写入'
+      return unexpected
+    }
+  })
+  const { id } = await service.start('cancel')
+  await settle()
+  await service.confirmCloud(id, (await service.getCloudPreview(id)).previewId)
+  await settle()
+  const prior = (await store.get(id))!
+  await service.confirmCloud(id, (await service.getCloudPreview(id)).previewId)
+  await started.promise
+  await service.cancel(id)
+  await settle()
+  const restored = (await store.get(id))!
+  assert.equal(restored.state, 'completed_ai')
+  assert.deepEqual(restored.report, prior.report)
+  assert.deepEqual(restored.localAssessment, prior.localAssessment)
+  assert.ok(restored.events.at(-1)?.message.includes('保留上次复核结果'))
 })

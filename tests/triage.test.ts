@@ -1,3 +1,5 @@
+import { argumentLabels } from '../src/shared/bugcheck'
+import { instructionModule } from '../src/main/triage'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createExample } from '../src/main/example'
@@ -56,4 +58,75 @@ test('超过请求上限时只预选可容纳的完整证据，不擅自补选�
   assert.equal(view.canSend, false)
   const valid = gate.preview(ctx, 'model', [huge, modules, evidence({ id: 'ev-003' })])
   assert.deepEqual(valid.selectedIds, ['ev-003'])
+})
+
+test('六类补充规则的参数名、核查条件和来源一致，未知分支不套用别的含义', () => {
+  for (const [code, expected, label] of [
+    ['A', /IRQL/, '访问地址'], ['D1', /驱动/, '访问地址'], ['50', /无效/, '访问地址'],
+    ['3B', /系统服务/, '异常代码'], ['7E', /系统线程/, '异常代码'], ['124', /WHEA/, '错误来源']
+  ] as const) {
+    const report = reportFor(code, '1')
+    assert.match(report.summary, expected)
+    assert.equal(report.rootCause.evidenceIds[0], 'ev-001')
+    assert.equal(argumentLabels(report.bugcheck.code, '1')[0], label)
+  }
+  assert.deepEqual(argumentLabels('0x9f', '0x5'), [])
+  assert.deepEqual(argumentLabels('0x133'), [])
+  assert.equal(argumentLabels('0x133','0x0')[2], '允许节拍')
+  assert.equal(argumentLabels('0x9f','0x4')[2], '持锁线程')
+})
+
+test('只定位完整故障指令所在区间，右端开区间、重叠和截断均不猜测', () => {
+  const module = evidence({ id: 'ev-012', command: 'lm t n', category: 'modules',
+    content: 'fffff803`00000000  fffff803`00003000   fixture_drv' })
+  const source = evidence({ id: 'ev-001', category: 'bugcheck', command: 'ReadBugCheckData',
+    content: 'Bugcheck code 000000D1\nArguments 0 2 0 fffff80300000000' })
+  const report = buildLocalReport('unit', fixedDump, [source, module])
+  assert.match(report.rootCause.title, /fixture_drv/)
+  assert.deepEqual(report.rootCause.evidenceIds, ['ev-001','ev-012'])
+  assert.equal(report.rootCause.confidence, 'low')
+  const check = report.bugcheck
+  assert.equal(instructionModule(check, [module])?.name, 'fixture_drv')
+  assert.equal(instructionModule(check, [module, module]), undefined)
+  assert.equal(instructionModule(check, [{ ...module, content: module.content + '\noutput truncated' }]), undefined)
+  check.parameters[3] = 'fffff80300003000'
+  assert.equal(instructionModule(check, [module]), undefined)
+  check.parameters[3] = 'fffff80300002fff'
+  assert.equal(instructionModule(check, [module])?.name, 'fixture_drv')
+  check.parameters[3] = 'fffff803'
+  assert.equal(instructionModule(check, [module]), undefined)
+})
+
+test('出现自动候选与指令模块不一致时同时保留来源，并降低置信度', () => {
+  const stop = evidence({ category: 'bugcheck', command: 'ReadBugCheckData',
+    content: 'Bugcheck code 000000D1\nArguments 0 2 0 fffff80300000010' })
+  const modules = evidence({ id: 'ev-002', category: 'modules', command: 'lm t n',
+    content: 'fffff80300000000 fffff80300002000 actual\nUnloaded modules:\nfffff80300000000 fffff80300002000 previous' })
+  const automatic = evidence({ id: 'ev-003', content: 'Probably caused by : another.sys ( another!Start )' })
+  const report = buildLocalReport('unit', fixedDump, [stop, modules, automatic])
+  assert.match(report.rootCause.explanation, /actual/)
+  assert.equal(report.rootCause.confidence, 'low')
+  assert.equal(report.hypotheses[0]?.confidence, 'low')
+  assert.ok(report.uncertainties.some(t => t.includes('所在模块不同')))
+  assert.deepEqual(report.rootCause.evidenceIds.sort(), ['ev-001', 'ev-002', 'ev-003'])
+  const check = report.bugcheck
+  check.parameters[3] = 'fffff8030000'
+  const lower = { ...modules, content: '0000fffff8030000 0000fffff8031000 short' }
+  assert.equal(instructionModule(check, [lower]), undefined)
+})
+
+test('无明确加载结果时不报符号正常，栈帧不可靠和截断分别提示', () => {
+  const reportWith = (content: string) => buildLocalReport('unit', fixedDump, [
+    evidence({ id: 'ev-002', category: 'symbols', command: '.reload', content }),
+    evidence({ id: 'ev-003', category: 'stack', command: 'kv',
+      content: 'WARNING: Stack unwind information not available. Following frames may be wrong.\n[Kernel Dump Agent: output truncated at 2 MiB]' }),
+    evidence({ content: 'Probably caused by : ntkrnlmp.exe' })
+  ])
+  assert.equal(reportWith('No symbols loaded').symbolHealth.status, 'unavailable')
+  assert.equal(reportWith('Symbol search path is set').symbolHealth.status, 'unavailable')
+  const report = reportWith('Kernel symbols loaded')
+  assert.equal(report.symbolHealth.status, 'healthy')
+  assert.equal(report.rootCause.confidence, 'low')
+  assert.ok(report.uncertainties.some(t => t.includes('栈不完整')))
+  assert.ok(report.uncertainties.some(t => t.includes('截断')))
 })

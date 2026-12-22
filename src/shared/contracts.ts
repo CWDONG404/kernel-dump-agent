@@ -57,6 +57,25 @@ export const HypothesisSchema = z.object({
 })
 export type Hypothesis = z.infer<typeof HypothesisSchema>
 
+export const ReviewModeSchema = z.enum(['single', 'loop'])
+export type ReviewMode = z.infer<typeof ReviewModeSchema>
+export const MAX_REVIEW_ROUNDS = 3
+export const ReviewRoundSchema = z.object({
+  round: z.number().int().min(1).max(MAX_REVIEW_ROUNDS),
+  tool: z.enum(['initial', 'read_evidence', 'trace_reference']),
+  addedIds: z.array(z.string().regex(/^ev-[a-z0-9-]+$/i)),
+  // 只记录固定类别和已脱敏地址代号，不保存模型自由文本或思维链。
+  reference: z.string().regex(/^\[ADDR_\d{3,8}\]$/).optional()
+})
+export type ReviewRound = z.infer<typeof ReviewRoundSchema>
+export const ReviewTraceSchema = z.object({
+  mode: ReviewModeSchema,
+  allowedIds: z.array(z.string().regex(/^ev-[a-z0-9-]+$/i)),
+  rounds: z.array(ReviewRoundSchema).min(1).max(MAX_REVIEW_ROUNDS),
+  stop: z.enum(['finished', 'budget', 'exhausted', 'no_match'])
+})
+export type ReviewTrace = z.infer<typeof ReviewTraceSchema>
+
 export const AnalysisEventTypeSchema = z.enum([
   'phase.started',
   'phase.completed',
@@ -67,6 +86,7 @@ export const AnalysisEventTypeSchema = z.enum([
   'warning',
   'fatal',
   'state.changed',
+  'review.round',
   'report.ready'
 ])
 export type AnalysisEventType = z.infer<typeof AnalysisEventTypeSchema>
@@ -78,6 +98,7 @@ export const AnalysisEventSchema = z.object({
   phase: z.string(),
   message: z.string(),
   detail: z.string().optional(),
+  round: ReviewRoundSchema.optional(),
   evidenceId: z.string().optional(),
   hypothesisId: z.string().optional(),
   timestamp: z.string()
@@ -134,16 +155,17 @@ export const ReportV1Schema = z.object({
   remediation: z.array(z.string()),
   uncertainties: z.array(z.string()),
   evidence: z.array(EvidenceSchema),
-  apiUsage: ApiUsageSchema.optional()
+  apiUsage: ApiUsageSchema.optional(),
+  review: ReviewTraceSchema.optional()
 })
 export type ReportV1 = z.infer<typeof ReportV1Schema>
 
 export const KimiAnalysisSchema = z.object({
-  summary: z.string().min(1),
+  summary: z.string().trim().min(1),
   rootCause: z.object({
-    title: z.string().min(1),
+    title: z.string().trim().min(1),
     confidence: z.enum(['low', 'medium', 'high']),
-    explanation: z.string().min(1),
+    explanation: z.string().trim().min(1),
     evidenceIds: z.array(z.string()).min(1)
   }),
   hypotheses: z.array(HypothesisSchema.extend({
@@ -163,6 +185,8 @@ export const ProviderPublicStateSchema = z.object({
   baseUrl: z.string(),
   defaultModel: z.string(),
   configured: z.boolean(),
+  credentialSource: z.enum(['local', 'environment']).optional(),
+  environmentAvailable: z.boolean().optional(),
   maskedKey: z.string().optional(),
   selected: z.boolean()
 })
@@ -172,9 +196,18 @@ export const AppSettingsSchema = z.object({
   selectedProviderId: ProviderIdSchema.default('kimi-open-cn'),
   reasoningEffort: ReasoningEffortSchema.default('high'),
   maxCompletionTokens: z.number().int().min(4096).max(131072).default(32768),
-  symbolServerEnabled: z.boolean().default(false)
+  symbolServerEnabled: z.boolean().default(false),
+  useEnvironmentKey: z.boolean().optional()
 })
 export type AppSettings = z.infer<typeof AppSettingsSchema>
+
+// 只保留本地判断，不为对照视图再复制一份原始调试输出。
+export const AssessmentSchema = ReportV1Schema.pick({
+  generatedAt: true, analyzerVersion: true, summary: true, rootCause: true, hypotheses: true,
+  contributingFactors: true, remediation: true, uncertainties: true
+})
+export type Assessment = z.infer<typeof AssessmentSchema>
+export type Rehearsal = { trace: ReviewTrace; analysis: KimiAnalysis }
 
 export const SessionSummarySchema = z.object({
   id: z.string(),
@@ -186,6 +219,7 @@ export const SessionSummarySchema = z.object({
   evidence: z.array(EvidenceSchema),
   hypotheses: z.array(HypothesisSchema),
   report: ReportV1Schema.optional(),
+  localAssessment: AssessmentSchema.optional(),
   error: z.string().optional()
 })
 export type SessionSummary = z.infer<typeof SessionSummarySchema>
@@ -199,12 +233,15 @@ export const CloudPreviewSchema = z.object({
   previewId: z.string().uuid(),
   canSend: z.boolean(),
   selectedIds: z.array(z.string()),
+  mode: ReviewModeSchema,
+  initialIds: z.array(z.string()),
+  maxRounds: z.number().int().min(1).max(MAX_REVIEW_ROUNDS),
   expiresAt: z.number(),
   sessionId: z.string(),
   providerId: ProviderIdSchema,
   model: z.string(),
   reasoningEffort: ReasoningEffortSchema,
-  evidence: z.array(EvidenceSchema.pick({ id: true, title: true, category: true, redactedContent: true })),
+  evidence: z.array(EvidenceSchema.pick({ id: true, title: true, category: true, command: true, redactedContent: true })),
   request: z.record(z.string(), z.unknown())
 })
 export type CloudPreview = z.infer<typeof CloudPreviewSchema>
@@ -233,7 +270,8 @@ export interface KernelDumpApi {
   getPathForFile(file: File): string
   startAnalysis(dumpPath: string): Promise<SessionSummary>
   cancelAnalysis(sessionId: string): Promise<void>
-  getCloudPreview(sessionId: string, evidenceIds?: string[]): Promise<CloudPreview>
+  getCloudPreview(sessionId: string, evidenceIds?: string[], mode?: ReviewMode): Promise<CloudPreview>
+  rehearseExample(evidenceIds: string[]): Promise<Rehearsal>
   discardPreview(previewId: string): Promise<void>
   confirmCloudAnalysis(sessionId: string, previewId: string): Promise<void>
   getExample(): Promise<SessionSummary>
@@ -242,7 +280,7 @@ export interface KernelDumpApi {
   getSession(sessionId: string): Promise<SessionSummary | null>
   getEvidenceText(sessionId: string, evidenceId: string): Promise<string>
   deleteSession(sessionId: string): Promise<void>
-  exportReport(sessionId: string, format: 'html' | 'json'): Promise<string | null>
+  exportReport(sessionId: string, format: 'html' | 'json', source?: 'local' | 'kimi'): Promise<string | null>
   getProviders(): Promise<ProviderPublicState[]>
   saveProviderKey(providerId: ProviderId, key: string): Promise<ProviderPublicState[]>
   deleteProviderKey(providerId: ProviderId): Promise<ProviderPublicState[]>

@@ -23,8 +23,16 @@ const errors = []
 const fakeKey = randomUUID()
 const reviews = []
 let modelQueries = 0
+let behavior = 'normal'
+// 父进程丢弃真实凭据，下面只用一次性占位符验证环境变量的识别与禁用。
+const envFixture = ['sk', 'kimi', randomUUID()].join('-')
+process.env.KIMI_API_KEY = envFixture
 globalThis.fetch = async (url, options) => {
-  assert.equal(options?.headers?.Authorization, 'Bearer ' + fakeKey)
+  if (url === 'https://api.kimi.com/coding/v1/models') {
+    assert.ok(options?.headers?.Authorization === 'Bearer ' + envFixture)
+    return Response.json({ data: [{ id: 'k3.1-pro' }] })
+  }
+  assert.ok(options?.headers?.Authorization === 'Bearer ' + fakeKey)
   assert.equal(options?.redirect, 'error')
   if (url === 'https://api.moonshot.cn/v1/models') {
     modelQueries++
@@ -40,7 +48,13 @@ globalThis.fetch = async (url, options) => {
     },
     hypotheses: [], contributingFactors: [], remediation: [], uncertainties: []
   }
-  return Response.json({ choices: [{ message: { content: JSON.stringify(result) } }] })
+  if (behavior === 'failure') return new Response('', { status: 503 })
+  const state = JSON.parse(JSON.parse(options.body).messages[1].content)
+  const decision = state.finish_only ? { action: 'finish', analysis: result }
+    : state.round === 1 ? { action: 'trace_reference', reference: '[ADDR_003]' }
+    : { action: 'read_evidence', evidenceIds: ['ev-004'] }
+  const payload = state.round ? { decision } : result
+  return Response.json({ choices: [{ message: { content: JSON.stringify(payload) } }] })
 }
 const invalidDump = join(temp, 'invalid.dmp')
 writeFileSync(invalidDump, 'PAGE-INVALID')
@@ -123,12 +137,35 @@ async function check(win) {
   assert.equal(await js('typeof process'), 'undefined')
   assert.deepEqual(await js('window.kernelDump.listSessions()'), [])
   assert.equal(await js('(async () => (await window.kernelDump.getSettings()).symbolServerEnabled)()'), false)
+  const call = (name, ...args) => js('window.kernelDump.' + name + '(...' + JSON.stringify(args) + ')')
+  const initial = await call('getSettings')
+  const envOptions = await call('getProviders')
+  assert.equal(initial.selectedProviderId, 'kimi-code')
+  assert.equal(envOptions.find(p => p.credentialSource === 'environment')?.id, 'kimi-code')
+  assert.ok(!JSON.stringify(envOptions).includes(envFixture))
+  assert.ok((await call('testProvider','kimi-code')).ok)
+  await call('saveSettings', { ...initial, selectedProviderId: 'kimi-open-cn', useEnvironmentKey: false })
+  assert.ok((await call('getProviders')).every(p => !p.configured))
+  assert.ok(!readFileSync(join(profile, 'settings.json'), 'utf8').includes(envFixture))
+  view.reloadIgnoringCache()
+  await new Promise(resolve => view.once('did-finish-load',resolve))
+  await until(find('[data-action="settings"]') + ' && !' + find('[data-action="settings"]') + '.disabled')
   await shot('welcome')
   await click('[data-action="welcome-demo"]')
   await until(find('.finding-name'))
   assert.ok(await js("document.body.innerText.includes('samplebus.sys')"))
   assert.ok(await js("document.body.innerText.includes('0x9F')"))
+  const readable = async () => {
+    const metrics = await js(`['.quick-rows','.terminal','.mentions'].map(s=>{
+      const el=document.querySelector(s)
+      return [s,el.scrollWidth-el.clientWidth,el.scrollHeight-el.clientHeight]
+    })`)
+    for (const [selector,x,y] of metrics) assert.ok(x <= 1 && y <= 1, selector + ' 遮挡了示例证据 ' + [x,y])
+  }
   await shot('overview')
+  await readable()
+  await click('.text-status')
+  assert.equal(await js("document.querySelector('.quick-rows [aria-pressed=true]').dataset.evidence"),'ev-002')
   await click('[data-ref="ev-006"]')
   await until("document.querySelector('.terminal').innerText.includes('Pending')")
   assert.ok(!await js("document.body.innerText.includes('ffffa104')"))
@@ -139,20 +176,53 @@ async function check(win) {
   await until(find('.all-evidence'))
   assert.equal(await js("document.querySelectorAll('[data-evidence]').length"), 7)
   await shot('evidence')
+  await click('[data-evidence="ev-002"]')
   await js(`(() => {
     const field = document.querySelector('[aria-label="搜索证据"]')
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'poaction')
     field.dispatchEvent(new Event('input', {bubbles:true}))
   })()`)
   await until("document.querySelectorAll('[data-evidence]').length === 1")
+  await until("document.querySelector('.terminal').innerText.includes('Pending')")
+  assert.equal(await js("document.querySelectorAll('.stepper button:disabled').length"),2)
+  await click('[data-action="raw"]')
+  await until("document.querySelector('.terminal').innerText.includes('ffffa104')")
+  await click('[aria-label="复制当前证据"]')
+  assert.ok(await js("!!document.querySelector('[aria-label=确认复制原文]')"))
+  await js(`(() => {
+    const field = document.querySelector('[aria-label="搜索证据"]')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'no-match-fixture')
+    field.dispatchEvent(new Event('input', {bubbles:true}))
+  })()`)
+  await until(find('.no-results'))
+  assert.equal(await js("document.querySelectorAll('.inspector,.console,.stepper').length"),0)
+  assert.ok(!await js("document.body.innerText.includes('ffffa104')"))
+  await click('.no-results button')
+  await until(find('.inspector'))
+  assert.equal(await js("document.querySelectorAll('.raw-warning').length"),0)
   await click('[data-tab="activity"]')
   await click('.event .link')
   await until(find('.all-evidence'))
   await click('[data-tab="overview"]')
   await click('[data-action="review"]')
   await until(find('.preview article'))
-  assert.equal(await js(find('[data-action="send"]') + '.disabled'), true)
+  assert.equal(await js("document.querySelectorAll('[data-action=send]').length"),0)
   await shot('review')
+  await click('[data-action="rehearse"]')
+  await until(find('[data-replay]'))
+  assert.equal(await js("document.querySelectorAll('.rounds li').length"),3)
+  await shot('loop')
+  await click('[data-trace="ev-004"]')
+  assert.ok(await js("document.querySelector('.replay-record').innerText.includes('KeBugCheckEx')"))
+  await click('[data-action="again"]')
+  await click('[data-select="ev-006"]')
+  await click('[data-action="rehearse"]')
+  await until(find('[data-replay]'))
+  assert.equal(await js("document.querySelectorAll('.rounds li').length"),2)
+  assert.ok(await js("document.querySelector('[data-replay]').innerText.includes('未能交叉验证')"))
+  await click('[data-action="again"]')
+  await click('[data-mode="single"]')
+  assert.ok(await js(find('[data-action="send"]') + '.disabled'))
   await click('[data-select="ev-005"]')
   await click('[data-action="request"]')
   await until(find('[data-request]'))
@@ -180,7 +250,9 @@ async function check(win) {
   await click('[data-action="save-settings"]')
   win.setContentSize(900,620)
   await pause(160)
+  await click('[data-ref="ev-006"]')
   await shot('compact')
+  await readable()
   await click('.menu')
   await click('[data-action="settings"]')
   await shot('compact-settings')
@@ -188,6 +260,16 @@ async function check(win) {
   await click('[data-action="review"]')
   await shot('compact-review')
   await click('dialog .icon')
+  view.setZoomFactor(1.25)
+  await pause(160)
+  await click('[data-ref="ev-006"]')
+  await until(find('.all-evidence'))
+  assert.ok(await js("document.querySelector('.terminal').innerText.includes('Pending')"))
+  view.setZoomFactor(1)
+  await click('[data-tab="overview"]')
+  win.setContentSize(1366,768)
+  await pause(200)
+  await readable()
   win.setContentSize(1440,900)
   await pause(140)
   await click('.open-dump')
@@ -209,28 +291,91 @@ async function check(win) {
     seed.id = seed.report.sessionId = id
     seed.state = 'awaiting_cloud_consent'
     seed.dump.fileName = 'fixture.dmp'
+    seed.report.dump = { ...seed.dump }
     delete seed.report.synthetic
     seed.events = []
+    const longLog = 'Worker!Routine\n'.repeat(1300) + 'First Hit.Fixture\n' +
+      'Worker!Routine\n'.repeat(310) + 'Second Hit.Fixture'
+    if (!round) {
+      for (const items of [seed.evidence, seed.report.evidence]) {
+        const item = items.find(e => e.id === 'ev-007')
+        item.content = item.redactedContent = longLog
+      }
+    }
     const dir = join(temp, 'KernelDumpAgent', 'sessions', id)
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'session.json'), JSON.stringify(seed))
-    const call = (name, ...args) => js('window.kernelDump.' + name + '(...' + JSON.stringify(args) + ')')
     const provider = 'kimi-open-cn'
+    await call('declineCloudAnalysis', id)
+    await until(find('.history-item'))
+    await click('.history-item')
+    if (round === 0) {
+      await until(find('.finding'))
+      await js("window.dispatchEvent(new KeyboardEvent('keydown',{key:'f',ctrlKey:true}))")
+      await until("document.activeElement.matches('.evidence-list input')")
+      await js(`(() => {
+        const field = document.activeElement
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(field,'hit.fixture')
+        field.dispatchEvent(new Event('input',{bubbles:true}))
+      })()`)
+      await until("document.querySelector('.hit-navigation')?.innerText.includes('1301')")
+      assert.equal(await js("document.querySelector('.terminal pre').textContent"), longLog)
+      const visibleHit = `(() => {
+        const box=document.querySelector('.terminal').getBoundingClientRect()
+        const hit=document.querySelector('.terminal mark[data-active=true]').getBoundingClientRect()
+        return hit.top>=box.top && hit.bottom<=box.bottom
+      })()`
+      await until(visibleHit)
+      await js("window.dispatchEvent(new KeyboardEvent('keydown',{key:'F3'}))")
+      await until("document.querySelector('.hit-navigation')?.innerText.includes('1612')")
+      await until(visibleHit)
+      await js(`Object.defineProperty(navigator, 'clipboard', { configurable: true,
+        value: { writeText: async s => { window.__copiedFixture = s } } })`)
+      await click('[aria-label="复制当前证据"]')
+      assert.equal(await js('window.__copiedFixture'), longLog)
+      await js('delete navigator.clipboard; delete window.__copiedFixture')
+      await click('[aria-label="上一个匹配"]')
+      await until("document.querySelector('.hit-navigation')?.innerText.includes('1301')")
+      await until(visibleHit)
+      await shot('search')
+      await click('[data-tab="overview"]')
+      await click('[data-action="review"]')
+      await click('[data-select="ev-006"]')
+      await click('[data-action="configure"]')
+      await until(find('dialog.settings'))
+      await click('dialog .icon')
+      await until(find('.preview article'))
+      assert.equal(await js(find('[data-select="ev-006"]')+'.checked'),false)
+      assert.ok(await js("document.querySelector('.related-note')?.textContent.includes('06')"))
+      assert.ok(await js("!!document.querySelector('[data-select=\"ev-006\"]').parentElement.querySelector('.relevant')"))
+      await click('dialog .icon')
+    }
     const choices = await call('saveProviderKey', provider, fakeKey)
     assert.ok(!JSON.stringify(choices).includes(fakeKey))
     assert.ok(!readFileSync(join(profile, 'credentials.json'), 'utf8').includes(fakeKey))
     assert.ok((await call('testProvider', provider)).ok)
     assert.equal(modelQueries, round + 1)
-    await call('declineCloudAnalysis', id)
-    await until(find('.history-item'))
-    await click('.history-item')
-    await click('[data-action="review"]')
+    const first = reviews.length
+    if (round === 0) {
+      behavior = 'failure'
+      await click('[data-action="review"]')
+      await click('[data-action="send"]')
+      await until(find('.run-banner.failed'))
+      assert.ok(await js("document.querySelector('.run-banner').innerText.includes('HTTP 503')"))
+      assert.equal(reviews.length, first + 1)
+      await shot('failure')
+      behavior = 'normal'
+      await click('.run-banner .secondary')
+    } else await click('[data-action="review"]')
     await until(find('.preview article'))
+    const offset=reviews.length
+    const loop=round % 2 === 0
+    if (!loop) await click('[data-mode="single"]')
     await click('[data-select="ev-005"]')
     await click('[data-action="request"]')
     await until(find('[data-request]'))
     const shown = JSON.parse(await js(find('[data-request]') + '.textContent'))
-    assert.equal(reviews.length, round)
+    assert.equal(reviews.length, offset)
     await click('[data-action="send"]')
     try {
       await until("document.body.innerText.includes('测试服务复核成功')")
@@ -245,10 +390,65 @@ async function check(win) {
         source: record?.report?.source, eventTypes: record?.events.map(item => item.type), ...info })
       throw error
     }
-    assert.equal(reviews.length, round + 1)
-    assert.equal(reviews[round], JSON.stringify(shown))
-    assert.doesNotMatch(reviews[round], /ev-005|fixture\.dmp/)
+    assert.equal(reviews.length, offset + (loop ? 3 : 1))
+    assert.equal(reviews[offset], JSON.stringify(shown))
+    for (const body of reviews.slice(offset)) assert.doesNotMatch(body, /ev-005|fixture\.dmp|ffffa104|ev-002|ev-007/)
+    const saved = await call('getSession', id)
+    assert.ok(saved.localAssessment)
+    assert.equal(saved.dump.fileName, 'fixture.dmp')
+    assert.equal(saved.report.review.rounds.length,loop ? 3 : 1)
+    await click('.trace summary')
+    if (loop) {
+      await click('[data-trace="ev-006"]')
+      assert.ok(await js("document.querySelector('.terminal').innerText.includes('Pending')"))
+      if (round === 0) await shot('ai-report')
+    }
+    if (round === 0) {
+      await click('[data-action="export"]')
+      await click('[data-export="json"]')
+      const cloud = JSON.parse(readFileSync(join(output,'kernel-report-0x9f-review.json'),'utf8'))
+      assert.equal(cloud.source,'kimi')
+      assert.equal(cloud.review.rounds.length,3)
+      assert.ok(!JSON.stringify(cloud).includes(fakeKey))
+    }
+    await click('[data-source="local"]')
+    assert.equal(await js("document.querySelector('.finding-name h3').innerText"), 'samplebus.sys')
+    if (round === 0) {
+      await click('[data-action="export"]')
+      await click('[data-export="json"]')
+      const local = JSON.parse(readFileSync(join(output,'kernel-report-0x9f.json'),'utf8'))
+      assert.equal(local.source,'local')
+      assert.ok(!local.review)
+    }
+    await click('[data-source="kimi"]')
+    assert.ok(await js("document.body.innerText.includes('测试服务复核成功')"))
     assert.equal((await call('getSession', id)).report.rootCause.confidence, 'medium')
+    if (round === 0) {
+      const beforeRepeat = reviews.length
+      await click('[data-action="review"]')
+      await until(find('.preview article'))
+      assert.equal(await js(find('[data-select="ev-005"]') + '.checked'), false)
+      assert.ok(await js("document.querySelector('.review-notice').innerText.includes('替换上次复核意见')"))
+      assert.equal(reviews.length, beforeRepeat)
+      behavior = 'failure'
+      await click('[data-action="send"]')
+      await until(find('.run-banner.failed'))
+      assert.equal(reviews.length, beforeRepeat + 1)
+      assert.ok(await js("document.querySelector('.run-banner').innerText.includes('保留上次复核')"))
+      const preserved = await call('getSession', id)
+      assert.equal(preserved.state, 'completed_ai')
+      assert.deepEqual(preserved.report, saved.report)
+      assert.deepEqual(preserved.localAssessment, saved.localAssessment)
+      behavior = 'normal'
+      await click('.run-banner .secondary')
+      await until(find('.preview article'))
+      await click('[data-mode="single"]')
+      await click('[data-action="send"]')
+      await until("document.querySelector('.trace summary')?.innerText.includes('单次复核')")
+      assert.equal(await js("!!document.querySelector('.run-banner.failed')"),false)
+      assert.equal(reviews.length, beforeRepeat + 2)
+      assert.doesNotMatch(reviews.at(-1), /ev-005|测试服务复核成功|fixture\.dmp/)
+    }
     await click('[aria-label="删除历史记录"]')
     await click('[data-action="delete"]')
     await until(find('.welcome'))
@@ -256,7 +456,7 @@ async function check(win) {
     assert.ok(cleared.every(p => !p.configured))
     assert.deepEqual(await js('window.kernelDump.listSessions()'), [])
   }
-  console.log('模拟复核次数', repeat)
+  console.log('已验证普通会话', repeat, '个 · 含重选证据、保留上次报告与再次复核，共模拟', reviews.length, '次模型请求')
   assert.deepEqual(errors, [])
   assert.deepEqual(blocked, [])
   console.log('界面回归通过 · 真实 IPC、示例、证据、复核预览、导出、设置、异常转储、删除记录、密钥加解密、模拟复核 · 页面零联网请求')

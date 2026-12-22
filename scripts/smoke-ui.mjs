@@ -9,6 +9,7 @@ await mkdir(output, { recursive: true })
 const temp = await mkdtemp(join(tmpdir(), 'kda-ui-'))
 const env = { ...process.env, APPDATA: temp, LOCALAPPDATA: temp, KDA_FIXTURE: temp }
 env.KDA_ARCHIVE = process.argv.includes('--archive') ? '1' : '0'
+delete env.KIMI_API_KEY
 delete env.ELECTRON_RUN_AS_NODE
 delete env.ELECTRON_RENDERER_URL
 try {

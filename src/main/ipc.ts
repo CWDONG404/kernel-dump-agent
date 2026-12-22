@@ -4,11 +4,12 @@ import type { AnalysisOrchestrator } from './orchestrator'
 import type { ProviderService } from './provider-service'
 import type { SessionStore } from './session-store'
 import { exportReport } from './exporter'
+import { rehearseExample } from './rehearsal'
 import { createExample } from './example'
 import { EXAMPLE_ID } from '../shared/constants'
-import { sessionView } from './session-view'
+import { localReport, sessionView } from './session-view'
 import { SESSION_ID } from './session-store'
-import { AppSettingsSchema, ProviderIdSchema } from '../shared/contracts'
+import { AppSettingsSchema, ProviderIdSchema, ReviewModeSchema } from '../shared/contracts'
 
 export function registerIpc(options: {
   orchestrator: AnalysisOrchestrator
@@ -27,6 +28,7 @@ export function registerIpc(options: {
     })
   }
   handle('analysis:example', () => sessionView(createExample()))
+  handle('analysis:rehearse', (_event, ids: unknown) => rehearseExample(parseEvidenceIds(ids) ?? []))
 
   handle('dump:select', async () => {
     const result = await dialog.showOpenDialog({
@@ -41,8 +43,8 @@ export function registerIpc(options: {
     return sessionView(await orchestrator.start(path))
   })
   handle('analysis:cancel', (_event, sessionId: unknown) => orchestrator.cancel(parseId(sessionId)))
-  handle('analysis:preview', (_event, sessionId: unknown, evidenceIds?: unknown) =>
-    orchestrator.getCloudPreview(parseId(sessionId), parseEvidenceIds(evidenceIds))
+  handle('analysis:preview', (_event, sessionId: unknown, evidenceIds?: unknown, mode: unknown = 'single') =>
+    orchestrator.getCloudPreview(parseId(sessionId), parseEvidenceIds(evidenceIds), ReviewModeSchema.parse(mode))
   )
   handle('analysis:discard-preview', (_event, previewId: unknown) => orchestrator.discardPreview(parseId(previewId)))
   handle('analysis:confirm-cloud', (_event, sessionId: unknown, previewId: unknown) =>
@@ -61,11 +63,13 @@ export function registerIpc(options: {
     return item.content
   })
   handle('sessions:delete', (_event, sessionId: unknown) => orchestrator.remove(parseId(sessionId)))
-  handle('report:export', async (_event, sessionId: unknown, format: unknown) => {
+  handle('report:export', async (_event, sessionId: unknown, format: unknown, source?: unknown) => {
     if (format !== 'html' && format !== 'json') throw new Error('无效的导出格式')
     const session = sessionId === EXAMPLE_ID ? createExample() : await store.get(parseId(sessionId))
     if (!session?.report) throw new Error('当前会话没有可导出的报告')
-    return exportReport(session.report, format)
+    const report = source === 'local' ? localReport(session) : session.report
+    if (!report || (source && source !== report.source)) throw new Error('当前报告已变化，请重新选择')
+    return exportReport(report, format)
   })
   handle('providers:list', () => providers.listPublicState())
   handle('providers:save-key', (_event, providerId: unknown, key: unknown) => {

@@ -15,10 +15,10 @@ function createWindow(): BrowserWindow {
     height: 920,
     minWidth: 900,
     minHeight: 620,
-    backgroundColor: '#101318',
+    backgroundColor: '#f6f9f7',
     show: false,
     autoHideMenuBar: true,
-    title: 'Kernel Dump Agent',
+    title: 'Kernel Dump Agent Pro',
     webPreferences: {
       preload: join(__dirname, '../preload/index.cjs'),
       nodeIntegration: false,

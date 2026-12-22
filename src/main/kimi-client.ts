@@ -15,7 +15,7 @@ const SYSTEM_PROMPT = `依据提供的 Windows x64 内核转储证据，写一�
 Probably caused by 只提供线索。符号缺失、栈不完整或线索冲突时降低置信度，并说明还需核实什么。
 只输出约定的 JSON 对象。`
 
-const ANALYSIS_JSON_SCHEMA = {
+export const ANALYSIS_JSON_SCHEMA = {
   name: 'kernel_dump_analysis',
   strict: true,
   schema: {
@@ -132,7 +132,7 @@ interface ChatChunk {
   usage?: StreamResult['usage']
 }
 
-// 不持久化推理流，也不在格式错误时自动重发。每次授权只对应一个 POST。
+// 每个回合只有一次 POST。忽略推理流，格式错误时不自动重发。
 export async function readCompletion(response: Response): Promise<StreamResult> {
   if (!response.ok) throw new Error(`Kimi 请求失败（HTTP ${response.status}）`)
   if (!response.body) throw new Error('Kimi 响应为空')
@@ -184,13 +184,22 @@ export async function readCompletion(response: Response): Promise<StreamResult> 
   return { content, usage }
 }
 
+interface CompletionOptions {
+  preset: ProviderPreset
+  key: string
+  body: string
+  signal: AbortSignal
+}
+
 export class KimiClient {
-  async analyze(options: {
-    preset: ProviderPreset
-    key: string
-    body: string
-    signal: AbortSignal
-  }): Promise<{ analysis: KimiAnalysis; usage: ApiUsage }> {
+  async analyze(options: CompletionOptions): Promise<{ analysis: KimiAnalysis; usage: ApiUsage }> {
+    const { value, usage } = await this.completeJson(options)
+    const parsed = KimiAnalysisSchema.safeParse(value)
+    if (!parsed.success) throw new Error('Kimi 报告结构或引用格式不完整')
+    return { analysis: parsed.data, usage }
+  }
+
+  async completeJson(options: CompletionOptions): Promise<{ value: unknown; usage: ApiUsage }> {
     const signal = AbortSignal.any([options.signal, AbortSignal.timeout(180_000)])
     const response = await fetch(options.preset.baseUrl + '/chat/completions', {
       method: 'POST',
@@ -201,7 +210,7 @@ export class KimiClient {
     })
     const result = await readCompletion(response)
     return {
-      analysis: parseAnalysis(result.content),
+      value: parseJson(result.content),
       usage: {
         providerId: options.preset.id,
         model: (JSON.parse(options.body) as ChatRequest).model,
@@ -213,7 +222,7 @@ export class KimiClient {
   }
 }
 
-function parseAnalysis(content: string): KimiAnalysis {
+function parseJson(content: string): unknown {
   const cleaned = content.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')
   if (!cleaned) throw new Error('Kimi 未返回最终报告内容')
   let value: unknown
@@ -222,7 +231,5 @@ function parseAnalysis(content: string): KimiAnalysis {
   } catch {
     throw new Error('Kimi 最终内容不是合法 JSON')
   }
-  const parsed = KimiAnalysisSchema.safeParse(value)
-  if (!parsed.success) throw new Error('Kimi 报告结构或引用格式不完整')
-  return parsed.data
+  return value
 }

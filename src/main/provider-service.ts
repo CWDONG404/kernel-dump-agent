@@ -33,7 +33,7 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
     id: 'kimi-code',
     name: 'Kimi Code',
     baseUrl: 'https://api.kimi.com/coding/v1',
-    defaultModel: 'k3'
+    defaultModel: 'k3.1-pro'
   }
 ] as const
 
@@ -51,13 +51,19 @@ export class ProviderService {
   private readonly settingsPath: string
   private readonly credentialsPath: string
 
+  private readonly environmentKey?: string
+
   constructor(userDataPath: string) {
+    // 只识别明确的 Kimi Code 凭据。禁止跨站点尝试同一个密钥。
+    const key = process.env['KIMI_API_KEY']?.trim()
+    if (key?.startsWith('sk-kimi-') && key.length <= 512) this.environmentKey = key
     this.settingsPath = join(userDataPath, 'settings.json')
     this.credentialsPath = join(userDataPath, 'credentials.json')
   }
 
   async getSettings(): Promise<AppSettings> {
-    const raw = await readJsonFile<unknown>(this.settingsPath, {})
+    const raw = await readJsonFile<unknown>(this.settingsPath, this.environmentKey
+      ? { selectedProviderId: 'kimi-code' } : {})
     return AppSettingsSchema.parse(raw)
   }
 
@@ -67,6 +73,10 @@ export class ProviderService {
     return parsed
   }
 
+  private envKey(providerId: ProviderId, settings: AppSettings) {
+    return providerId === 'kimi-code' && settings.useEnvironmentKey !== false ? this.environmentKey : undefined
+  }
+
   async listPublicState(): Promise<ProviderPublicState[]> {
     const [settings, credentials] = await Promise.all([
       this.getSettings(),
@@ -74,7 +84,9 @@ export class ProviderService {
     ])
     return PROVIDER_PRESETS.map((preset) => ({
       ...preset,
-      configured: Boolean(credentials[preset.id]),
+      configured: Boolean(credentials[preset.id] || this.envKey(preset.id, settings)),
+      environmentAvailable: preset.id === 'kimi-code' && Boolean(this.environmentKey),
+      credentialSource: credentials[preset.id] ? 'local' : this.envKey(preset.id, settings) ? 'environment' : undefined,
       maskedKey: credentials[preset.id] ? '已配置' : undefined,
       defaultModel: this.getModel(preset.id),
       selected: settings.selectedProviderId === preset.id
@@ -107,7 +119,7 @@ export class ProviderService {
     ProviderIdSchema.parse(providerId)
     const credentials = await readJsonFile<CredentialFile>(this.credentialsPath, {})
     const record = credentials[providerId]
-    if (!record) return null
+    if (!record) return this.envKey(providerId, await this.getSettings()) ?? null
     if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error('Windows 凭据解密当前不可用')
     return this.decrypt(Buffer.from(record.encrypted, 'base64'))
   }
@@ -139,7 +151,7 @@ export class ProviderService {
       }
       const body = (await response.json()) as { data?: Array<{ id?: string }> }
       const models = (body.data ?? []).map((item) => item.id).filter((id): id is string => Boolean(id))
-      const preferences = providerId === 'kimi-code' ? ['k3', 'k3-256k', 'kimi-for-coding'] : ['kimi-k3']
+      const preferences = providerId === 'kimi-code' ? ['k3.1-pro', 'k3', 'k3-256k', 'kimi-for-coding'] : ['kimi-k3', 'kimi-k3.1-pro']
       const model = preferences.find((candidate) => models.includes(candidate))
       if (!model) return { ok: false, message: 'Key 有效，但模型列表中没有可用 K3' }
       if (!candidateKey?.trim()) this.models.set(providerId, model)

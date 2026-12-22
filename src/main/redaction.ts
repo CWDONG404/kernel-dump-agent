@@ -32,16 +32,34 @@ export function createRedactor() {
     .replace(/\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/g, '[IP_REDACTED]')
     .replace(/\b(?:[\da-f]{2}[:-]){5}[\da-f]{2}\b/gi, '[MAC_REDACTED]')
     .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, '[GUID_REDACTED]')
-    .replace(/\b(?:0x)?(?:[\da-f]{8}`[\da-f]{8}|[\da-f]{12,})\b/gi, value => {
+    .replace(/\b(?:0x)?(?:[\da-f]{8}`[\da-f]{8}|[\da-f]{12,})\b/gi, (value, offset: number, source: string) => {
       const normalized = value.toLowerCase().replace(/^0x/, '').replaceAll('`', '')
       // 小整数常是停止码的子类型，保留数值才能读懂 Arg1。
-      if (/^0+[0-9a-f]{1,4}$/.test(normalized)) return '0x' + Number.parseInt(normalized, 16).toString(16)
-      return '[' + alias(addresses, normalized, 'ADDR') + ']'
+      const display = /^0+[0-9a-f]{1,4}$/.test(normalized)
+        ? '0x' + Number.parseInt(normalized, 16).toString(16)
+        : '[' + alias(addresses, normalized, 'ADDR') + ']'
+      // 固定列以连续空格分隔。保留下一列起点，不改变单独的参数值。
+      const next = offset + value.length
+      return source.startsWith('  ', next) ? display.padEnd(value.length) : display
     })
 }
 
 export function redactText(input: string): string {
   return createRedactor()(input)
+}
+
+// x64 转录会把 32 位异常码补齐为 16 个十六进制位。仅在两个确定的参数位置还原数值。
+export function displayArgument(code: string, index: number, text: string) {
+  if (index !== 0 || !/^0x(?:3b|7e)$/i.test(code)) return text
+  const extended = text.match(/^(?:0x)?(?:00000000`?([0-9a-f]{8})|ffffffff`?([89a-f][0-9a-f]{7}))$/i)
+  return extended ? '0x' + (extended[1] ?? extended[2])!.toUpperCase() : text
+}
+
+function normalizeCheck(item: Evidence) {
+  if (item.category !== 'bugcheck' && item.category !== 'diagnostic') return item.content
+  return item.content.replace(
+    /(^[ \t]*Bugcheck[ \t]+(?:code[ \t]*[:=]?[ \t]*)?(?:0x)?0*(3b|7e)(?:[ \t]*,[ \t]*\{[ \t]*|[ \t]*\r?\n[ \t]*(?:Arguments?|Parameters?)[ \t]*[:=]?[ \t]+))((?:0x)?[\da-f]{8}`?[\da-f]{8})\b/gim,
+    (_, prefix: string, digits: string, value: string) => prefix + displayArgument('0x' + digits, 0, value))
 }
 
 export function redactEvidence(items: Evidence[], scrub = createRedactor()): Evidence[] {
@@ -51,7 +69,7 @@ export function redactEvidence(items: Evidence[], scrub = createRedactor()): Evi
     command: item.command ? scrub(item.command) : undefined,
     redactedContent: item.category === 'dump'
       ? '[文件元数据仅保留在本机]'
-      : scrub(item.content),
+      : scrub(normalizeCheck(item)),
     shareByDefault: item.shareByDefault && canShare(item)
   }))
 }
@@ -64,7 +82,8 @@ export function canShare(item: Evidence): boolean {
 }
 
 export function shareableEvidence(items: Evidence[]): Evidence[] {
-  return redactEvidence(items.filter(canShare)).map(item => ({
+  // 先为整份报告分配地址代号，再筛选。切换授权范围不能让同一个地址换号。
+  return redactEvidence(items).filter(canShare).map(item => ({
     ...item,
     content: item.redactedContent
   }))

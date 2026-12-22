@@ -6,6 +6,7 @@ import { listPackage, extractFile } from '@electron/asar'
 const root = resolve('release/win-unpacked')
 const folder = join(root, 'resources')
 const archive = join(folder, 'app.asar')
+const knownKey = process.env.KIMI_API_KEY?.trim()
 const names = listPackage(archive).map(name => name.replaceAll('\\', '/').replace(/^\//, ''))
 const manifest = JSON.parse(extractFile(archive, 'package.json'))
 const pkg = JSON.parse(readFileSync('package.json', 'utf8'))
@@ -19,6 +20,7 @@ for (const name of names) {
     '应用归档含意外文件 ' + name)
   if (!/\.(?:js|cjs|css|html|json)$/.test(name)) continue
   const file = extractFile(archive, join(...name.split('/'))).toString('utf8')
+  if (knownKey && knownKey.length >= 8) assert.ok(!file.includes(knownKey), '归档含本地模型凭据 ' + name)
   assert.ok(!/[a-z]:[\\/]+users[\\/]+|-----BEGIN [^\n-]*PRIVATE KEY-----|\b(?:ghp_|github_pat_|sk-)[a-z\d_-]{22,}/i.test(file),
     '归档需核查本地标识或密钥 ' + name)
 }
