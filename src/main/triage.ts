@@ -37,8 +37,13 @@ export function instructionIndex(code: string) {
 export function instructionModule(check: ReportV1['bugcheck'], evidence: Evidence[]) {
   const position = instructionIndex(check.code)
   if (position === undefined) return
-  const ip = hex(check.parameters[position])
-  const rawIp = check.parameters[position]?.trim()
+  return moduleAtAddress(check.parameters[position], evidence)
+}
+
+// 返回地址和故障指令使用同一套加载区间规则，但不是同一种证据。
+export function moduleAtAddress(value: string | undefined, evidence: Evidence[]) {
+  const ip = hex(value)
+  const rawIp = value?.trim()
   if (!ip || ip === '0' || !rawIp || !/^(?:0x)?[\da-f]{8}`?[\da-f]{8}$/i.test(rawIp)) return
   const address = BigInt('0x' + ip)
   const matches: { name: string; id: string; offset: string; image?: string }[] = []
@@ -68,6 +73,23 @@ export function triage(check: ReportV1['bugcheck'], evidence: Evidence[]): Findi
     !commandFailed(item.content) && /BugCheck\s+(?:0x)?[0-9a-f]+\s*,\s*\{/i.test(item.content))
   const origin = source ?? fallback
   const evidenceIds = origin ? [origin.id] : []
+  if (check.code === '0xc2') {
+    if (subtype === '99') return {
+      summary: '释放内核内存时，Windows 检测到地址无效。',
+      detail: '子类型 0x99 表示释放地址无效，也可能是内存块的管理信息已损坏。第二个参数是待释放地址。',
+      next: '对照分配时的原始指针和释放时传入的地址，再核对内存块的管理信息。', evidenceIds
+    }
+    if (subtype === '6' || subtype === '7') return {
+      summary: '系统检测到同一块内核内存被重复释放。',
+      detail: '子类型 0x0' + subtype + ' 表示尝试释放已经释放过的内存块。',
+      next: '查找第一次释放的位置，核对清理和异常退出路径是否重复回收同一对象。', evidenceIds
+    }
+    return {
+      summary: 'Windows 检测到不合法的内核内存池操作。',
+      detail: '内存池请求未通过系统检查。仅凭这个停止码还不能区分分配、释放或更早的破坏。',
+      next: '对照第一个参数和调用栈，确认系统拒绝的是哪一种内存操作。', evidenceIds
+    }
+  }
   if (check.code === '0x9f' && subtype === '3') {
     const irps = findIrp(check.parameters[3], evidence)
     return {

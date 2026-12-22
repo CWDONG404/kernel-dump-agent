@@ -17,6 +17,8 @@ ul{margin:0;padding-left:22px}li+li{margin-top:7px}footer{border-bottom:0}
 .primary h1{font:650 clamp(21px,3.3vw,30px)/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;letter-spacing:0;margin:9px 0}
 .subject{display:flex;flex-wrap:wrap;gap:18px 48px;padding:16px 0 22px}.subject strong,.subject code{font:600 22px/1.5 Consolas,"Microsoft YaHei UI",monospace;color:#08685b}.subject b{font-size:20px}.subject small{display:block;font:14px/1.65 "Microsoft YaHei UI",sans-serif}
 .todo{background:#edf7f2;padding:15px 18px;border-left:3px solid #087668;margin:16px 0 4px}.todo b{color:#09675c;margin-right:14px}
+.ai{margin:22px 0 18px;padding:20px 22px;background:#eef4ff;border-left:3px solid #365b9a;border-radius:4px 12px 12px 4px}
+.ai b,.ai h3{color:#284a83}.ai h3{font-size:14px;margin:12px 0 0}.ai p{margin:6px 0}.mode{color:#536473;font-size:14px}
 .limit{color:#536473;margin:10px 0 12px}details{margin:14px 0 24px}summary{cursor:pointer;font-weight:600;color:#32605b}
 #sources{margin-top:22px}article{scroll-margin-top:16px}h2{letter-spacing:.02em}
 @media print{pre{white-space:pre-wrap;overflow:visible;background:#fff;color:#13292d;overflow-wrap:anywhere}body{background:white}main{padding:0;margin:0}article a{display:none}h2,h3,small{break-after:avoid}#sources{break-before:page}}
@@ -27,9 +29,11 @@ ul{margin:0;padding-left:22px}li+li{margin-top:7px}footer{border-bottom:0}
     <div class="subject"><div><small>优先排查</small><strong>samplebus.sys</strong></div>
 
     <div><small>定位可信度</small><b>中</b></div></div>
-    <h2>判断依据</h2><ul><li>同一条电源请求在电源队列里仍处于等待状态。　<a href="#ev-0">01</a> <a href="#ev-5">06</a></li><li>队列指向 SampleBus 设备栈，自动分析也指向该驱动。　<a href="#ev-4">05</a> <a href="#ev-5">06</a></li></ul>
+    <p class="mode">合成示例，仅在本机演示</p>
+    <h2>本机核实的依据</h2><ul><li>同一条电源请求在电源队列里仍处于等待状态。　<a href="#ev-0">01</a> <a href="#ev-5">06</a></li><li>队列指向 SampleBus 设备栈，自动分析也指向该驱动。　<a href="#ev-4">05</a> <a href="#ev-5">06</a></li></ul>
     <p class="limit">定位到了设备栈，尚不能区分是哪一层没有完成请求。</p>
-    <div class="todo"><b>下一步</b>固定外设和电源设置，在测试机上对比两个驱动版本的睡眠唤醒结果。</div>
+    <div class="todo"><b>下一步</b>固定外设和电源设置，在测试机上对比两个驱动版本的睡眠唤醒结果。
+    </div>
   </section>
 <details><summary>停止码参数与符号状态</summary>
 <section><h1><strong>0x9F</strong>DRIVER_POWER_STATE_FAILURE</h1>
@@ -78,5 +82,5 @@ Outstanding power IRPs
 [ADDR_004]         [ADDR_005]         nt
 [ADDR_006]         [ADDR_007]         samplebus
 [ADDR_008]         [ADDR_009]         ACPI</pre><a href="#top">回到摘要 ↑</a></article>
-<footer>Kernel Dump Agent Pro 0.4.0　 ·　 已按规则过滤常见标识，分享前请复查业务名称与上下文。</footer>
+<footer>Kernel Dump Agent Pro 0.5.0　 ·　 已按规则过滤常见标识，分享前请复查业务名称与上下文。</footer>
 </main></body></html>

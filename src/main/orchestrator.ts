@@ -11,7 +11,7 @@ import type { ProviderService } from './provider-service'
 import { canShare, redactEvidence, redactText } from './redaction'
 import { buildLocalReport, mergeKimiAnalysis } from './report'
 import type { SessionStore } from './session-store'
-import { localReport } from './session-view'
+import { localReport, withBrief } from './session-view'
 import { readSavedReport } from './saved-report'
 import { commandFailed } from './triage'
 import { ensureDirectory, errorMessage, nowIso } from './utils'
@@ -54,8 +54,14 @@ export class AnalysisOrchestrator {
     })
   }
 
-  // 授权只存活到本次窗口关闭。只有选择文件时显式带入当前授权，才能发起匿名诊断。
+  // 新文件授权仅在当前窗口存活。对一份历史记录的同意只绑定到该次请求。
+  private once?: { id: string; binding: string; sessionId: string }
   private grant?: { id: string; binding: string }
+
+  private authorized(id:string, sessionId:string) {
+    if (this.once?.sessionId===sessionId && this.once.id===id) return this.once
+    return this.grant?.id===id ? this.grant : undefined
+  }
 
   private bind(provider:ProviderId, key:string) {
     return createHash('sha256').update(JSON.stringify([provider,this.providers.getPreset(provider).baseUrl,this.providers.getModel(provider),key])).digest('hex')
@@ -63,6 +69,7 @@ export class AnalysisOrchestrator {
 
   async authorizeJoint(provider: ProviderId | null) {
     this.grant = undefined
+    this.once = undefined
     if (!provider) return
     const settings = await this.providers.getSettings()
     if (settings.selectedProviderId !== provider) throw new Error('服务已变更，请重新确认。')
@@ -103,7 +110,9 @@ export class AnalysisOrchestrator {
     this.engine.cancel(id)
     const session = await this.store.get(id)
     if (!session || ['completed_ai', 'completed_local', 'failed', 'cancelled'].includes(session.state)) return
-    if (session.report && session.state === 'local_scanning') {
+    if (session.report?.source === 'local' && session.report.aiOutcome === 'pending') {
+      await this.transition(id,'completed_local','已取消 AI 诊断，保留本地结论',{...session.report,aiOutcome:'cancelled'})
+    } else if (session.report && session.state === 'local_scanning') {
       await this.transition(id, 'completed_local', '已停止补查，保留已有定位结果')
     } else if (session.report && ['cloud_analyzing', 'verifying'].includes(session.state)) {
       if (session.report.source === 'kimi') await this.transition(id, 'completed_ai', '已取消复核，保留上次复核结果')
@@ -118,6 +127,7 @@ export class AnalysisOrchestrator {
     }
     this.consent.clear()
     this.grant = undefined
+    this.once = undefined
   }
 
   async remove(id: string) {
@@ -175,38 +185,65 @@ export class AnalysisOrchestrator {
     return session
   }
 
+  async diagnoseSaved(id: string, provider: ProviderId) {
+    const signal = this.reserve(id)
+    try {
+      const session = await this.requireReviewable(id)
+      if (session.report?.source !== 'local' || session.report.sessionId !== id) throw new Error('只能对本地记录发起匿名诊断')
+      const local = withBrief(session.report, session.events)
+      if (!jointPlan(local)) throw new Error('没有可核对的匿名诊断特征，请重新选择原始转储。')
+      const settings = await this.providers.getSettings()
+      if (provider !== settings.selectedProviderId) throw new Error('服务已变更，请重新确认。')
+      const key = await this.providers.getKey(provider)
+      if (!key) throw new Error('请先配置 Kimi。')
+      signal.throwIfAborted()
+      const token = randomUUID()
+      this.once = {id:token,sessionId:id,binding:this.bind(provider,key)}
+      this.consent.clear()
+      this.launch(id,this.completeJoint(token,settings,local,signal).finally(()=>{
+        if (this.once?.id===token) this.once=undefined
+      }))
+    } catch (error) {
+      this.active = undefined
+      throw error
+    }
+  }
+
   private async joint(grant:string, settings:AppSettings, report:ReportV1, signal:AbortSignal) {
     const provider = settings.selectedProviderId
     const preset = this.providers.getPreset(provider)
     const sessionId = report.sessionId
-    const abort = AbortSignal.any([signal,AbortSignal.timeout(90_000)])
+    const abort = AbortSignal.any([signal,AbortSignal.timeout(270_000)])
     try {
       const model = this.providers.getModel(provider)
       const result = await runJoint({
         report, settings, model, signal:abort,
         ask:async body=>{
           const [fresh,key] = await Promise.all([this.providers.getSettings(), this.providers.getKey(provider)])
-          if (!this.grant || grant !== this.grant.id || provider !== fresh.selectedProviderId || !key ||
-              this.grant.binding !== this.bind(provider,key) || this.providers.getModel(provider) !== model) {
+          const approval = this.authorized(grant,sessionId)
+          if (!approval || provider !== fresh.selectedProviderId || !key ||
+              approval.binding !== this.bind(provider,key) || this.providers.getModel(provider) !== model) {
             throw new JointStopped('联合诊断的授权已失效，请重新开启')
           }
           if (!this.client.completeJson) throw new JointStopped('当前服务不支持联合诊断')
           abort.throwIfAborted()
           const answer=await this.client.completeJson({body,preset,key,signal:abort})
           abort.throwIfAborted()
-          if (grant !== this.grant?.id || this.grant.binding !== this.bind(provider,key)) {
+          const current = this.authorized(grant,sessionId)
+          const [after, afterKey] = await Promise.all([this.providers.getSettings(), this.providers.getKey(provider)])
+          if (!current || after.selectedProviderId!==provider || !afterKey || current.binding !== this.bind(provider,afterKey)) {
             throw new JointStopped('联合诊断的授权已失效，请重新开启')
           }
           return answer
         },
         onStep:async (round,turn)=>{
           await this.emit(this.event(sessionId,'phase.started','joint',
-            'AI 第 ' + round + ' 轮 · ' + turn.question + ' ' + turn.result))
+            (round===1 ? 'AI 正在核对触发机制和复测条件' : 'AI 第 ' + round + ' 轮 · ' + turn.question + ' ' + turn.result)))
         }
       })
       abort.throwIfAborted()
-      if (grant !== this.grant?.id) throw new JointStopped('已关闭联合诊断')
-      return { result, basis:report.brief?.basis, subject:report.brief?.subject }
+      if (!this.authorized(grant,sessionId)) throw new JointStopped('已关闭联合诊断')
+      return { result }
     } catch(error) {
       const reason = error instanceof JointStopped ? error.message :
         abort.aborted ? 'AI 诊断超时或已停止' : errorMessage(error).match(/HTTP \d{3}/)?.[0] ?? 'AI 服务暂时不可用'
@@ -214,17 +251,42 @@ export class AnalysisOrchestrator {
     }
   }
 
+  private async completeJoint(grant:string, settings:AppSettings, local:ReportV1, signal:AbortSignal) {
+    const id = local.sessionId
+    if (signal.aborted) return
+    await this.transition(id,'cloud_analyzing','已核对本机证据，正在分析触发原因',{...local,aiOutcome:'pending'})
+    const outcome = await this.joint(grant,settings,local,signal)
+    if (signal.aborted) return
+    if (!outcome.result || !this.authorized(grant,id)) {
+      const reason = outcome.reason ?? '已关闭联合诊断'
+      await this.emit(this.event(id,'warning','joint',reason+'。已保留本机诊断结果。'))
+      if (!signal.aborted) await this.transition(id,'completed_local','AI 未完成，保留本地结论',{...local,aiOutcome:'failed'})
+      return
+    }
+    await this.transition(id,'verifying','核对 AI 判断与本机证据')
+    if (signal.aborted) return
+    if (!this.authorized(grant,id)) {
+      await this.transition(id,'completed_local','已关闭联合诊断',{...local,aiOutcome:'cancelled'})
+      return
+    }
+    await this.transition(id,'completed_ai','AI 已给出排查优先级和对照试验',{
+      ...local,...outcome.result,source:'kimi',generatedAt:nowIso(),aiOutcome:undefined
+    })
+  }
+
   private async runLocal(session: SessionSummary, signal: AbortSignal, grant?:string) {
     const { id, dump } = session
     const evidence: Evidence[] = []
     let verified: {architecture:string;dumpClass:string} | undefined
-    let pending: ReturnType<AnalysisOrchestrator['joint']> | undefined
     let local: ReportV1 | undefined
     try {
       await this.transition(id, 'local_scanning', '检查文件，读取蓝屏现场')
       const settings = await this.providers.getSettings()
       signal.throwIfAborted()
-      const snapshot = () => buildLocalReport(id,{...dump,...verified},redactEvidence(evidence))
+      const snapshot = ():ReportV1 => ({
+        ...buildLocalReport(id,{...dump,...verified},redactEvidence(evidence)),
+        aiOutcome:grant?'pending':'offline'
+      })
       try {
         verified = await this.engine.run(id, dump, this.symbolCache, async event => {
           signal.throwIfAborted()
@@ -232,14 +294,11 @@ export class AnalysisOrchestrator {
             verified={architecture:event.architecture,dumpClass:event.dumpClass}
           }
           await this.nativeEvent(id,event,evidence)
-          // 第一组证据到达即可展示。可选 AI 与符号匹配并行，无需等用户看完本地报告。
+          // 先显示可验证的本地事实。首轮模型请求必须包含后续的栈和现场核验结果。
           if (!local && verified && event.type==='phase.started' && event.phase==='symbols' &&
             evidence.some(e=>e.command==='ReadBugCheckData' && canShare(e))) {
             local=snapshot()
-            await this.transition(id,'local_scanning','故障位置已初查，正在自动匹配符号并核对调用栈',local)
-            if (grant && local.brief?.basis==='mapped' && jointPlan(local)) {
-              pending=this.joint(grant,settings,local,signal)
-            }
+            await this.transition(id,'local_scanning',grant?'已读到停止码，正为 AI 核对符号和调用路径':'已读到停止码，正在自动核对符号和调用路径',local)
           }
         },settings.symbolServerEnabled)
       } catch(error) {
@@ -255,27 +314,16 @@ export class AnalysisOrchestrator {
       }
       local = snapshot()
       if (!grant || !jointPlan(local)) {
-        await this.transition(id,'completed_local',grant?'当前停止码缺少可核对的事实，已在本机完成诊断':'本地诊断完成',local)
+        if (grant) local.aiOutcome='unavailable'
+        await this.transition(id,'completed_local',grant?'无可用的匿名诊断特征，未调用 AI':'仅本机诊断，本次未开启 AI',local)
         return
       }
-      await this.transition(id,'cloud_analyzing','正在结合本地证据确定复测方案',local)
-      const result=await (pending ?? this.joint(grant,settings,local,signal))
-      signal.throwIfAborted()
-      const changed = result.basis !== local.brief?.basis || result.subject !== local.brief?.subject
-      if (!result.result || changed || this.grant?.id !== grant) {
-        const reason = result.reason ?? (changed?'新取得的现场证据改变了初判':'已关闭联合诊断')
-        await this.emit(this.event(id,'warning','joint',reason+'。已保留本机诊断结果。'))
-        if(!signal.aborted)await this.transition(id,'completed_local','已使用本地结果')
-        return
-      }
-      await this.transition(id,'verifying','核对联合诊断与本机证据')
-      signal.throwIfAborted()
-      await this.transition(id,'completed_ai','联合诊断完成',{ ...local,...result.result,source:'kimi' })
+      await this.completeJoint(grant,settings,local,signal)
     } catch (error) {
       if (signal.aborted) return
       if(local && local.bugcheck.code!=='unknown'){
         await this.emit(this.event(id,'warning','joint','补充诊断未完成，已保留本机结果。'))
-        if(!signal.aborted)await this.transition(id,'completed_local','已保留本机结果',local)
+        if(!signal.aborted)await this.transition(id,'completed_local','已保留本机结果',{...local,aiOutcome:grant?'failed':'offline'})
       }else await this.transition(id,'failed',redactText(errorMessage(error)))
     }
   }

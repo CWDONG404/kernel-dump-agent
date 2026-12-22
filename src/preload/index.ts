@@ -5,6 +5,7 @@ const api: KernelDumpApi = {
   selectDump: () => ipcRenderer.invoke('dump:select'),
   getPathForFile: (file) => webUtils.getPathForFile(file),
   authorizeJoint: id => ipcRenderer.invoke('analysis:authorize-joint',id),
+  diagnoseSaved: (id, provider) => ipcRenderer.invoke('analysis:diagnose-saved',id,provider),
   startAnalysis: (dumpPath, grant) => ipcRenderer.invoke('analysis:start', dumpPath, grant),
   cancelAnalysis: (sessionId) => ipcRenderer.invoke('analysis:cancel', sessionId),
   getCloudPreview: (sessionId, evidenceIds, mode) => ipcRenderer.invoke('analysis:preview', sessionId, evidenceIds, mode),

@@ -44,6 +44,8 @@ export function registerIpc(options: {
     if (typeof path !== 'string' || !path) throw new Error('无效的 Dump 路径')
     return sessionView(await orchestrator.start(path, grant === undefined ? undefined : parseId(grant)))
   })
+  handle('analysis:diagnose-saved', (_event, id: unknown, provider:unknown) =>
+    orchestrator.diagnoseSaved(parseId(id),ProviderIdSchema.parse(provider)))
   handle('analysis:cancel', (_event, sessionId: unknown) => orchestrator.cancel(parseId(sessionId)))
   handle('analysis:preview', (_event, sessionId: unknown, evidenceIds?: unknown, mode: unknown = 'single') =>
     orchestrator.getCloudPreview(parseId(sessionId), parseEvidenceIds(evidenceIds), ReviewModeSchema.parse(mode))
@@ -71,7 +73,7 @@ export function registerIpc(options: {
     if (!session?.report) throw new Error('当前会话没有可导出的报告')
     const report = source === 'local' ? localReport(session) : session.report
     if (!report || (source && source !== report.source)) throw new Error('当前报告已变化，请重新选择')
-    return exportReport(withBrief(report), format)
+    return exportReport(withBrief(report,session.events), format)
   })
   handle('providers:list', () => providers.listPublicState())
   handle('providers:save-key', (_event, providerId: unknown, key: unknown) => {

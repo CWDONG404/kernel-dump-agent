@@ -20,9 +20,9 @@ function scenario() {
     ].join('\n')})
   ])
 }
-const finish={action:'finish',insight:'优先比较同一操作在两个版本下的表现，区分版本回归和偶发状态。',
+const finish={action:'finish',focus:'故障位置与已加载模块一致，优先排查该模块的初始化条件。',insight:'优先比较同一操作在两个版本下的表现，区分版本回归和偶发状态。',
   next:'在同一测试机上固定设备和系统，记录两个版本重复该操作时的蓝屏次数。'}
-const request=(action:string)=>({action,insight:'',next:''})
+const request=(action:string)=>({action,focus:'',insight:'',next:''})
 const usage={model:'unit',providerId:fixedSettings.selectedProviderId,promptTokens:4,completionTokens:2,totalTokens:6}
 
 async function script(report:ReportV1,answers:unknown[],requests:string[]=[]) {
@@ -44,7 +44,7 @@ test('AI 首轮可直接结束，补证每次只允许一个有结果的新问�
   assert.deepEqual(parsed[0].available,['check_context','check_stack'])
   assert.deepEqual(parsed[1].facts[1],{saved_ip:'match',exception_record:'match'})
   assert.deepEqual(parsed[1].available,['check_stack'])
-  assert.deepEqual(parsed[2].facts[2],{trap_return_agrees:true,consecutive_frames:2})
+  assert.deepEqual(parsed[2].facts[2],{trap_return_agrees:true,repeated_module:true})
   assert.deepEqual(parsed[2].available,[])
   assert.deepEqual(verified.joint.rounds[1]!.evidenceIds,['ev-001','ev-003'])
   assert.deepEqual(verified.joint.rounds[2]!.evidenceIds,['ev-001','ev-004'])

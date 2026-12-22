@@ -494,7 +494,7 @@ void CaptureFault(IDebugClient7* client, IDebugSymbols5* symbols, IDebugControl7
             (context.ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL && context.Rip != 0;
         text << "ContextIP=" << (!complete ? "missing" : context.Rip == ip ? "match" : "mismatch") << "\n";
     }
-    // 只有实际读到现场指令字节才解释指令。仅记录助记符，不把字节、操作数或寄存器带出引擎。
+    // 只记录现场助记符与宽泛类型。禁止输出字节、操作数、寄存器名或反汇编原文。
     if (memory != nullptr && found == 1 && ip >= 0xffff800000000000ULL) {
         BYTE buffer[15]{};
         ULONG bytes = 0;
@@ -509,7 +509,21 @@ void CaptureFault(IDebugClient7* client, IDebugSymbols5* symbols, IDebugControl7
                 const std::wstring rendered(instruction);
                 const std::wregex syntax(LR"(^\s*[0-9A-Fa-f`]+\s+[0-9A-Fa-f]+\s+([A-Za-z][A-Za-z0-9]{1,17})\b)");
                 std::wsmatch parts;
-                if (std::regex_search(rendered, parts, syntax)) text << "Mnemonic=" << WideToUtf8(parts[1].str()) << "\n";
+                if (std::regex_search(rendered, parts, syntax)) {
+                    const auto mnemonic = parts[1].str();
+                    text << "Mnemonic=" << WideToUtf8(mnemonic) << "\n";
+                    if (mnemonic == L"mov" || mnemonic == L"MOV") {
+                        const auto operands = parts.suffix().str();
+                        // 只识别寄存器操作数或显式内存形式，不凭 MOV 断定访问了特权寄存器。
+                        const auto flags = std::regex_constants::icase;
+                        const std::wregex special(LR"((?:^|,)\s*(?:cr[0-9]{1,2}|dr[0-9]{1,2})\s*(?:,|$))", flags);
+                        const std::wregex segment(LR"((?:^|,)\s*(?:ds|es|fs|gs|ss|cs)\s*(?:,|$))", flags);
+                        if (std::regex_search(operands, special)) text << "OperandClass=system_register\n";
+                        else if (std::regex_search(operands, segment)) text << "OperandClass=segment_register\n";
+                        else if (operands.find(L'[') != std::wstring::npos && operands.find(L']') != std::wstring::npos)
+                            text << "OperandClass=memory\n";
+                    }
+                }
             }
         }
     }

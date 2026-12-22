@@ -12,7 +12,7 @@ import { Mark, Welcome } from './Welcome'
 import { ReportView } from './ReportView'
 import { api, describeError, isActive, lastReviewProblem, sizeOf, stamp, states, stopCode, type Pane } from './ui'
 
-type Popup = 'settings' | 'export' | 'review' | 'delete' | 'joint' | 'symbols'
+type Popup = 'settings' | 'export' | 'review' | 'delete' | 'joint' | 'saved-joint' | 'symbols'
 type AsyncAction = () => Promise<void>
 const tabs = { overview: '诊断概览', evidence: '调试证据', activity: '分析记录' } as const
 
@@ -80,7 +80,13 @@ export function App() {
     run(() => load(id))
   }
   function updateSettings(data: AppSettings, choices: ProviderPublicState[]) {
-    if (grant) { setGrant(undefined); run(async () => { await api.authorizeJoint(null) }) }
+    const chosen = choices.find(p=>p.id===data.selectedProviderId)
+    if (grant && (!chosen?.configured || provider?.id!==chosen.id || provider?.defaultModel!==chosen.defaultModel ||
+      provider?.credentialSource!==chosen.credentialSource || provider?.maskedKey!==chosen.maskedKey)) {
+      setGrant(undefined)
+      setNotice({text:'模型或密钥已变更。分析新文件前请重新开启 AI。'})
+      run(async () => { await api.authorizeJoint(null) })
+    }
     setSettings(data)
     setProviders(choices)
   }
@@ -172,6 +178,27 @@ export function App() {
       run(async()=>{await api.authorizeJoint(null)})
     } else action('joint')
   }
+  const confirmAI = () => {
+    if (!provider || busy) return
+    const selected = popup==='saved-joint' ? session?.id : undefined
+    if (popup==='saved-joint' && !selected) return
+    setOpening(true)
+    run(async()=>{
+      try {
+        if (selected) {
+          await api.diagnoseSaved(selected,provider.id)
+          setLocalView(false)
+          setPane('overview')
+          await refresh()
+        } else {
+          setGrant(await api.authorizeJoint(provider.id))
+          close()
+          setNotice({text:'新打开的转储会自动用 AI 诊断，历史记录保持原样。'})
+        }
+      } catch (error) { close(); reportError(error) }
+      finally { setOpening(false) }
+    })
+  }
   const chooseSymbols = () => {
     if (!settings || busy) return
     if (!settings.symbolServerEnabled) action('symbols')
@@ -201,7 +228,7 @@ export function App() {
       </header>
       <div className="nav-top">
         <button className={(session ? 'primary' : 'secondary') + ' open-dump'} disabled={busy} onClick={newDump} title="打开转储或已导出报告 (Ctrl+O)">
-          <FolderOpen/><span>打开转储</span><kbd>Ctrl+O</kbd></button>
+          <FolderOpen/><span>{grant?'新建 AI 诊断':'打开转储'}</span><kbd>Ctrl+O</kbd></button>
         <button className={'demo-entry' + (synthetic ? ' active' : '')} onClick={example} data-action="example" title="查看合成示例">
           <FlaskConical/><span>合成示例</span><ChevronRight/></button>
       </div>
@@ -215,6 +242,7 @@ export function App() {
             <b>{item.fileName}</b>
             <span>{isActive(item.state) && <LoaderCircle className="spin"/>}
               {item.stopCode && !isActive(item.state) ? stopCode(item.stopCode) : states[item.state]}
+              {item.state==='completed_ai' ? <em className="history-ai">AI</em> : item.state==='completed_local' ? <em>本地</em> : null}
               <time>{stamp(item.updatedAt)}</time></span>
           </button>)}
           {!visible.length && <div className="empty-history">{filter ? '没有匹配的记录' :
@@ -224,7 +252,7 @@ export function App() {
       <div className="nav-bottom">
         <button className="mode-side" disabled={busy || !settings} onClick={chooseSymbols} aria-pressed={!!settings?.symbolServerEnabled}><Database/>自动配符号<span>{settings?.symbolServerEnabled ? '微软 + 本机' : '本机'}</span></button>
         <button className="mode-side" data-action="sidebar-joint" disabled={busy || !provider} onClick={chooseAI} aria-pressed={!!grant}>
-          <CloudUpload/>AI 联合诊断<span>{grant?'已启用':'关闭'}</span></button>
+          <CloudUpload/>新文件分析<span>{grant?'AI 联合诊断':'仅本机'}</span></button>
         <button className="settings-button" data-action="settings" disabled={!settings || !providers.length}
           onClick={() => action('settings')}><Settings2/>分析设置<ChevronRight/></button>
       </div>
@@ -247,7 +275,7 @@ export function App() {
           {session && running && <button className="secondary" onClick={() => run(async () => {
             await api.cancelAnalysis(session.id)
             await refresh()
-          })}><CircleX/>取消任务</button>}
+          })}><CircleX/>{session.report?.aiOutcome==='pending'?'停止并保留本地结果':'取消任务'}</button>}
           {session?.report && !running && <>
             {!session.report.fromHtml && <button className="secondary" disabled={busy} data-action="review"
               title="另行选择脱敏调试文本进行深入分析，发送前需要确认" onClick={browse}><Workflow/>
@@ -274,12 +302,12 @@ export function App() {
             <span role="status" className={'session-state' + (session.state === 'failed' || issue ? ' warning' : '')}>
               {running ? <LoaderCircle className="spin"/> : issue ? <CircleAlert/> : session.report ? <CircleCheck/> : <CircleX/>}
               {issue && hasCompare && !localView ? '上次复核' : issue && !hasCompare ? '仅有本地结果'
-                : hasCompare && localView && !running ? '本地报告' : session.report?.joint && !localView && !running ? '已完成' : states[session.state]}</span>
+                : hasCompare && localView && !running ? '本地报告' : session.report?.joint && !localView && !running ? 'AI 已参与' : states[session.state]}</span>
           </div>
         </nav>
         <main className="work-area">
           <ReportView key={session.id} session={session} report={report} pane={pane} change={setPane}
-            issue={issue || undefined} retry={browse} open={newDump} busy={busy}/>
+            issue={issue || undefined} retry={browse} open={newDump} busy={busy} diagnose={()=>action('saved-joint')}/>
         </main>
       </> : <Welcome open={newDump} example={example} disabled={busy} online={!!settings?.symbolServerEnabled} ai={!!grant} mode={chooseAI} symbols={chooseSymbols}/>}
       <footer className="statusbar">
@@ -291,18 +319,20 @@ export function App() {
     {drag && <div className="drop-overlay"><FileBox/>松开以打开转储或已导出的报告</div>}
     {notice && <div className={'toast' + (notice.error ? ' error' : '')} role="status">{notice.text}
       <button className="icon" aria-label="关闭通知" onClick={() => setNotice(undefined)}><X/></button></div>}
-    {popup === 'joint' && <Dialog close={close} title="开启 AI 联合诊断">
+    {(popup === 'joint' || popup === 'saved-joint') && <Dialog close={close} busy={opening}
+      title={popup==='saved-joint'?'用 AI 诊断这份记录':'为新文件开启 AI 联合诊断'}>
       <div className="modal-copy">
-        <h3 className="scope"><ShieldCheck/>{provider?.name ?? 'Kimi'} · 本次使用期间</h3>
-        <p>开启后，新打开的转储将自动使用 AI 诊断。HTML 报告始终离线。关闭软件、切回本机或变更模型设置后需要重新授权。</p>
-        <p><b>会发给 Kimi</b>　停止码、常见异常类型、位置类别、匹配结果和有限的帧数。最多三轮，只有缺少关键依据时才补查。</p>
+        <h3 className="scope"><ShieldCheck/>{provider?.name ?? 'Kimi'} · {popup==='saved-joint'?'仅当前这份记录':'当前窗口的新文件'}</h3>
+        {popup==='saved-joint'
+          ? <p>使用 <b>{session?.dump.fileName}</b> 已保存的证据，分析最可能的触发原因和验证办法。无需重新导入，不改变新文件的设置。</p>
+          : <p>选择或拖入转储后自动使用 AI。此操作不重跑历史记录，HTML 始终离线。关闭窗口或切换服务后需重新授权。</p>}
+        <p><b>会发给 Kimi</b>　公开停止码、异常类型、调用阶段、位置类别和证据匹配结果。按需补查，最多三轮，会使用模型额度。</p>
         <p><b>留在本机</b>　原始文件、驱动名、地址、偏移、路径、时间和调试原文。涉及公司数据时请确认允许发送上述特征。</p>
         {!provider?.configured && <p className="amber">当前没有可用密钥。配置 Kimi 后，再回来开启联合诊断。</p>}
       </div>
       <footer className="modal-actions"><button className="secondary" onClick={close}>仅在本机</button>
-        {provider?.configured ? <button className="primary" data-action="enable-joint" onClick={() => run(async()=>{
-          setGrant(await api.authorizeJoint(provider.id)); close()
-        })}>同意并开启</button> : <button className="primary" onClick={()=>action('settings')}>配置 Kimi</button>}
+        {provider?.configured ? <button className="primary" data-action="enable-joint" disabled={opening} onClick={confirmAI}>
+            {popup==='saved-joint'?'同意并诊断这份记录':'同意并开启'}</button> : <button className="primary" onClick={()=>action('settings')}>配置 Kimi</button>}
       </footer>
     </Dialog>}
     {popup === 'symbols' && settings && <Dialog close={close} title="自动补充 Windows 符号">

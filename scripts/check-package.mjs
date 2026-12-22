@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { listPackage, extractFile } from '@electron/asar'
 
-const root = resolve('release/win-unpacked')
+const root = resolve(process.env.KDA_PACKAGE_PATH || 'release/win-unpacked')
 const folder = join(root, 'resources')
 const archive = join(folder, 'app.asar')
 const knownKey = process.env.KIMI_API_KEY?.trim()

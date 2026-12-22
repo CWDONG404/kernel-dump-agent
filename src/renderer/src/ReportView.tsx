@@ -1,11 +1,11 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Activity, ArrowLeft, ArrowRight, ArrowUpRight, BookOpenCheck, Check, ChevronLeft, ChevronRight,
-  CircleAlert, CircleCheck, ClipboardCopy, Clock3, Eye, EyeOff, FileSearch, FolderOpen, Layers3,
+  CircleAlert, CircleCheck, ClipboardCopy, Cloud, Clock3, Eye, EyeOff, FileSearch, FolderOpen, Layers3,
   ListChecks, ListTree, LoaderCircle, ScanLine, Search, ShieldCheck, SquareTerminal, TriangleAlert, X
 } from 'lucide-react'
 import type { Evidence, ReportV1, SessionSummary } from '../../shared/contracts'
-import { issueSummary, offsetLabel } from '../../shared/brief'
+import { aiNote, issueSummary, offsetLabel } from '../../shared/brief'
 import { argumentLabels } from '../../shared/bugcheck'
 import { api, categories, describeError, isActive, seq, stamp, states, stopCode, type Pane } from './ui'
 import { Trace } from './ReviewTrace'
@@ -24,7 +24,8 @@ function References({ ids, selected, pick }: Lookup & { ids: string[] }) {
   </span>
 }
 
-function Overview({report, pick, selected}:Lookup & {report:ReportV1}) {
+type OverviewActions = { session:SessionSummary; busy:boolean; diagnose:()=>void }
+function Overview({report, pick, selected, session, busy, diagnose}:Lookup & OverviewActions & {report:ReportV1}) {
   const {brief, joint, evidence, symbolHealth, bugcheck, review} = report
   const [copied, setCopied] = useState<'ok'|'manual'>()
   useEffect(()=>{
@@ -39,7 +40,12 @@ function Overview({report, pick, selected}:Lookup & {report:ReportV1}) {
     try { await navigator.clipboard.writeText(issueSummary(report));setCopied('ok') }
     catch { setCopied('manual') }
   }
-  const located = ['mapped','trap','power','automatic'].includes(brief.basis)
+  const located = ['mapped','trap','power','pool','automatic'].includes(brief.basis)
+  const onlyLocal = report.source==='local' && !report.synthetic && !report.fromHtml && session.report?.source==='local'
+  const pending = isActive(session.state) && report.aiOutcome==='pending'
+  const explain = (reason:typeof brief.reasons[number],i:number) => <li key={i}>
+    <p>{reason.text}</p><References ids={reason.evidenceIds} selected={selected} pick={pointTo}/>
+  </li>
   const pointTo = (id:string) => {
     const item=evidence.find(e=>e.id===id)
     if (!item || !located) return pick(id)
@@ -78,26 +84,47 @@ function Overview({report, pick, selected}:Lookup & {report:ReportV1}) {
           </section>
           <section className="basis">
             <h2><FileSearch/>{located?'为什么先查它':'已确认的事实'}</h2>
-            <ol>{brief.reasons.map((reason,i)=><li key={i}>
-              <p>{reason.text}</p><References ids={reason.evidenceIds} selected={selected} pick={pointTo}/>
-            </li>)}</ol>
+            <ol>{brief.reasons.slice(0,3).map(explain)}</ol>
+            {brief.reasons.length>3 && <details className="proof-more"><summary>另有 {brief.reasons.length-3} 条定位依据</summary>
+              <ol>{brief.reasons.slice(3).map(explain)}</ol></details>}
             <p className="limit-line">{brief.limit}</p>
           </section>
         </div>
         <aside className="next-panel">
-          <section className={'next-check'+(joint?' joint-result':'')}>
-            <h2><ArrowRight/>{joint?'下一步怎么复测':'下一步'}{joint && <span>AI 联合诊断</span>}</h2>
-            <p>{joint?.next ?? brief.next}</p>
-            {joint && <p className="interpretation">{joint.insight}</p>}
-          </section>
-          {joint && joint.rounds.slice(1).map((turn,i)=><section key={i} className="hand-off added-proof">
-            <h2><Activity/>{turn.question}</h2>
-            <p>{turn.result} <References ids={turn.evidenceIds} selected={selected} pick={pointTo}/></p>
-          </section>)}
-          {joint && <section className="hand-off"><h2><ClipboardCopy/>进一步排查</h2>
-            <p>{brief.next}</p>
+          {joint ? <section className="next-check joint-result">
+            <h2><Cloud/>AI 判断<span>{aiNote(report)}</span></h2>
+            {joint.focus && <p className="focus">{joint.focus}</p>}
+            <h3>怎么复测</h3><p>{joint.next}</p>
+            <h3>如何区分</h3><p>{joint.insight}</p>
+            <details className="joint-trace">
+              <summary>查看 AI 用到的匿名特征</summary>
+              <p>模型只收到类别和匹配结果。以下编号可回到本机核查原始依据。</p>
+              {joint.rounds.map((turn,i)=><section key={i} className="added-proof">
+                <h3>第 {i+1} 轮 · {turn.question}</h3>
+                {turn.features && <ul className="sent-features">{turn.features.map(s=><li key={s}>{s}</li>)}</ul>}
+                <p>{turn.result} <References ids={turn.evidenceIds} selected={selected} pick={pointTo}/></p>
+              </section>)}
+            </details>
+          </section> : <>
+            {onlyLocal && !isActive(session.state) && <section className="ai-absent">
+              <h2><Cloud/>{['failed','cancelled','interrupted'].includes(report.aiOutcome??'')?'AI 未完成':'仅本地诊断'}</h2>
+              <p>{aiNote(report)}{report.refreshed?'。已用新版规则重新核对本地证据。':''}</p>
+              {report.aiOutcome!=='unavailable' && <button data-action="diagnose-saved" className="secondary"
+                disabled={busy} onClick={diagnose}>用 AI 诊断这份记录<ArrowRight/></button>}
+            </section>}
+            {pending && <section className="ai-absent pending" role="status">
+              <h2><LoaderCircle className="spin"/>{session.state==='local_scanning'?'正在核实调用路径':'AI 正在诊断'}</h2>
+              <p>先看已核实的本地结果。AI 的排查重点和对照方法会自动出现在这里。</p>
+            </section>}
+            <section className="next-check">
+              <h2><ArrowRight/>{pending?'本地初步建议':'下一步'}</h2>
+              <p>{brief.next}</p>
+            </section>
+          </>}
+          {brief.followUp && <section className="hand-off"><h2><ClipboardCopy/>交给开发核对</h2>
+            <p>{brief.followUp}</p>
           </section>}
-          {!joint && <section className="hand-off"><h2><ClipboardCopy/>提交缺陷时</h2>
+          {!joint && !brief.followUp && <section className="hand-off"><h2><ClipboardCopy/>提交缺陷时</h2>
             <p>复制摘要，补上复现操作、发生频率和{located?'驱动版本':'系统版本'}。摘要不包含文件路径和原始地址。</p>
           </section>}
         </aside>
@@ -388,7 +415,7 @@ function Log({ session, reveal, open, busy }: { open: () => void; busy: boolean;
 
 type Props = {
   session: SessionSummary; pane: Pane; change: (pane: Pane) => void
-  report?: ReportV1; issue?: string; retry: () => void; open: () => void; busy: boolean
+  report?: ReportV1; issue?: string; diagnose:()=>void; retry: () => void; open: () => void; busy: boolean
 }
 
 function Browser({ session, report, chosen, pick, back, needle }: {
@@ -425,7 +452,7 @@ function Browser({ session, report, chosen, pick, back, needle }: {
   </div>
 }
 
-export function ReportView({ session, report, pane, change, issue, retry, open, busy }: Props) {
+export function ReportView({ session, report, pane, change, issue, retry, open, busy, diagnose }: Props) {
   const { evidence } = session
   const [chosen, select] = useState('')
   const [needle, highlight] = useState<string>()
@@ -464,7 +491,7 @@ export function ReportView({ session, report, pane, change, issue, retry, open, 
       <button className="link" onClick={() => change('activity')}>查看过程<ArrowRight/></button>
       {issue && session.events.some(e=>e.phase==='kimi' && e.message===issue) && <button className="secondary" disabled={busy} onClick={retry}>重新预览</button>}
     </div>}
-    {report.brief ? <Overview key={report.source} report={report} selected="" pick={reveal}/> :
+    {report.brief ? <Overview key={report.source} report={report} selected="" pick={reveal} session={session} busy={busy} diagnose={diagnose}/> :
       <Report report={report} jump={reveal} selected={current?.id ?? ''} pick={reveal}/>}
   </div>
 }

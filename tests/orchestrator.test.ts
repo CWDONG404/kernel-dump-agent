@@ -391,30 +391,32 @@ const baseline: Args[4]['run'] = async(_id,_dump,_cache,emit)=>{
   return fixedDump
 }
 
-const finished = {value:{action:'finish',insight:'先对照相同的工作负载，区分版本变化与瞬时状态。',
+const finished = {value:{action:'finish',focus:'故障位置与已加载模块一致，优先排查该模块的初始化条件。',insight:'先对照相同的工作负载，区分版本变化与瞬时状态。',
   next:'保持环境相同，复测同一操作并记录两个版本的蓝屏次数。'},usage:result('ev-001').usage}
 
 test('选择转储就开始联合诊断，匹配符号期间可读首屏，保留本机判断且不泄露原文',async t=>{
-  const asking=latch(),release=latch()
+  const baselineReady=latch(),release=latch()
   const calls:string[]=[]
   const {service,store,settle,events}=await prepare(t,{run:async(...args)=>{
     const data=await baseline(...args)
+    baselineReady.resolve()
     await release.promise
     return data
   }},{analyze:async()=>assert.fail('未授权补充证据'),completeJson:async({body})=>{
-    calls.push(body);asking.resolve();return finished
+    calls.push(body);return finished
   }})
   const grant=await service.authorizeJoint(preset.id)
   const {id}=await service.start('one',grant)
-  await Promise.race([asking.promise,wait(2000)])
+  await Promise.race([baselineReady.promise,wait(2000)])
   const early=await store.get(id)
+  assert.equal(calls.length,0,'栈尚未取得，不能让模型提前给出脱离现场的建议')
   release.resolve()
-  assert.equal(calls.length,1)
   assert.equal(early?.state,'local_scanning')
   assert.equal(early?.report?.brief?.subject,'ExampleIO.sys')
   assert.equal(early?.report?.brief?.confidence,'medium')
-  assert.doesNotMatch(calls[0]!,/ExampleIO|ffff|unit-test|ev-001|5670|MEMORY\.DMP/i)
   await settle()
+  assert.equal(calls.length,1)
+  assert.doesNotMatch(calls[0]!,/ExampleIO|ffff|unit-test|ev-001|5670|MEMORY\.DMP/i)
   const saved=await store.get(id)
   assert.equal(saved?.state,'completed_ai')
   assert.equal(saved?.report?.joint?.rounds.length,1)
@@ -449,7 +451,7 @@ test('发送后撤回授权，晚到的补证决策不得继续发送或覆盖�
   const {service,store,settle}=await prepare(t,{run:baseline},{analyze:async()=>assert.fail(),
     completeJson:async()=>{
       calls++;asking.resolve();await release.promise
-      return {...finished,value:{action:'check_context',insight:'',next:''}}
+      return {...finished,value:{action:'check_context',focus:'',insight:'',next:''}}
     }})
   const {id}=await service.start('one',await service.authorizeJoint(preset.id))
   await Promise.race([asking.promise,wait(2000)])
@@ -463,21 +465,26 @@ test('发送后撤回授权，晚到的补证决策不得继续发送或覆盖�
   assert.equal(saved?.report?.joint,undefined)
 })
 
-test('后续栈帧与初判冲突时丢弃先到的 AI 意见',async t=>{
+test('首轮模型请求以最终核实的冲突为准，不能使用旧的模块初判',async t=>{
+  const flags:string[]=[]
   const {service,store,settle}=await prepare(t,{run:async(...args)=>{
     const data=await baseline(...args)
     await args[3]({type:'command.output',category:'stack',command:'kv',
       output:'ffffe30100000000 fffff80012345670 : 0 : nt!Dispatch (TrapFrame @ ffffe30100000360)\n'+
         'ffffe30100000060 fffff80012342877 : 0 : AnotherExample+0x123'})
     return data
-  }},{analyze:async()=>assert.fail(),completeJson:async()=>finished})
+  }},{analyze:async()=>assert.fail(),completeJson:async({body})=>{
+    flags.push(JSON.parse(JSON.parse(body).messages[1].content).facts[0].location)
+    return finished
+  }})
   const {id}=await service.start('one',await service.authorizeJoint(preset.id))
   await settle()
   const saved=await store.get(id)
   assert.equal(saved?.state,'completed_local')
   assert.equal(saved?.report?.brief?.basis,'conflict')
   assert.equal(saved?.report?.joint,undefined)
-  assert.ok(saved?.events.some(e=>e.type==='warning' && e.message.includes('改变了初判')))
+  assert.deepEqual(flags,['conflict'])
+  assert.ok(saved?.events.some(e=>e.type==='warning' && e.phase==='joint'))
 })
 
 test('已获取有效现场后原生引擎超时，仍然能查看并导出本机结果',async t=>{
@@ -504,4 +511,73 @@ test('打开本工具导出的 HTML 时禁用引擎和所有云端发送路径',
   assert.equal(saved?.report?.synthetic,true)
   assert.equal(saved?.report?.source,'local')
   await assert.rejects(service.getCloudPreview(id),/仅在本机/)
+})
+
+test('已授权的池错误直接进入首轮，读取栈后才决定调用阶段，历史任务可单独授权且无须重新读取文件',async t=>{
+  const requests:string[]=[]
+  let scans=0
+  const {service,store,settle}=await prepare(t,{run:async(_id,_dump,_cache,emit)=>{
+    scans++
+    await emit({type:'metadata',architecture:'x64',dumpClass:'kernel dump'})
+    await emit({type:'command.output',category:'bugcheck',command:'ReadBugCheckData',
+      output:'Bugcheck code C2\nArguments 99 ffffa20000002008 0 0'})
+    await emit({type:'command.output',category:'modules',command:'lm t n',
+      output:'fffff10000000000 fffff10000001000 PrivateFixture PrivateFixture.sys\nfffff10000003000 fffff10000004000 portcls portcls.sys'})
+    await emit({type:'phase.started',phase:'symbols',message:'正在匹配符号'})
+    await emit({type:'command.output',category:'symbols',command:'KernelSymbols',output:'Kernel symbols loaded'})
+    await emit({type:'command.output',category:'stack',command:'kv',output:[
+      'ffffb10000001010 fffff20000000050 : 0 : nt!KeBugCheckEx',
+      'ffffb10000001080 fffff10000000110 : 0 : nt!ExFreePool+0x38',
+      'ffffb100000010f0 fffff10000003010 : 0 : PrivateFixture+0x110',
+      'ffffb10000001110 fffff30000003110 : 0 : portcls!Work'
+    ].join('\n')})
+    return fixedDump
+  }},{analyze:async()=>assert.fail(),completeJson:async({body})=>{
+    requests.push(body)
+    return {...finished,value:{...finished.value,focus:'直接释放调用方已核实，优先查地址是否发生偏移。'}}
+  }})
+  const a=await service.start('local')
+  await settle()
+  assert.equal((await store.get(a.id))?.report?.aiOutcome,'offline')
+  assert.equal(requests.length,0)
+  await assert.rejects(service.diagnoseSaved(a.id,'kimi-code'),/服务已变更/)
+  await service.diagnoseSaved(a.id,preset.id)
+  await settle()
+  const first=(await store.get(a.id))!
+  assert.equal(first.state,'completed_ai')
+  assert.equal(first.localAssessment?.brief?.basis,'pool')
+  assert.equal(localReport(first)?.aiOutcome,undefined)
+  assert.equal(scans,1)
+  await assert.rejects(service.diagnoseSaved(a.id,preset.id))
+  await assert.rejects(service.diagnoseSaved(EXAMPLE_ID,preset.id))
+  const b=await service.start('local-again')
+  await settle()
+  assert.equal(requests.length,1)
+  assert.equal((await store.get(b.id))?.state,'completed_local')
+  const c=await service.start('automatic',await service.authorizeJoint(preset.id))
+  await settle()
+  assert.equal((await store.get(c.id))?.state,'completed_ai')
+  assert.equal(requests.length,2)
+  for (const body of requests) {
+    assert.doesNotMatch(body,/PrivateFixture|portcls|ffff|0x110|\.sys\b|\.dmp\b|ev-00/i)
+    const payload=JSON.parse(JSON.parse(body).messages[1].content)
+    assert.deepEqual(payload.facts,[{stop:'0xc2',location:'pool',phase:'audio_free',pool_type:'0x99',caller_match:true,alignment_match:false}])
+  }
+})
+
+test('已确认的本地分析遇到 AI 取消，重开仍可见结果并允许单独重试',async t=>{
+  const started=latch(),release=latch()
+  const {service,store,settle}=await prepare(t,{run:baseline},{analyze:async()=>assert.fail(),
+    completeJson:async()=>{started.resolve();await release.promise;return finished}})
+  const {id}=await service.start('one',await service.authorizeJoint(preset.id))
+  await Promise.race([started.promise,wait(2000)])
+  await service.cancel(id)
+  release.resolve()
+  await settle()
+  const cancelled=(await store.get(id))!
+  assert.equal(cancelled.state,'completed_local')
+  assert.equal(cancelled.report?.aiOutcome,'cancelled')
+  await service.diagnoseSaved(id,preset.id)
+  await settle()
+  assert.equal((await store.get(id))?.state,'completed_ai')
 })

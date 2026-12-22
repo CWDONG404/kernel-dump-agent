@@ -1,11 +1,11 @@
 import type { DiagnosticBrief, Evidence, ReportV1 } from '../shared/contracts'
 import { commandFailed, hex, instructionIndex, instructionModule, triage } from './triage'
 
+import { addressKey, badStack, kernel, key, lmRow, poolAddressMismatch, poolCaller, trapLink, unloadedCount } from './call-path'
+export { trapLink } from './call-path'
+
 type Check = ReportV1['bugcheck']
 type Reasons = DiagnosticBrief['reasons']
-const key = (name: string) => name.toLowerCase().replace(/\.(sys|exe|dll)$/, '').replace(/^(?:ntkrnlmp|ntoskrnl|ntkrnlpa|ntkrpamp)$/, 'nt')
-const kernel = /^(?:nt|hal|kdcom|wdf01000|netio|tcpip|ntfs|fltmgr|storport|stornvme|classpnp|disk|partmgr|acpi|pci|ci|clfs|volmgrx?|volsnap|mountmgr|refs|ndis|watchdog|win32k(?:base|full)?|memory_corruption|hardware|unknown)$/i
-const badStack = /incomplete stack|stack unwind information not available|following frames may be wrong|output truncated|已截断|frames below may be incorrect/i
 const exceptionCodes: Record<string, string> = {
   c0000096: '特权指令异常', c0000005: '内存访问冲突', c000001d: '非法指令异常',
   c0000094: '整数除零异常', c00000fd: '栈溢出', '80000003': '断点异常',
@@ -36,16 +36,6 @@ function causeFor(check: Check, fallback?: string) {
     '已读到停止码 ' + check.code + '，尚不能确定触发机制。')
 }
 
-// 非地址代号仅接受完整的 x64 值。HTML 旧报告的代号只能判等，绝不排序或反推地址差。
-const addressKey = (s?: string) => {
-  if (!s) return
-  if (/^\[ADDR_\d{3,8}\]$/.test(s)) return s
-  return /^(?:0x)?[\da-f]{8}`?[\da-f]{8}$/i.test(s) && hex(s) !== '0' ? hex(s) : undefined
-}
-const token = String.raw`(?:\[ADDR_\d{3,8}\]|(?:0x)?[0-9a-f]{8}\x60?[0-9a-f]{8}|0x0)`
-const kvRow = new RegExp(`^\\s*(?:[\\da-f]{1,3}\\s+)?(${token})\\s+(${token})\\s*:\\s*.*?\\s*:\\s*(.+?)\\s*$`,'i')
-const lmRow = new RegExp(`^\\s*(${token})[ \\t]+(${token})[ \\t]+([\\w.-]+)(?:[ \\t]+([\\w.-]+\\.(?:sys|exe|dll))\\b)?`, 'i')
-
 function loadedImages(items: Evidence[]) {
   const result: { name: string; image: string; id: string; build?: string; numeric:boolean }[] = []
   for (const item of items) {
@@ -61,32 +51,6 @@ function loadedImages(items: Evidence[]) {
   return result
 }
 
-export function trapLink(check: Check, items: Evidence[]) {
-  const slot = instructionIndex(check.code)
-  if (slot === undefined) return
-  const ip = addressKey(check.parameters[slot])
-  if (!ip) return
-  const matches: { module: string; offset?: string; count: number; id: string }[] = []
-  for (const item of items) {
-    if (item.category !== 'stack' || commandFailed(item.content) || badStack.test(item.content)) continue
-    const lines = item.content.split(/\r?\n/)
-    for (let i = 0; i < lines.length; i++) {
-      const frame = kvRow.exec(lines[i]!)
-      if (!frame || addressKey(frame[2]) !== ip || !/\bTrapFrame\s*@/i.test(frame[3]!)) continue
-      let name = '', offset: string | undefined, count = 0
-      for (const line of lines.slice(i + 1, i + 35)) {
-        if (/^(?:\s*$|\s*Unable to load image\b|\s*\*+\s*(?:WARNING|ERROR):)/i.test(line)) continue
-        const site = kvRow.exec(line)?.[3]?.match(/^([a-z0-9_.-]{1,96})(?:![^\s+]+(?:\+0x[0-9a-f]+)?|\+(0x[0-9a-f]{1,8}))(?=\s|$)/i)
-        if (!site || (name && key(site[1]!) !== key(name))) break
-        if (!name) { name = site[1]!; offset = site[2] }
-        count++
-      }
-      if (name) matches.push({ module: name, offset, count, id: item.id })
-    }
-  }
-  return matches.length === 1 ? matches[0] : undefined
-}
-
 // 只读取分析引擎生成的固定记录。此处的指令归属与源代码责任分开判断。
 export function readContext(items: Evidence[]) {
   const item = items.find(e => e.command === 'FaultContext' && !commandFailed(e.content))
@@ -97,10 +61,11 @@ export function readContext(items: Evidence[]) {
   if (!ip) return
   const version = /^FileVersion=(\d{1,5}(?:\.\d{1,5}){3})$/m.exec(item.content)?.[1]
   const instruction = /^Mnemonic=([a-z][a-z0-9]{1,17})$/im.exec(item.content)?.[1]
+  const operand = instruction?.toLowerCase() === 'mov' ? /^OperandClass=(system_register|segment_register|memory)$/m.exec(item.content)?.[1] : undefined
   const access = /^Access=(read|write|execute)$/m.exec(item.content)?.[1]
   const ambiguous = /^Mapping=ambiguous$/m.test(item.content)
   const unmapped = /^Mapping=missing$/m.test(item.content)
-  return { id: item.id, ip, version, instruction, access, ambiguous, unmapped, image: image?.[1], offset: image?.[2],
+  return { id: item.id, ip, version, instruction, operand, access, ambiguous, unmapped, image: image?.[1], offset: image?.[2],
     exception: field('ExceptionRecord'), rip: field('ContextIP') }
 }
 
@@ -123,7 +88,7 @@ export function readPower(check:Check, items:Evidence[]) {
   return {id:item.id, imageId:images[0]!.id, symbolId:symbol.id, file, minor:Number(minor), operation}
 }
 
-export function diagnose(check: Check, items: Evidence[]): DiagnosticBrief {
+export function diagnose(check: Check, items: Evidence[], architecture = ''): DiagnosticBrief {
   const finding = triage(check, items)
   const cause = causeFor(check, finding?.summary)
   const reasons: Reasons = []
@@ -155,6 +120,48 @@ export function diagnose(check: Check, items: Evidence[]): DiagnosticBrief {
   const complete = context?.rip === 'match' && (context.exception === 'match' || check.code === '0x3b')
   const abbreviated = items.some(i=>i.category === 'stack' && badStack.test(i.content))
   const matchedSymbols = items.filter(i=>i.category==='symbols' && i.command==='KernelSymbols').at(-1)?.content.trim() === 'Kernel symbols loaded'
+  if (check.code === '0xc2') {
+    const subtype = hex(check.parameters[0])
+    const invalid = subtype === '99'
+    const release = poolCaller(check, items)
+    const unaligned = poolAddressMismatch(check, architecture)
+    const origin = items.find(e=>e.category==='stack')?.id
+    if (release) {
+      add('Windows 在释放内存时停止。ExFreePool 的返回地址落在 ' + release.name + '+' + release.offset +
+        (release.count > 1 ? '，连续 ' + release.count + ' 帧的地址都与这个驱动相符。' : '，与紧邻的调用帧相符。'),
+        release.stackId, release.moduleId, release.symbolId)
+      if (release.audio) add('再往上是 Windows 音频框架 PortCls，排查范围可以缩小到音频驱动路径。', release.stackId, release.moduleId)
+    }
+    if (invalid) {
+      add(unaligned ? '子类型 0x99 表示释放地址无效。这个地址不符合 x64 常规内存池分配起点的 16 字节对齐要求。' :
+        '子类型 0x99 指向无效的释放地址。该参数记录的是要释放的内存，不能当作出错指令。',stop)
+    } else if (finding) add(finding.detail,stop)
+    const limit = invalid ? '先查释放指针是否发生偏移或被改写，再查内存块的管理信息是否更早损坏。仅凭 0x99 不能判定重复释放。' :
+      '当前调用栈显示了这次释放，第一次释放的位置仍需从对象生命周期核对。'
+    if (release && validAuto && key(validAuto)!==key(release.name)) {
+      add('调试器另列出 ' + validAuto + '，与释放调用方不同。',automatic?.id)
+      return { cause,subject:'暂时无法定位',basis:'conflict',confidence:'low',reasons,limit:'释放调用方与调试器提名不同，不能直接指定责任驱动。',
+        next:'保留原始转储与复现步骤，交给维护者比对分配、写入和释放路径。' }
+    }
+    if (release) {
+      const where = release.audio ? '音频驱动' : '驱动'
+      return { cause:invalid ? where + '释放内核内存时，Windows 检测到地址无效。' : cause,
+        subject: release.name, offset: release.offset, confidence:'medium', basis:'pool',
+        phase: release.audio?'audio_free':'pool_free', reasons, limit,
+        next: (release.audio ? '保持音频设备、输入输出选择和操作顺序不变' : '固定设备和复现步骤') +
+          '，在测试机上对比两个已获准的驱动版本，分别记录蓝屏次数和触发步骤。',
+        followUp: '从 ' + release.name + '+' + release.offset + ' 对应的释放调用往前追，' +
+          (invalid ? '核对传入指针是否仍等于分配起点。若相同，再查内存块的管理信息。' :
+          '检查正常退出和失败回滚是否释放了同一个对象。') }
+    }
+    if (invalid || subtype === '6' || subtype === '7') {
+      add(abbreviated ? '释放路径上的调用栈不完整。' : !matchedSymbols ? '缺少匹配的内核符号，释放函数的调用方还不能确认。' :
+        '没有找到能用加载区间和相邻帧同时核实的驱动返回点。',origin)
+      return { cause, subject:'暂时无法定位', basis:'none',confidence:'low',reasons,limit,
+        next:'记录蓝屏前正在进行的设备操作，把原始内核转储和复现步骤交给维护者核对释放路径。',
+        followUp:finding?.next }
+    }
+  }
   const power=readPower(check,items)
   if (power) {
     add('超时的是一条“' + power.operation + '”请求。已核对请求地址和当前设备层。',stop,power.id,power.symbolId)
@@ -186,8 +193,12 @@ export function diagnose(check: Check, items: Evidence[]): DiagnosticBrief {
     const operation = context.access === 'read' ? '读取' : context.access === 'write' ? '写入' : '执行'
     add('异常记录表明，冲突发生在尝试' + operation + '内存时。',context.id)
   }
+  let instructionReason: Reasons[number] | undefined
   if (context?.instruction && native && !disagree && !mismatch) {
-    add('调试器在故障地址读到了指令 ' + context.instruction.toUpperCase() + '。',context.id)
+    const op = context.operand === 'system_register' ? '，涉及处理器的控制或调试寄存器' :
+      context.operand === 'segment_register' ? '，涉及段寄存器' : context.operand === 'memory' ? '，含有内存操作数' : ''
+    instructionReason = { text:'现场指令 ' + context.instruction.toUpperCase() + op + '。',evidenceIds:[context.id] }
+    reasons.push(instructionReason)
   }
   if (trap) {
     add(kind + '地址与陷阱帧的返回地址相同。下一帧是 ' + trap.module + (trap.offset ? '+' + trap.offset : '') +
@@ -224,6 +235,28 @@ export function diagnose(check: Check, items: Evidence[]): DiagnosticBrief {
     const confidence = owner && complete && matchedSymbols && !abbreviated ? 'high' :
       (reliableTrap || (owner && (!!owner.image || context?.rip === 'match' || context?.exception === 'match'))) ? 'medium' : 'low'
     const location = name + (offset ? '+' + offset : '')
+    if (owner && complete && matchedSymbols && !abbreviated && trap?.entry && reliableTrap && /\.sys$/i.test(name)) {
+      const unloaded = unloadedCount(name,items)
+      const entry = 'Windows 正在加载并初始化这个驱动。其调用链直接接到 PnpCallDriverEntry 和 IopLoadDriver。'
+      const phaseReason = {text:entry,evidenceIds:[trap.id]}
+      reasons.unshift(phaseReason)
+      const status = exceptionStatus(check)
+      const registerAccess = status === 'c0000096' && context?.operand === 'system_register'
+      const primary: Reasons = instructionReason ? [instructionReason] : []
+      if (unloaded && row) primary.push({text:'另有 ' + unloaded + ' 条同名映像的卸载记录，值得对比首次与再次加载。',evidenceIds:[row.id]})
+      const supporting = reasons.filter(r=>!primary.includes(r))
+      const ordered = [phaseReason,...primary,...supporting.slice(1)]
+      return {cause: '驱动初始化时发生' + (status ? (exceptionCodes[status] ?? '未处理的异常') + '（0x' + status.toUpperCase() + '）' : '异常') + '。',
+        subject:name,offset,basis:'mapped',phase:'driver_entry',confidence,reasons:ordered,
+        limit: (registerAccess ? '已定位到寄存器访问，仍需核对当时的处理器状态和访问条件。' :
+          status === 'c0000096' && !context?.operand && context?.instruction?.toLowerCase()==='mov' ?
+          '异常码来自现场记录。仅凭 MOV 这个指令名，不能断定访问了哪一种寄存器。' : '已确认故障发生在初始化路径，仍需区分驱动自身和传入状态。') +
+          (unloaded ? '同名卸载记录不能证明是同一版本。' : ''),
+        next: '在同一台测试机上固定系统和驱动版本，对比重启后首次执行原操作与随后重复执行，记录第几次、哪一步蓝屏。',
+        followUp: '按' + (identity || '驱动的同一构建') + ' 还原 ' + location + ' 对应的初始化函数，核对' +
+          (registerAccess ? '寄存器访问条件及' : '') +
+          (unloaded ? '上次退出时的清理与再次初始化时的状态。' : '故障指令与初始化参数。') }
+    }
     return {cause,subject:name,offset,basis:owner?'mapped':'trap',confidence,reasons,
       limit:owner ? '已定位到出错位置。调用方传入的状态也可能导致这里出错。' :
         '这是栈上的偏移。要确认实际出错的指令，还需核对原始转储中的异常现场。',

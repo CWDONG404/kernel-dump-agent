@@ -130,8 +130,10 @@ export const DiagnosticBriefSchema = z.object({
   cause: z.string(),
   subject: z.string(),
   confidence: z.enum(['low', 'medium', 'high']),
-  basis: z.enum(['mapped', 'trap', 'power', 'automatic', 'system', 'none', 'conflict']),
+  basis: z.enum(['mapped', 'trap', 'power', 'pool', 'automatic', 'system', 'none', 'conflict']),
   offset: z.string().optional(),
+  phase: z.enum(['driver_entry', 'audio_free', 'pool_free']).optional(),
+  followUp: z.string().optional(),
   reasons: z.array(z.object({ text: z.string(), evidenceIds: z.array(z.string()) })),
   limit: z.string(),
   next: z.string()
@@ -139,10 +141,11 @@ export const DiagnosticBriefSchema = z.object({
 export type DiagnosticBrief = z.infer<typeof DiagnosticBriefSchema>
 
 export const JointDiagnosisSchema = z.object({
+  focus: z.string().optional(),
   insight: z.string(),
   next: z.string(),
   rounds: z.array(z.object({
-    question: z.string(), result: z.string(), evidenceIds: z.array(z.string())
+    question: z.string(), result: z.string(), evidenceIds: z.array(z.string()), features: z.array(z.string()).optional()
   })).min(1).max(3)
 })
 export type JointDiagnosis = z.infer<typeof JointDiagnosisSchema>
@@ -150,6 +153,8 @@ export type JointDiagnosis = z.infer<typeof JointDiagnosisSchema>
 export const ReportV1Schema = z.object({
   brief: DiagnosticBriefSchema.optional(),
   joint: JointDiagnosisSchema.optional(),
+  aiOutcome: z.enum(['offline','unavailable','unsupported','failed','cancelled','interrupted','pending','legacy']).optional(),
+  refreshed: z.boolean().optional(),
   schemaVersion: z.literal(1),
   sessionId: z.string(),
   generatedAt: z.string(),
@@ -227,7 +232,7 @@ export type AppSettings = z.infer<typeof AppSettingsSchema>
 
 // 只保留本地判断，不为对照视图再复制一份原始调试输出。
 export const AssessmentSchema = ReportV1Schema.pick({
-  brief: true, generatedAt: true, analyzerVersion: true, summary: true, rootCause: true, hypotheses: true,
+  brief: true, aiOutcome: true, generatedAt: true, analyzerVersion: true, summary: true, rootCause: true, hypotheses: true,
   contributingFactors: true, remediation: true, uncertainties: true
 })
 export type Assessment = z.infer<typeof AssessmentSchema>
@@ -293,6 +298,7 @@ export interface KernelDumpApi {
   selectDump(): Promise<string | null>
   getPathForFile(file: File): string
   authorizeJoint(providerId: ProviderId | null): Promise<string | undefined>
+  diagnoseSaved(sessionId: string, providerId: ProviderId): Promise<void>
   startAnalysis(dumpPath: string, grant?: string): Promise<SessionSummary>
   cancelAnalysis(sessionId: string): Promise<void>
   getCloudPreview(sessionId: string, evidenceIds?: string[], mode?: ReviewMode): Promise<CloudPreview>

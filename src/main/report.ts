@@ -13,28 +13,8 @@ import { nowIso } from './utils'
 import { createRedactor, displayArgument, redactEvidence } from './redaction'
 import { commandFailed, instructionModule } from './triage'
 import { diagnose } from './diagnosis'
+import { BUGCHECK_NAMES } from '../shared/bugcheck'
 import { version } from '../../package.json'
-
-const BUGCHECK_NAMES: Record<string, string> = {
-  '0x1': 'APC_INDEX_MISMATCH',
-  '0xa': 'IRQL_NOT_LESS_OR_EQUAL',
-  '0x1a': 'MEMORY_MANAGEMENT',
-  '0x3b': 'SYSTEM_SERVICE_EXCEPTION',
-  '0x50': 'PAGE_FAULT_IN_NONPAGED_AREA',
-  '0x7e': 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED',
-  '0x1000007e': 'SYSTEM_THREAD_EXCEPTION_NOT_HANDLED_M',
-  '0x1e': 'KMODE_EXCEPTION_NOT_HANDLED',
-  '0x7a': 'KERNEL_DATA_INPAGE_ERROR',
-  '0xef': 'CRITICAL_PROCESS_DIED',
-  '0xf4': 'CRITICAL_OBJECT_TERMINATION',
-  '0x9f': 'DRIVER_POWER_STATE_FAILURE',
-  '0x101': 'CLOCK_WATCHDOG_TIMEOUT',
-  '0x124': 'WHEA_UNCORRECTABLE_ERROR',
-  '0x133': 'DPC_WATCHDOG_VIOLATION',
-  '0x139': 'KERNEL_SECURITY_CHECK_FAILURE',
-  '0x154': 'UNEXPECTED_STORE_EXCEPTION',
-  '0xd1': 'DRIVER_IRQL_NOT_LESS_OR_EQUAL'
-}
 
 function normalizeBugcheck(code: string): string {
   const digits = code.toLowerCase().replace(/^0x/, '').replace(/^0+/, '')
@@ -89,7 +69,7 @@ export function buildLocalReport(
   hypotheses: Hypothesis[] = []
 ): ReportV1 {
   const bugcheck = parseBugcheck(evidence)
-  const brief = diagnose(bugcheck, evidence)
+  const brief = diagnose(bugcheck, evidence, dump.architecture)
   const owner = instructionModule(bugcheck,evidence)
   const analysis = evidence.find(item=>item.category==='diagnostic' && !commandFailed(item.content) &&
     /Probably caused by\s*:\s*[\w.-]+\.sys\b/i.test(item.content))
@@ -189,6 +169,7 @@ export function mergeKimiAnalysis(
     generatedAt: nowIso(),
     source: 'kimi',
     joint: undefined,
+    aiOutcome: undefined,
     summary: parsed.summary,
     rootCause: { ...parsed.rootCause, confidence: limit(parsed.rootCause.confidence) },
     hypotheses: parsed.hypotheses.map((item, i) => ({
@@ -230,12 +211,14 @@ export function redactReportForExport(report: ReportV1): ReportV1 {
       ...report.brief,
       cause: clean(report.brief.cause), subject: clean(report.brief.subject),
       offset: report.brief.offset ? clean(report.brief.offset) : undefined,
+      followUp: report.brief.followUp ? clean(report.brief.followUp) : undefined,
       next: clean(report.brief.next), limit: clean(report.brief.limit),
       reasons: report.brief.reasons.map(r=>({ text: clean(r.text), evidenceIds: r.evidenceIds }))
     } : undefined,
     joint: report.joint ? {
+      focus: report.joint.focus ? clean(report.joint.focus) : undefined,
       insight: clean(report.joint.insight), next: clean(report.joint.next),
-      rounds: report.joint.rounds.map(r=>({ question: clean(r.question), result: clean(r.result), evidenceIds: r.evidenceIds }))
+      rounds: report.joint.rounds.map(r=>({ question: clean(r.question), result: clean(r.result), evidenceIds: r.evidenceIds, features: r.features?.map(clean) }))
     } : undefined,
     summary: clean(report.summary),
     symbolHealth: { ...report.symbolHealth, summary: clean(report.symbolHealth.summary) },

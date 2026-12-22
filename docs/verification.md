@@ -9,13 +9,29 @@
 | [合成 0x7E](images/overview.png) | 未处理的特权指令异常。故障指令落在 `ExampleIO.sys+0x3420`，异常记录与上下文吻合。没有匹配的内核符号时定位可信度为中。 |
 | 合成 0x7E，保存的指令位置不同 | 仍然识别异常类型，明确指出冲突，首屏不指定责任驱动。 |
 | 没有指令所属的加载映像 | 报告已知的异常和缺失的信息。普通调用栈里的第一个驱动不会被直接提名。 |
+| 合成内存释放路径 | `0xC2 / 0x99` 只在加载范围和相邻栈帧吻合时显示释放调用方。对齐不符只作为排查依据，不能据此推断固定偏移或重复释放。 |
+| 合成初始化路径 | 只有异常现场、同模块帧和加载入口能相互核实时提示驱动初始化。另列同名卸载记录，避免和实际加载区间混算。 |
 | [电源操作超时](images/power.png) | 用匹配的 Windows 公开符号核对当前设备层，读出电源操作类别。指针或类型不符时不提名。 |
 | [旧版 HTML](images/legacy.png) | 只读证据段。匿名地址相等、陷阱帧和连续的同模块栈帧可以形成线索，不用代号计算模块区间。 |
 | [开启联合诊断](images/joint.png) | 可直接看到对照复测动作。需要补查时，列明新核对了哪项事实和依据编号。图中模型回复来自模拟服务。 |
 
 点击判断旁的证据编号，检查页面是否定位到对应的模块名或偏移。复制摘要，核对停止码、复现方向和交接对象。导出 HTML 后重新打开，确认标记为「依据导出记录」，旧意见不会被当成新证据。
 
-## Windows 实测记录
+## Windows 0.5.0 实测
+
+2026 年 12 月 22 日在 Windows x64 上使用成品引擎离线核对了驱动初始化异常、释放地址无效两类授权样例。检查了正常窗口与窄窗口的定位结果、证据跳转、本地对照和匿名特征。仓库只包含合成样例、合成界面与构造的测试数据。
+
+- 验证旧记录重新打开时在内存中重算结论。对单条记录授权后，不会给下一份文件自动开启 AI。
+- 使用 Kimi Code 的 `k3.1-pro` 对授权的匿名特征做实测。初始化场景给出首次与重复触发的等待时间对照。释放路径场景给出固定版本下的空闲与有负载对照。核对一致后沿用实际回复验证成品显示，没有重发原始文本。以上方案未经实机故障复现，不能据此确认缺陷责任。
+- 通过隔离的服务替身检查了连续补查、授权撤回、请求失败和单条重试。成品检查覆盖了内核符号缓存、转储读取、界面和导出。未覆盖无缓存时所有网络环境下的符号下载。
+
+### 可复现的判断依据
+
+- [微软对 0xC2 子类型的定义](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0xc2--bad-pool-caller)区分无效释放地址和已释放内存。后者只在对应的子类型下提示。
+- [内存池分配的对齐规则](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exallocatepool2)用于检查常规分配起点。[PortCls](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/introduction-to-port-class)仅作音频路径的佐证。
+- [0x7E 的异常参数](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x7e--system-thread-exception-not-handled)结合[驱动入口](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/writing-a-driverentry-routine)用于解释初始化阶段。具体证据要求见[调用路径测试](../tests/call-path.test.ts)。
+
+## 早期版本的合成验证
 
 2026 年 12 月 22 日在 Windows x64 上验证 0.4.0。二进制样例由[生成脚本](../scripts/fixture-dump.mjs)从空缓冲区构造，不包含用户内存。布局参考 [Rizin 的转储格式定义](https://github.com/rizinorg/rizin/blob/dev/librz/bin/format/dmp/dmp_specs.h)。
 
@@ -24,7 +40,7 @@
 - **电源请求**。在同一组缓存符号下读取合成 `0x9F / 3`。能识别设置电源状态的请求及其设备层。将当前位置设为越界、换成其他 I/O 请求、驱动起始地址不匹配时，全部放弃提名。
 - **界面**。使用临时历史目录及模拟文件选择器，实际运行 Electron 主进程、IPC、预加载脚本、界面和原生引擎。检查 1440 × 900 和 900 × 620、长记录跳转、复制内容、导出、重读、取消、断网回退及删除记录。模型网络、系统文件对话框和剪贴板用隔离替身，不改动个人文件与剪贴板。
 
-## Kimi 联调
+## 合成场景的 Kimi 联调记录
 
 使用 Kimi Code 的 `k3.1-pro`，只发送合成样例的结构化特征。每个场景单独启动，模型每次选择的动作和措辞可以不同。
 

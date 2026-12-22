@@ -1,6 +1,6 @@
 {
   "name": "kernel-dump-agent",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Windows x64 蓝屏诊断工具，自动核验故障现场，支持离线分析和可选的 AI 联合诊断",
   "main": "out/main/index.js",
   "author": "CWDONG404",

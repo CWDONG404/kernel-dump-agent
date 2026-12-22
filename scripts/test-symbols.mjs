@@ -9,7 +9,7 @@ const dir = resolve('.tmp/public-check')
 const symbolCache = resolve(dir,'cache')
 await mkdir(symbolCache,{recursive:true})
 const executable = process.argv.includes('--archive')
-  ? resolve('release/win-unpacked/resources/native/dump-engine.exe') : resolve('resources/native/dump-engine.exe')
+  ? resolve(process.env.KDA_PACKAGE_PATH || 'release/win-unpacked','resources/native/dump-engine.exe') : resolve('resources/native/dump-engine.exe')
 const env=Object.fromEntries(Object.entries(process.env).filter(([name]) =>
   /^(SystemRoot|TEMP|TMP|WINDIR|Path|USERPROFILE|PUBLIC|PROGRAMFILES|HOMEPATH|LOCALAPPDATA|APPDATA)$/i.test(name)))
 

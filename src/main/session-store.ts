@@ -30,6 +30,7 @@ export class SessionStore {
       // 进程退出后，旧的运行中状态不能继续占用任务，也不能自动恢复云请求。
       if (['idle', 'local_scanning', 'cloud_analyzing', 'verifying'].includes(session.state)) {
         session.state = session.report ? (session.report.source === 'kimi' ? 'completed_ai' : 'completed_local') : 'failed'
+        if (session.report?.aiOutcome === 'pending') session.report.aiOutcome = 'interrupted'
         session.error = '上次分析意外中断，未自动重试'
         await this.write(session)
       } else this.index.set(session.id, indexOf(session))

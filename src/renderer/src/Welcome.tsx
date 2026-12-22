@@ -67,8 +67,8 @@ export function Welcome({ open, example, disabled, online, ai, mode, symbols }: 
           <div className="platform"><HardDrive/>Windows x64 内核转储</div>
           <h1>分析蓝屏原因</h1>
           <p>拖入 <code>.dmp</code>，自动定位故障并给出复测建议。<br/>也可拖入本工具导出的 HTML 报告，在本机重读。</p>
-          <button className="primary" data-action="open-file" disabled={disabled} onClick={open}><FolderOpen/>选择文件并分析<kbd>Ctrl+O</kbd></button>
-          <small><LockKeyhole/>{ai ? '仅发送已授权特征，原始文件留在本机' : online ? '转储保留在本机，仅联网匹配符号' : '默认离线，转储和诊断结果只保存在本机'}</small>
+          <button className="primary" data-action="open-file" disabled={disabled} onClick={open}><FolderOpen/>{ai?'选择文件，开始 AI 诊断':'选择文件，在本机分析'}<kbd>Ctrl+O</kbd></button>
+          <small><LockKeyhole/>{ai ? 'AI 将分析触发原因与复测方法，原始转储留在本机' : online ? '只联网匹配微软符号，AI 未开启' : '当前离线，AI 未开启，可在下方切换'}</small>
         </div>
         <Sheets/>
       </div>

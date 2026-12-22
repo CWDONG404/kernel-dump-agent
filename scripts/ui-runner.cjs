@@ -16,8 +16,9 @@ mkdirSync(profile)
 app.setPath('userData', profile)
 app.setPath('sessionData', profile)
 const archive = process.env.KDA_ARCHIVE === '1'
-app.setAppPath(archive ? resolve('release/win-unpacked') : resolve('.'))
-const entry = archive ? 'release/win-unpacked/resources/app.asar/out/main/index.js' : 'out/main/index.js'
+const packageDir = resolve(process.env.KDA_PACKAGE_PATH || 'release/win-unpacked')
+app.setAppPath(archive ? packageDir : resolve('.'))
+const entry = archive ? join(packageDir,'resources/app.asar/out/main/index.js') : 'out/main/index.js'
 const blocked = []
 const errors = []
 const fakeKey = randomUUID()
@@ -45,8 +46,8 @@ globalThis.fetch = async (url, options) => {
     const need=request.round===1 && jointBehavior==='normal'
     if(need)assert.deepEqual(request.available,['check_context'])
     if(request.round===2)assert.equal(request.facts[1].saved_ip,'match')
-    const result=need?{action:'check_context',insight:'',next:''}:
-      {action:'finish',insight:'对比同一操作在两个版本下的表现，区分版本回归和偶发状态。',next:'保持设备和系统不变，复测触发操作并记录每个版本的故障次数。'}
+    const result=need?{action:'check_context',focus:'',insight:'',next:''}:
+      {action:'finish',focus:'异常记录和保存的指令指针都命中同一位置，先核对模块版本与运行环境的匹配情况。',insight:'对比同一操作在两个版本下的表现，区分版本回归和偶发状态。',next:'保持设备和系统不变，复测触发操作并记录每个版本的故障次数。'}
     return Response.json({choices:[{message:{content:JSON.stringify(result)}}]})
   }
   assert.ok(options?.headers?.Authorization === 'Bearer ' + fakeKey)
@@ -205,6 +206,19 @@ async function check(win) {
   assert.match(summary,/0x3420/)
   assert.doesNotMatch(summary,/fffff|\.dmp|Users|ADDR_/i)
   await js('delete navigator.clipboard; delete window.__copiedFixture')
+  assert.ok(await js('document.querySelector(".ai-absent")?.innerText.includes("未开启 AI")'))
+  await click('[data-action="diagnose-saved"]')
+  assert.ok(await js('document.querySelector("dialog")?.innerText.includes("仅当前这份记录")'))
+  await click('[data-action="enable-joint"]')
+  await until(find('.joint-result'))
+  const enhanced=await call('getSession',offline.id)
+  assert.equal(enhanced.report.source,'kimi')
+  assert.equal(enhanced.report.joint.rounds.length,2)
+  assert.equal(enhanced.localAssessment.brief.subject,offline.report.brief.subject)
+  assert.equal((await call('listSessions')).length,1)
+  assert.equal(await js('document.querySelector("[data-action=sidebar-joint]").getAttribute("aria-pressed")'),'false')
+  assert.equal(anonymous.length,2)
+  anonymous.length=0
   await removeFixture()
   for(const [name,basis] of [['conflict','conflict'],['missing','none']]){
     const limited=await runFixture(name,'completed_local')
@@ -244,7 +258,10 @@ async function check(win) {
       assert.ok(await js('document.querySelector(".joint-result")?.innerText.includes("复测")'))
       if(behavior==='normal'){
         await shot('joint')
-        assert.ok(await js('document.querySelector(".added-proof")?.innerText.includes("指令指针")'))
+        await click('.joint-trace summary')
+        assert.ok(await js('document.querySelector(".joint-trace")?.innerText.includes("指令指针")'))
+        assert.ok(await js('document.querySelector(".sent-features")?.innerText.includes("0xc0000096")'))
+        await click('.joint-trace summary')
         win.setContentSize(900,620)
         await pause(190)
         await shot('joint-compact')

@@ -1,4 +1,5 @@
 import type { ReportV1 } from '../shared/contracts'
+import { aiNote, offsetLabel } from '../shared/brief'
 import { argumentLabels } from '../shared/bugcheck'
 import { escapeHtml as h } from './utils'
 import { redactReportForExport } from './report'
@@ -36,14 +37,18 @@ export function renderReportHtml(input: ReportV1): string {
   const primary = brief ? `<section class="primary"><small>${h(label)}　·　${h(bugcheck.name)}</small>
     <h1>${h(brief.cause.replace(/。$/,''))}</h1>
     <div class="subject"><div><small>${['none','system','conflict'].includes(brief.basis)?'驱动定位':'优先排查'}</small><strong>${h(brief.subject)}</strong></div>
-${brief.offset ? `<div><small>${brief.basis === 'trap' ? '栈上偏移' : '模块内偏移'}</small><code>+${h(brief.offset)}</code></div>` : ''}
+${brief.offset ? `<div><small>${offsetLabel(brief.basis)}</small><code>+${h(brief.offset)}</code></div>` : ''}
     <div><small>定位可信度</small><b>${confidence[brief.confidence]}</b></div></div>
-    <h2>判断依据</h2><ul>${brief.reasons.map(r=>line(r.text,r.evidenceIds)).join('')}</ul>
+    ${joint ? `<div class="ai"><b>AI 联合诊断　 ·　 ${h(aiNote(report))}</b>
+    ${joint.focus?'<p>'+h(joint.focus)+'</p>':''}<h3>怎么复测</h3><p>${h(joint.next)}</p>
+    <h3>如何区分</h3><p>${h(joint.insight)}</p></div>` : report.source==='local' ? `<p class="mode">${h(aiNote(report))}</p>` : ''}
+    <h2>本机核实的依据</h2><ul>${brief.reasons.map(r=>line(r.text,r.evidenceIds)).join('')}</ul>
     <p class="limit">${h(brief.limit)}</p>
-    <div class="todo"><b>${joint?'下一步怎么复测 · AI 联合诊断':'下一步'}</b>${h(joint?.next ?? brief.next)}${joint?'<p>'+h(joint.insight)+'</p>':''}</div>
+    <div class="todo"><b>${joint?'本地复测建议':'下一步'}</b>${h(brief.next)}
+    ${brief.followUp?'<p><b>交给开发核对</b>'+h(brief.followUp)+'</p>':''}</div>
   </section>` : ''
-  const opinion = joint ? `<section><h2>进一步排查</h2><p>${h(brief?.next??'')}</p> <h2>联合诊断依据</h2>
-    <ol>${joint.rounds.map(r=>line(r.question+'　'+r.result,r.evidenceIds)).join('')}</ol></section>` : ''
+  const opinion = joint ? `<section><h2>AI 使用的证据</h2>
+    <ol>${joint.rounds.map(r=>line(r.question+'　'+r.result+(r.features?.length?'　发送特征　'+r.features.join('，'):''),r.evidenceIds)).join('')}</ol></section>` : ''
   const shownTime = report.generatedAt.replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC')
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
@@ -64,6 +69,8 @@ ul{margin:0;padding-left:22px}li+li{margin-top:7px}footer{border-bottom:0}
 .primary h1{font:650 clamp(21px,3.3vw,30px)/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;letter-spacing:0;margin:9px 0}
 .subject{display:flex;flex-wrap:wrap;gap:18px 48px;padding:16px 0 22px}.subject strong,.subject code{font:600 22px/1.5 Consolas,"Microsoft YaHei UI",monospace;color:#08685b}.subject b{font-size:20px}.subject small{display:block;font:14px/1.65 "Microsoft YaHei UI",sans-serif}
 .todo{background:#edf7f2;padding:15px 18px;border-left:3px solid #087668;margin:16px 0 4px}.todo b{color:#09675c;margin-right:14px}
+.ai{margin:22px 0 18px;padding:20px 22px;background:#eef4ff;border-left:3px solid #365b9a;border-radius:4px 12px 12px 4px}
+.ai b,.ai h3{color:#284a83}.ai h3{font-size:14px;margin:12px 0 0}.ai p{margin:6px 0}.mode{color:#536473;font-size:14px}
 .limit{color:#536473;margin:10px 0 12px}details{margin:14px 0 24px}summary{cursor:pointer;font-weight:600;color:#32605b}
 #sources{margin-top:22px}article{scroll-margin-top:16px}h2{letter-spacing:.02em}
 @media print{pre{white-space:pre-wrap;overflow:visible;background:#fff;color:#13292d;overflow-wrap:anywhere}body{background:white}main{padding:0;margin:0}article a{display:none}h2,h3,small{break-after:avoid}#sources{break-before:page}}
