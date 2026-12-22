@@ -1,0 +1,118 @@
+{
+  "name": "kernel-dump-agent",
+  "version": "0.2.0",
+  "description": "Windows x64 内核转储分析工具，支持本地诊断、证据核对与可选 Kimi 复核",
+  "main": "out/main/index.js",
+  "author": "CWDONG404",
+  "license": "UNLICENSED",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "typecheck": "tsc --noEmit --composite false -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "tsx --test tests/*.test.ts",
+    "build": "npm run typecheck && electron-vite build",
+    "native:restore": "pwsh.exe -NoProfile -File scripts/restore-dbgeng.ps1",
+    "native:build": "pwsh.exe -NoProfile -File scripts/build-native.ps1",
+    "dist": "npm run test && npm run native:build && npm run test:native && npm run build && electron-builder --win nsis --x64",
+    "dist:app": "npm run test && npm run native:build && npm run build && electron-builder --win dir --x64",
+    "test:ui": "node scripts/smoke-ui.mjs",
+    "test:native": "node scripts/smoke-native.mjs",
+    "check:privacy": "node scripts/check-privacy.mjs",
+    "check": "npm run typecheck && npm test && npm run check:privacy",
+    "runtime:install": "install-electron",
+    "test:package": "node scripts/check-package.mjs && node scripts/smoke-ui.mjs --archive",
+    "verify": "npm run check && npm run native:build && npm run test:native && npm run build && npm run test:ui"
+  },
+  "devDependencies": {
+    "@electron/asar": "3.4.1",
+    "@types/node": "^24.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "electron-vite": "6.0.0",
+    "lucide-react": "1.94.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2",
+    "vite": "8.4.5",
+    "zod": "4.6.7"
+  },
+  "build": {
+    "appId": "com.local.kerneldumpagent",
+    "productName": "Kernel Dump Agent",
+    "artifactName": "KernelDumpAgent-Setup-${version}-x64.${ext}",
+    "asar": true,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "out/**/*",
+      "package.json",
+      "!node_modules/**"
+    ],
+    "extraResources": [
+      {
+        "from": "resources/native",
+        "to": "native",
+        "filter": [
+          "dump-engine.exe",
+          "*.dll",
+          "dbgeng-runtime.json",
+          "LICENSE-Microsoft-Windows-SDK.rtf"
+        ]
+      },
+      {
+        "from": "THIRD-PARTY-NOTICES.md",
+        "to": "THIRD-PARTY-NOTICES.md"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "resources/icon.svg"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "allowElevation": false,
+      "packElevateHelper": false
+    },
+    "electronDist": "node_modules/electron/dist",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
+    "npmRebuild": false,
+    "afterPack": "scripts/after-pack.cjs",
+    "publish": null
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CWDONG404/kernel-dump-agent.git"
+  },
+  "overrides": {
+    "semver@>=7.0.0 <7.8.6": "7.8.6",
+    "semver@>=6.0.0 <6.3.2": "6.3.2",
+    "undici@>=7 <7.30.1": "^7.30.1",
+    "tar@<=8.0.1": "8.1.12",
+    "plist@<5.0.1": "5.0.1",
+    "minimatch@>=7 <11.0.8": "11.0.21"
+  }
+}

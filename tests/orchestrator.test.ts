@@ -1,0 +1,193 @@
+import test, { type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import { AnalysisOrchestrator } from '../src/main/orchestrator'
+import { SessionStore } from '../src/main/session-store'
+import { sessionView } from '../src/main/session-view'
+import { createExample } from '../src/main/example'
+import { EXAMPLE_ID } from '../src/shared/constants'
+import type { AnalysisEvent, KimiAnalysis } from '../src/shared/contracts'
+import { fixedDump, fixedSettings } from './fixtures'
+
+function latch() {
+  let resolve!: () => void
+  const promise = new Promise<void>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+type Args = ConstructorParameters<typeof AnalysisOrchestrator>
+const preset = { id: 'kimi-open-cn', name: 'fixture', baseUrl: 'https://example.invalid', defaultModel: 'demo' } as const
+const local: Args[4] = {
+  inspectDump: async () => fixedDump, cancel: () => {},
+  run: async (_id, _dump, _cache, emit) => {
+    await emit({ type: 'command.output', category: 'bugcheck', command: '.bugcheck',
+      output: 'BugCheck 9F, {3, ffff800012340000, 0, 0}' })
+    await emit({ type: 'command.output', category: 'modules', command: 'lm', output: 'not-selected.sys' })
+    return fixedDump
+  }
+}
+const result = (id: string) => {
+  const analysis: KimiAnalysis = {
+    summary: '合成的服务响应', rootCause: {
+      title: '模块待查', confidence: 'high', explanation: '缺少信息', evidenceIds: [id]
+    },
+    hypotheses: [], contributingFactors: [], remediation: [], uncertainties: []
+  }
+  return { analysis, usage: { providerId: preset.id, model: 'demo' } }
+}
+
+async function prepare(t: TestContext, overrides: Partial<Args[4]> = {}, client?: Args[5]) {
+  const dir = await mkdtemp(join(tmpdir(), 'kda-test-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const root = join(dir, 'sessions')
+  const store = new SessionStore(root)
+  const events: AnalysisEvent[] = []
+  const bodies: string[] = []
+  const service = new AnalysisOrchestrator(store, {
+    getSettings: async () => fixedSettings, getKey: async () => 'unit-test',
+    getPreset: () => preset, getModel: () => 'demo'
+  }, join(dir, 'symbols'), event => events.push(event), { ...local, ...overrides },
+  client ?? { analyze: async ({ body }) => { bodies.push(body); return result('ev-001') } })
+  await service.initialize()
+  async function settle() {
+    const limit = Date.now() + 5_000
+    while (service.busy && Date.now() < limit) await wait(5)
+    assert.equal(service.busy, false, '后台任务未退出')
+  }
+  return { store, service, settle, events, bodies, root }
+}
+
+test('同步抢占任务，示例永不发送，索引不携带调试文本，删除只影响当前记录', async t => {
+  const { service, store, settle, bodies } = await prepare(t)
+  const first = service.start('one')
+  await assert.rejects(service.start('two'), /正在运行/)
+  const { id } = await first
+  await assert.rejects(service.remove(id))
+  await settle()
+  assert.equal(store.list()[0]?.stopCode, '0x9f')
+  assert.equal('evidence' in store.list()[0]!, false)
+  const demo = await service.getCloudPreview(EXAMPLE_ID)
+  assert.equal(demo.canSend, false)
+  await assert.rejects(service.confirmCloud(EXAMPLE_ID, demo.previewId), /示例/)
+  await service.declineCloud(id)
+  assert.equal((await store.get(id))?.state, 'completed_local')
+  assert.equal(bodies.length, 0)
+  await assert.rejects(service.remove('../'), /无效/)
+  await service.remove(id)
+  assert.equal(store.list().length, 0)
+  assert.equal(await store.get(id), null)
+})
+
+test('只发确认过的请求，引用核实后才提交结果，符号缺失限制置信度', async t => {
+  const { service, settle, store, events, bodies } = await prepare(t)
+  const { id } = await service.start('one')
+  await settle()
+  assert.equal((await store.get(id))?.state, 'awaiting_cloud_consent')
+  const preview = await service.getCloudPreview(id, ['ev-001'])
+  assert.equal(bodies.length, 0)
+  await service.confirmCloud(id, preview.previewId)
+  await settle()
+  assert.deepEqual(bodies, [JSON.stringify(preview.request)])
+  assert.doesNotMatch(bodies[0]!, /not-selected|ffff8000/)
+  assert.equal((await store.get(id))?.report?.rootCause.confidence, 'medium')
+  assert.deepEqual(events.filter(item => item.type === 'state.changed').map(item => item.detail),
+    ['local_scanning', 'awaiting_cloud_consent', 'cloud_analyzing', 'verifying', 'completed_ai'])
+  await assert.rejects(service.confirmCloud(id, preview.previewId))
+})
+
+test('拒绝引用本机存在但未选中的证据，保留本地报告', async t => {
+  const { service, store, settle, events } = await prepare(t, {}, { analyze: async () => result('ev-002') })
+  const { id } = await service.start('one')
+  await settle()
+  const preview = await service.getCloudPreview(id, ['ev-001'])
+  await service.confirmCloud(id, preview.previewId)
+  await settle()
+  const session = await store.get(id)
+  assert.equal(session?.state, 'completed_local')
+  assert.equal(session?.report?.source, 'local')
+  assert.ok(events.some(event => event.message.includes('超出所选证据')))
+  await assert.rejects(service.confirmCloud(id, preview.previewId))
+})
+
+test('取消本地任务后迟到的引擎回调无法覆盖终态', async t => {
+  const started = latch()
+  const release = latch()
+  const { service, store, settle } = await prepare(t, {
+    run: async (...args) => { started.resolve(); await release.promise; return local.run(...args) },
+    cancel: () => release.resolve()
+  })
+  const { id } = await service.start('one')
+  await started.promise
+  await service.cancel(id)
+  await settle()
+  assert.equal((await store.get(id))?.state, 'cancelled')
+  assert.equal((await store.get(id))?.report, undefined)
+})
+
+test('取消云端复核回到可导出、可再次预览的本地报告', async t => {
+  const started = latch()
+  const { service, store, settle } = await prepare(t, {}, {
+    analyze: async ({ signal }) => {
+      started.resolve()
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }))
+      return result('ev-001')
+    }
+  })
+  const { id } = await service.start('one')
+  await settle()
+  await service.confirmCloud(id, (await service.getCloudPreview(id)).previewId)
+  await started.promise
+  await service.cancel(id)
+  await settle()
+  assert.equal((await store.get(id))?.state, 'completed_local')
+  assert.equal((await store.get(id))?.report?.source, 'local')
+  assert.ok((await service.getCloudPreview(id)).canSend)
+})
+
+test('只有扩展路径或文件信息时不生成成功报告', async t => {
+  const { service, store, settle } = await prepare(t, {
+    run: async (_id, _dump, _cache, emit) => {
+      await emit({ type: 'command.output', category: 'diagnostic', command: '.extpath', output: 'fixture' })
+      return fixedDump
+    }
+  })
+  const { id } = await service.start('one')
+  await settle()
+  assert.equal((await store.get(id))?.state, 'failed')
+  assert.equal((await store.get(id))?.report, undefined)
+})
+
+test('会话写入串行化，重启恢复中断记录，损坏的文件保留原样', async t => {
+  const { store, root } = await prepare(t)
+  const id = randomUUID()
+  const badId = randomUUID()
+  await store.create(id, fixedDump)
+  await store.create(badId, fixedDump)
+  const event = createExample().events[0]!
+  await Promise.all(Array.from({ length: 14 }, (_, i) => store.appendEvent(id, { ...event, sessionId: id, id: String(i) })))
+  const invalid = join(root, badId, 'session.json')
+  await writeFile(invalid, '{')
+  const reopened = new SessionStore(root)
+  await reopened.initialize()
+  assert.equal(reopened.list().length, 1)
+  const session = await reopened.get(id)
+  assert.equal(session?.events.length, 14)
+  assert.equal(session?.state, 'failed')
+  assert.equal(await readFile(invalid, 'utf8'), '{')
+})
+
+test('页面默认拿不到本地文件路径、旧推理文本以及原始地址', () => {
+  const session = createExample()
+  session.dump = fixedDump
+  session.events.push({ ...session.events[0]!, type: 'reasoning.delta', message: 'hidden-thought' })
+  const view = sessionView(session)
+  assert.equal(view.dump.path, '')
+  assert.equal(view.dump.fingerprint, '')
+  assert.equal(view.report?.bugcheck.parameters[0], '0x3')
+  assert.doesNotMatch(JSON.stringify(view), /hidden-thought|ffffa104|C:\\\\Dumps/)
+  assert.match(JSON.stringify(session), /ffffa104/)
+})
