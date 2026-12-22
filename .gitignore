@@ -29,6 +29,8 @@ resources/native/*
 *.dump
 *.cab
 *.etl
+kernel-report-*.html
+kernel-report-*.json
 sessions/
 symbols/
 exports/

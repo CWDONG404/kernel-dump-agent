@@ -2,7 +2,7 @@
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>内核转储复核 · 0x9F</title>
+<title>蓝屏诊断 · 0x9F</title>
 <style>
 *{box-sizing:border-box}body{margin:0;background:#eef3f0;color:#1c3434;font:15px/1.75 "Segoe UI","Microsoft YaHei UI",sans-serif}
 main{margin:32px auto;max-width:1024px;padding:clamp(18px,5vw,65px);background:white;border-top:6px solid #09675c;overflow-wrap:anywhere}
@@ -14,19 +14,36 @@ code,pre,small,a{font-family:Consolas,"Microsoft YaHei UI",monospace}pre{white-s
 a{display:inline-block;padding:2px 8px;background:#e8f3ee;color:#09675c;font-size:13px;text-underline-offset:3px}
 article:target{outline:3px solid #75b7a5;outline-offset:6px;scroll-margin-top:16px}
 ul{margin:0;padding-left:22px}li+li{margin-top:7px}footer{border-bottom:0}
+.primary h1{font:650 clamp(21px,3.3vw,30px)/1.5 "Segoe UI","Microsoft YaHei UI",sans-serif;letter-spacing:0;margin:9px 0}
+.subject{display:flex;flex-wrap:wrap;gap:18px 48px;padding:16px 0 22px}.subject strong,.subject code{font:600 22px/1.5 Consolas,"Microsoft YaHei UI",monospace;color:#08685b}.subject b{font-size:20px}.subject small{display:block;font:14px/1.65 "Microsoft YaHei UI",sans-serif}
+.todo{background:#edf7f2;padding:15px 18px;border-left:3px solid #087668;margin:16px 0 4px}.todo b{color:#09675c;margin-right:14px}
+.limit{color:#536473;margin:10px 0 12px}details{margin:14px 0 24px}summary{cursor:pointer;font-weight:600;color:#32605b}
+#sources{margin-top:22px}article{scroll-margin-top:16px}h2{letter-spacing:.02em}
 @media print{pre{white-space:pre-wrap;overflow:visible;background:#fff;color:#13292d;overflow-wrap:anywhere}body{background:white}main{padding:0;margin:0}article a{display:none}h2,h3,small{break-after:avoid}#sources{break-before:page}}
 </style></head><body><main id="top">
-<header><b>Kernel Dump Agent Pro　 /　 内核转储复核　·　合成示例</b><span>2026-01-02 02:15:09 UTC　 ·　 本地分析</span></header>
+<header><b>Kernel Dump Agent Pro　 /　 蓝屏诊断　·　合成示例</b><span>2026-01-02 02:15:09 UTC　 ·　 本地诊断</span></header>
+<section class="primary"><small>0x9F　·　DRIVER_POWER_STATE_FAILURE</small>
+    <h1>系统从睡眠状态恢复时，一条设备电源请求迟迟没有完成</h1>
+    <div class="subject"><div><small>优先排查</small><strong>samplebus.sys</strong></div>
+
+    <div><small>定位可信度</small><b>中</b></div></div>
+    <h2>判断依据</h2><ul><li>同一条电源请求在电源队列里仍处于等待状态。　<a href="#ev-0">01</a> <a href="#ev-5">06</a></li><li>队列指向 SampleBus 设备栈，自动分析也指向该驱动。　<a href="#ev-4">05</a> <a href="#ev-5">06</a></li></ul>
+    <p class="limit">定位到了设备栈，尚不能区分是哪一层没有完成请求。</p>
+    <div class="todo"><b>下一步</b>固定外设和电源设置，在测试机上对比两个驱动版本的睡眠唤醒结果。</div>
+  </section>
+<details><summary>停止码参数与符号状态</summary>
 <section><h1><strong>0x9F</strong>DRIVER_POWER_STATE_FAILURE</h1>
 <small>Arg 1 子类型　0x3　　 Arg 2 物理设备　[ADDR_001]　　 Arg 3 诊断结构　[ADDR_002]　　 Arg 4 阻塞 IRP　[ADDR_003]</small><p>系统从睡眠状态恢复时，一条设备电源请求迟迟没有完成。</p>
-<small>部分符号未加载，相关函数名和栈帧可能不完整。</small></section>
-<section><h2>主要线索　 /　 置信度中</h2><h3>samplebus.sys</h3>
+<small>部分符号未加载，相关函数名和栈帧可能不完整。</small></section></details>
+<details><summary>更多技术细节</summary>
+<section><h2>主要线索　 /　 置信度低</h2><h3>samplebus.sys</h3>
 <p>参数 4 对应的 IRP 仍挂在 SampleBus 设备栈上。需要核对每一层驱动的完成状态，才能确认谁还持有请求。</p><a href="#ev-0">01</a> <a href="#ev-4">05</a> <a href="#ev-5">06</a></section>
 
 <section><small>待核实 · 置信度中</small>
 <h3>总线驱动未完成电源请求</h3><p>自动分析指向 samplebus.sys，待处理列表中也有对应设备。</p><a href="#ev-4">05</a> <a href="#ev-5">06</a></section><section><small>已排除 · 置信度中</small>
 <h3>内核定时器自身故障</h3><p>堆栈显示看门狗报告超时，不能据此把定时器当作故障源。</p><a href="#ev-3">04</a></section>
 <section><h2>下一步核查</h2><ul><li>核对同一 IRP 上各层驱动的完成状态。</li><li>固定外设和电源设置，对照不同驱动版本复测睡眠唤醒。</li></ul></section><section><h2>尚未确认</h2><ul><li>缺少 samplebus.sys 的私有符号，暂时无法定位到具体函数。</li></ul></section>
+</details>
 <h2 id="sources">调试证据　 /　 全部 7 条</h2><article id="ev-0">
     <small>01 &nbsp; .bugcheck</small>
     <h3>停止码与参数</h3><pre>Bugcheck code 0000009F
@@ -61,5 +78,5 @@ Outstanding power IRPs
 [ADDR_004]         [ADDR_005]         nt
 [ADDR_006]         [ADDR_007]         samplebus
 [ADDR_008]         [ADDR_009]         ACPI</pre><a href="#top">回到摘要 ↑</a></article>
-<footer>Kernel Dump Agent Pro 0.3.0　 ·　 已按规则过滤常见标识，分享前请复查业务名称与上下文。</footer>
+<footer>Kernel Dump Agent Pro 0.4.0　 ·　 已按规则过滤常见标识，分享前请复查业务名称与上下文。</footer>
 </main></body></html>

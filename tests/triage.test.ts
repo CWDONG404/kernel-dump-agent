@@ -38,11 +38,12 @@ test('0x133 区分单次 DPC 超时与累计时间超限', () => {
   assert.match(reportFor('00000133', '0000000000000001').summary, /累计/)
 })
 
-test('自动分析扩展失败时不采信对应候选，改用低置信堆栈证据', () => {
+test('自动分析扩展失败时，普通栈帧不足以支持提名驱动', () => {
   const failed = evidence({ content: 'Probably caused by : impossible.sys\n[Kernel Dump Agent: command failed with 0x80004005]' })
   const stack = evidence({ id: 'ev-002', category: 'stack', command: 'kv', content: 'nt!F\nfixture!Worker' })
   const report = buildLocalReport('unit', fixedDump, [failed, stack])
-  assert.match(report.rootCause.title, /fixture/)
+  assert.equal(report.rootCause.title,'暂时无法定位')
+  assert.deepEqual(report.hypotheses,[])
   assert.equal(report.rootCause.confidence, 'low')
   assert.ok(report.uncertainties.some(text => text.includes('扩展不可用')))
 })

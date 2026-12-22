@@ -1,4 +1,4 @@
-import { ArrowUpRight, FolderOpen, HardDrive, LockKeyhole } from 'lucide-react'
+import { ArrowUpRight, FolderOpen, HardDrive, LockKeyhole, Cloud, Database } from 'lucide-react'
 
 export function Mark() {
   return <svg className="mark" viewBox="0 0 40 40" fill="none" aria-hidden="true">
@@ -57,24 +57,33 @@ function Sheets() {
   </svg>
 }
 
-export function Welcome({ open, example, disabled, online }: {
-  open: () => void; example: () => void; disabled: boolean; online: boolean
+export function Welcome({ open, example, disabled, online, ai, mode, symbols }: {
+  open: () => void; example: () => void; disabled: boolean; online: boolean; ai:boolean; mode:()=>void; symbols:()=>void
 }) {
   return <main className="welcome scroll">
     <div className="welcome-box">
       <div className="dropzone">
         <div className="welcome-copy">
-          <div className="platform"><HardDrive/>WINDOWS X64　 /　 DBGENG</div>
-          <h1>打开内核转储</h1>
-          <p>将 <code>.dmp</code> 文件拖到这个窗口。<br/>先看停止码和调用栈，再按线索核对证据。</p>
-          <button className="primary" disabled={disabled} onClick={open}><FolderOpen/>选择转储文件<kbd>Ctrl+O</kbd></button>
-          <small><LockKeyhole/>{online ? '按需联网加载符号，转储保留在本机' : '本地分析无需密钥，转储保留在本机'}</small>
+          <div className="platform"><HardDrive/>Windows x64 内核转储</div>
+          <h1>分析蓝屏原因</h1>
+          <p>拖入 <code>.dmp</code>，自动定位故障并给出复测建议。<br/>也可拖入本工具导出的 HTML 报告，在本机重读。</p>
+          <button className="primary" data-action="open-file" disabled={disabled} onClick={open}><FolderOpen/>选择文件并分析<kbd>Ctrl+O</kbd></button>
+          <small><LockKeyhole/>{ai ? '仅发送已授权特征，原始文件留在本机' : online ? '转储保留在本机，仅联网匹配符号' : '默认离线，转储和诊断结果只保存在本机'}</small>
         </div>
         <Sheets/>
       </div>
+      <div className="preferences">
+        <div className="modes" role="group" aria-label="新文件的分析方式">
+          <button aria-pressed={!ai} disabled={disabled} onClick={()=>ai && mode()} data-action="local-mode"><HardDrive/>仅本机</button>
+          <button aria-pressed={ai} disabled={disabled} onClick={()=>!ai && mode()} data-action="joint-mode"><Cloud/>AI 联合诊断</button>
+        </div>
+        <button className="symbol-switch" onClick={symbols} aria-pressed={online} disabled={disabled} data-action="symbol-mode">
+          <Database/>自动匹配符号 <span>{online?'微软 + 本机':'本机缓存'}</span>
+        </button>
+      </div>
       <button className="sample-link" onClick={example} data-action="welcome-demo">
         <code>0x9F</code><span><b>睡眠唤醒时，哪个请求卡住了？</b>
-          <small>用合成案例试读报告、跟踪同一地址，或离线演练多轮复核。</small></span>
+          <small>没有转储也能试用。查看判断依据和复测建议，全程离线。</small></span>
         <strong>打开示例<ArrowUpRight/></strong></button>
     </div>
   </main>

@@ -46,6 +46,15 @@ fffff800\`22b00000  fffff800\`22b89000  ACPI`]
   report.generatedAt = time(9)
   report.synthetic = true
   report.summary = '系统从睡眠状态恢复时，一条设备电源请求迟迟没有完成。'
+  report.brief = {
+    cause: report.summary, basis: 'automatic', subject: 'samplebus.sys', confidence: 'medium',
+    reasons: [
+      { text: '同一条电源请求在电源队列里仍处于等待状态。', evidenceIds: ['ev-001', 'ev-006'] },
+      { text: '队列指向 SampleBus 设备栈，自动分析也指向该驱动。', evidenceIds: ['ev-005', 'ev-006'] }
+    ],
+    limit: '定位到了设备栈，尚不能区分是哪一层没有完成请求。',
+    next: '固定外设和电源设置，在测试机上对比两个驱动版本的睡眠唤醒结果。'
+  }
   report.rootCause.evidenceIds.sort()
   report.rootCause.explanation = '参数 4 对应的 IRP 仍挂在 SampleBus 设备栈上。需要核对每一层驱动的完成状态，才能确认谁还持有请求。'
   report.hypotheses = [{

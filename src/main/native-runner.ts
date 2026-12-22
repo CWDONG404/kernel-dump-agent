@@ -33,6 +33,9 @@ export class NativeRunner {
       await handle.read(head, 0, sampleSize, 0)
       await handle.read(tail, 0, sampleSize, Math.max(0, fileStat.size - sampleSize))
       const signature = head.subarray(0, 4).toString('latin1')
+      if (signature==='PAGE' && head.subarray(4,8).toString('latin1')==='DUMP') {
+        throw new Error('这份文件采用 32 位内核转储格式。当前版本只支持 Windows x64 内核转储。')
+      }
       if (!['PAGE', 'MDMP', 'DUMP'].includes(signature)) {
         throw new Error('文件头不符合 Windows 转储格式，请确认文件完整。')
       }
@@ -49,7 +52,7 @@ export class NativeRunner {
         lastModified: fileStat.mtime.toISOString(),
         fingerprint,
         architecture: '未验证',
-        dumpClass: '待 DbgEng 验证'
+        dumpClass: signature==='MDMP' ? 'MDMP（待验证）' : '待 DbgEng 验证'
       }
     } finally {
       await handle.close()
@@ -145,6 +148,9 @@ export class NativeRunner {
       this.active.delete(sessionId)
     }
 
+    if (fatalMessage && dump.dumpClass.startsWith('MDMP') && !receivedMetadata) {
+      throw new Error('这份 MDMP 未被识别为 x64 内核转储。Windows 应用崩溃时生成的转储不能用于诊断蓝屏。')
+    }
     if (fatalMessage) throw new Error(fatalMessage)
     if (callbackError) throw callbackError
     if (exitCode !== 0) throw new Error('原生分析意外退出，请检查文件完整性。')

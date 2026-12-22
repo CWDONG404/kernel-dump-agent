@@ -109,7 +109,7 @@ export function SettingsDialog({ initial, providers, update, close, analyzing, r
       </fieldset>
       <fieldset disabled={busy}>
         <legend><Globe2/>云端复核</legend>
-        <p>保存设置不会自动发送报告。每次复核都要单独预览并确认。</p>
+        <p>在首页授权后，AI 联合诊断随选文件启动。手动补充证据时，仍需预览并确认发送。</p>
         <label className="control">服务
           <select value={preset.id} onChange={e => {
             reset()

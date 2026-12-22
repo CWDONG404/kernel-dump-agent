@@ -15,15 +15,16 @@ test('解析常见 BugCheck 转录', () => {
   )
 })
 
-test('本地报告将 Probably caused by 保持为中置信候选', () => {
+test('单独的调试器候选只有低可信度，技术详情与首屏一致', () => {
   const report = buildLocalReport('11111111-1111-4111-8111-111111111111', fixedDump, [evidence()])
   assert.equal(report.source, 'local')
   assert.equal(report.rootCause.title, 'sample.sys')
-  assert.equal(report.rootCause.confidence, 'medium')
-  assert.match(report.rootCause.explanation, /待验证推论/)
+  assert.equal(report.rootCause.confidence, 'low')
+  assert.equal(report.rootCause.confidence,report.brief?.confidence)
+  assert.match(report.rootCause.explanation, /不能单独证明/)
 })
 
-test('缺少 analyze 扩展时从堆栈生成低置信候选', () => {
+test('没有停止码且只有普通栈帧时不指名驱动', () => {
   const stack = evidence({
     id: 'ev-stack',
     category: 'stack',
@@ -31,9 +32,10 @@ test('缺少 analyze 扩展时从堆栈生成低置信候选', () => {
     redactedContent: '[ADDR_001] nt!KeBugCheckEx\n[ADDR_002] vendorflt!CrashPath+0x12'
   })
   const report = buildLocalReport('11111111-1111-4111-8111-111111111111', fixedDump, [stack])
-  assert.match(report.rootCause.title, /vendorflt/)
+  assert.equal(report.rootCause.title,'暂时无法定位')
+  assert.equal(report.brief?.basis,'none')
   assert.equal(report.rootCause.confidence, 'low')
-  assert.match(report.rootCause.explanation, /堆栈启发式/)
+  assert.doesNotMatch(report.rootCause.explanation,/vendorflt/)
 })
 
 test('校验器拒绝 AI 虚构的证据引用', () => {

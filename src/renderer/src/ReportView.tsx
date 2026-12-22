@@ -5,6 +5,7 @@ import {
   ListChecks, ListTree, LoaderCircle, ScanLine, Search, ShieldCheck, SquareTerminal, TriangleAlert, X
 } from 'lucide-react'
 import type { Evidence, ReportV1, SessionSummary } from '../../shared/contracts'
+import { issueSummary, offsetLabel } from '../../shared/brief'
 import { argumentLabels } from '../../shared/bugcheck'
 import { api, categories, describeError, isActive, seq, stamp, states, stopCode, type Pane } from './ui'
 import { Trace } from './ReviewTrace'
@@ -21,6 +22,104 @@ function References({ ids, selected, pick }: Lookup & { ids: string[] }) {
       type="button" data-ref={id} title={'定位证据 ' + seq(id)} aria-label={'查看证据 ' + seq(id)}
       aria-pressed={id === selected} onClick={() => pick(id)}>{seq(id)}</button>)}
   </span>
+}
+
+function Overview({report, pick, selected}:Lookup & {report:ReportV1}) {
+  const {brief, joint, evidence, symbolHealth, bugcheck, review} = report
+  const [copied, setCopied] = useState<'ok'|'manual'>()
+  useEffect(()=>{
+    if(copied!=='ok')return
+    const t=window.setTimeout(()=>setCopied(undefined),2300)
+    return ()=>window.clearTimeout(t)
+  },[copied])
+  if(!brief)return null
+  const sym = evidence.find(e=>e.command==='KernelSymbols') ?? evidence.find(e=>e.category==='symbols' && e.command!=='.sympath')
+  const stop = evidence.find(e=>e.category==='bugcheck')
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(issueSummary(report));setCopied('ok') }
+    catch { setCopied('manual') }
+  }
+  const located = ['mapped','trap','power','automatic'].includes(brief.basis)
+  const pointTo = (id:string) => {
+    const item=evidence.find(e=>e.id===id)
+    if (!item || !located) return pick(id)
+    const module=brief.subject.replace(/\.(?:sys|exe|dll)$/i,'')
+    const target=item.category==='modules' ? (item.redactedContent.includes(brief.subject)?brief.subject:module) :
+      item.category==='stack' ? (brief.offset && item.redactedContent.includes('+'+brief.offset)?'+'+brief.offset:module) :
+      ['FaultContext','PowerRequest'].includes(item.command??'') ? brief.subject : undefined
+    pick(id,target)
+  }
+  return <article className="brief scroll" aria-label="蓝屏诊断结果">
+    <div className="brief-page">
+      <header className="brief-head">
+        <div className="case-heading">
+          <button className="stop-badge" title="查看原始停止码和参数" onClick={()=>stop && pick(stop.id)} disabled={!stop}>
+            <ScanLine/>{stopCode(bugcheck.code)}</button>
+          <span>{report.fromHtml?'依据导出记录 · 未读取原始转储':bugcheck.name==='UNKNOWN_BUGCHECK'?'Windows 内核停止错误':bugcheck.name}</span>
+        </div>
+        <button className="secondary copy-brief" data-action="copy-brief" onClick={copy}>
+          {copied==='ok'?<Check/>:<ClipboardCopy/>}<span aria-live="polite">{copied==='ok'?'已复制摘要':'复制缺陷摘要'}</span></button>
+      </header>
+      {copied==='manual' && <label className="copy-manual">请选中以下内容复制
+        <textarea readOnly autoFocus onFocus={e=>e.target.select()} value={issueSummary(report)}/></label>}
+      <h1>{brief.cause.replace(/。$/,'')}</h1>
+      <div className="brief-grid">
+        <div className="brief-evidence">
+          <section className={'suspect'+(!located?' missing':'')}>
+            <div>
+              <span className="suspect-label">{located?'优先排查':'驱动定位'}</span>
+              <div className="finding-name"><h3>{brief.subject}</h3></div>
+            </div>
+            {brief.offset && <div><span className="suspect-label">{offsetLabel(brief.basis)}</span><code>+{brief.offset}</code></div>}
+            <div className="strength" title="可信度反映故障位置的证据强弱，不能直接据此定责">
+              <span className="suspect-label">定位可信度</span>
+              <strong><span className={'bars '+brief.confidence} aria-hidden><i/><i/><i/></span>{confidence[brief.confidence]}</strong>
+            </div>
+          </section>
+          <section className="basis">
+            <h2><FileSearch/>{located?'为什么先查它':'已确认的事实'}</h2>
+            <ol>{brief.reasons.map((reason,i)=><li key={i}>
+              <p>{reason.text}</p><References ids={reason.evidenceIds} selected={selected} pick={pointTo}/>
+            </li>)}</ol>
+            <p className="limit-line">{brief.limit}</p>
+          </section>
+        </div>
+        <aside className="next-panel">
+          <section className={'next-check'+(joint?' joint-result':'')}>
+            <h2><ArrowRight/>{joint?'下一步怎么复测':'下一步'}{joint && <span>AI 联合诊断</span>}</h2>
+            <p>{joint?.next ?? brief.next}</p>
+            {joint && <p className="interpretation">{joint.insight}</p>}
+          </section>
+          {joint && joint.rounds.slice(1).map((turn,i)=><section key={i} className="hand-off added-proof">
+            <h2><Activity/>{turn.question}</h2>
+            <p>{turn.result} <References ids={turn.evidenceIds} selected={selected} pick={pointTo}/></p>
+          </section>)}
+          {joint && <section className="hand-off"><h2><ClipboardCopy/>进一步排查</h2>
+            <p>{brief.next}</p>
+          </section>}
+          {!joint && <section className="hand-off"><h2><ClipboardCopy/>提交缺陷时</h2>
+            <p>复制摘要，补上复现操作、发生频率和{located?'驱动版本':'系统版本'}。摘要不包含文件路径和原始地址。</p>
+          </section>}
+        </aside>
+      </div>
+      {review && <section className="supplement">
+        <h2><BookOpenCheck/>手动补充分析</h2>
+        <p>{report.summary}</p><p>{report.rootCause.explanation}</p>
+        <References ids={report.rootCause.evidenceIds} selected={selected} pick={pick}/>
+        <Trace items={evidence} trace={review} pick={pick}/>
+      </section>}
+      <div className="proof-foot">
+        <button className="text-status" disabled={!sym} title={symbolHealth.summary} onClick={()=>sym && pick(sym.id)}>
+          <ShieldCheck/>{report.fromHtml?'查看原报告的符号状态':symbolHealth.status==='healthy'?'已匹配内核符号':brief.basis==='mapped' && brief.offset?'已按模块偏移定位，无需手动配置符号':'已自动检查符号，部分函数名不可用'}<ChevronRight/>
+        </button>
+        <button className="link" onClick={()=>pick(stop?.id ?? evidence[0]?.id ?? '')}>查看全部 {evidence.length} 条证据<ArrowUpRight/></button>
+      </div>
+      <details className="technical">
+        <summary>查看停止码参数、符号状态和技术细节</summary>
+        <Report report={report} jump={pick} selected={selected} pick={pick}/>
+      </details>
+    </div>
+  </article>
 }
 
 function Report({ report, jump, ...lookup }: Lookup & { report: ReportV1; jump: (id: string) => void }) {
@@ -218,9 +317,9 @@ function Inspector({ item, session, report, items, pick, full, expand, needle }:
     <div className={'console' + (raw ? ' raw' : '')}>
       <div className="console-bar">
         <SquareTerminal/><code title={item.command}>{item.command || categories[item.category]}</code>
-        <button className="link" title={raw ? '返回脱敏视图' : '仅在本机查看这条原始记录'}
+        {!report.fromHtml && <button className="link" title={raw ? '返回脱敏视图' : '仅在本机查看这条原始记录'}
           disabled={reading} onClick={toggle} data-action="raw">
-          {raw ? <EyeOff/> : <Eye/>}{raw ? '隐藏原文' : '查看原文'}</button>
+          {raw ? <EyeOff/> : <Eye/>}{raw ? '隐藏原文' : '查看原文'}</button>}
         <button className={armed ? 'confirm-copy' : 'icon'} title={raw ? '复制原文' : '复制脱敏文本'}
           aria-label={armed ? '确认复制原文' : '复制当前证据'} disabled={!value || reading}
           onClick={copy}>{armed ? '确认复制原文' : notice.startsWith('已复制') ? <Check/> : <ClipboardCopy/>}</button>
@@ -233,7 +332,7 @@ function Inspector({ item, session, report, items, pick, full, expand, needle }:
     </div>
     <div className="inspector-bottom">
       <span className={raw ? 'amber' : 'dim'} role="status"><ShieldCheck/>
-        {notice || (raw ? '仅本机原文' : '已按规则脱敏')}</span>
+        {notice || (report.fromHtml?'来自已导出报告':raw ? '仅本机原文' : '已按规则脱敏')}</span>
       {!!hits.length && <div className="hit-navigation" aria-live="polite">
         <span>行 {hits[active]!.line}</span>
         {hits.length > 1 && <>
@@ -281,7 +380,7 @@ function Log({ session, reveal, open, busy }: { open: () => void; busy: boolean;
     </p>
     {session.error && !session.events.some(e => e.message === session.error) && <p className="warning">{session.error}</p>}
     {session.state === 'failed' && <div className="failure-help">
-      <p>检查文件能否完整读取，确认它是 Windows x64 内核转储。</p>
+      <p>请复制蓝屏机器上 Windows 文件夹中的 MEMORY.DMP，或 Minidump 文件夹内对应时间的 .dmp，再试一次。</p>
       <button className="secondary" onClick={open} disabled={busy}><FolderOpen/>另选转储</button></div>}
     <div ref={atEnd}/>
   </article>
@@ -347,18 +446,15 @@ export function ReportView({ session, report, pane, change, issue, retry, open, 
     window.addEventListener('keydown', shortcut)
     return () => window.removeEventListener('keydown', shortcut)
   }, [report, change])
+  if (!report && isActive(session.state)) return <section className="analyzing" role="status" aria-live="polite">
+    <LoaderCircle className="spin"/><h2>正在分析蓝屏原因</h2>
+    <p>{session.events.at(-1)?.message || '检查文件格式和系统架构'}</p>
+    <span>自动匹配符号和模块。无需手动设置。</span>
+  </section>
   if (!report || pane === 'activity') return <Log session={session} reveal={reveal} open={open} busy={busy}/>
-  const refs = new Set([...report.rootCause.evidenceIds, ...report.hypotheses.flatMap(h => h.evidenceIds)])
-  const related = evidence.filter(item => refs.has(item.id))
-  const current = evidence.find(item => item.id === chosen) ??
-    related.find(e => e.command === '!poaction') ?? related.find(e => e.command === '!analyze -v') ?? related[0] ?? evidence[0]
+  const current = evidence.find(item => item.id === chosen) ?? evidence.find(e=>e.category==='bugcheck') ?? evidence[0]
   if (pane === 'evidence') return <Browser needle={needle} session={session} report={report} chosen={current?.id ?? ''}
     pick={setChosen} back={() => change('overview')}/>
-  const shortList = current && !related.includes(current) ? [...related, current] : related
-  const pick = (id: string, term?: string) => {
-    if (window.matchMedia('(max-width:820px)').matches) reveal(id, term)
-    else setChosen(id, term)
-  }
   const active = isActive(session.state)
   const last = session.events.at(-1)
   return <div className="overview-wrap">
@@ -366,25 +462,9 @@ export function ReportView({ session, report, pane, change, issue, retry, open, 
       {active ? <LoaderCircle className="spin"/> : <CircleAlert/>}
       <span>{issue || last?.message || states[session.state]}</span>
       <button className="link" onClick={() => change('activity')}>查看过程<ArrowRight/></button>
-      {issue && <button className="secondary" disabled={busy} onClick={retry}>重新预览</button>}
+      {issue && session.events.some(e=>e.phase==='kimi' && e.message===issue) && <button className="secondary" disabled={busy} onClick={retry}>重新预览</button>}
     </div>}
-    <div className="overview-layout">
-      <Report key={report.source} report={report} jump={reveal} selected={current?.id ?? ''} pick={pick}/>
-      <aside className="side-evidence">
-        <section className="quick-list" aria-label="关联证据">
-          <div className="section-line"><h2><BookOpenCheck/>{refs.has(current?.id ?? '') ? '关联证据' : '关联证据与当前项'}</h2>
-            <button className="link" onClick={() => change('evidence')}>全部 {evidence.length} 条<ArrowUpRight/></button>
-          </div>
-          <div className="quick-rows scroll">
-            {shortList.map(item => <button key={item.id} data-evidence={item.id} aria-pressed={item === current}
-              title={item.title} onClick={() => setChosen(item.id)}>
-              <span className="num">{seq(item.id)}</span><code>{item.command || item.title}</code>
-            </button>)}
-          </div>
-        </section>
-        {current && <Inspector item={current} needle={needle} key={current.id + report.source + (needle ?? '')} session={session} report={report}
-          items={shortList} pick={setChosen} full={false} expand={() => reveal(current.id)}/>}
-      </aside>
-    </div>
+    {report.brief ? <Overview key={report.source} report={report} selected="" pick={reveal}/> :
+      <Report report={report} jump={reveal} selected={current?.id ?? ''} pick={reveal}/>}
   </div>
 }

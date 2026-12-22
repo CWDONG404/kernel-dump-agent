@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ChevronDown, ChevronRight, CircleAlert, CircleCheck, CircleX, CloudUpload, Database, Download,
   FileBox, FlaskConical, FolderOpen, HardDrive, History, LoaderCircle, Menu, PanelLeftClose,
-  Monitor, Search, Settings2, ShieldCheck, Check, Trash2, X, Workflow, PanelLeftOpen
+  Monitor, Search, Settings2, ShieldCheck, Trash2, X, Workflow, PanelLeftOpen
 } from 'lucide-react'
 import type { AppSettings, ProviderPublicState, ReviewMode, SessionIndex, SessionSummary } from '../../shared/contracts'
 import { EXAMPLE_ID } from '../../shared/constants'
@@ -12,11 +12,12 @@ import { Mark, Welcome } from './Welcome'
 import { ReportView } from './ReportView'
 import { api, describeError, isActive, lastReviewProblem, sizeOf, stamp, states, stopCode, type Pane } from './ui'
 
-type Popup = 'settings' | 'export' | 'review' | 'delete'
+type Popup = 'settings' | 'export' | 'review' | 'delete' | 'joint' | 'symbols'
 type AsyncAction = () => Promise<void>
 const tabs = { overview: '诊断概览', evidence: '调试证据', activity: '分析记录' } as const
 
 export function App() {
+  const [grant,setGrant] = useState<string>()
   const [sessions, setSessions] = useState<SessionIndex[]>([])
   const [session, setSession] = useState<SessionSummary | null>(null)
   const [providers, setProviders] = useState<ProviderPublicState[]>([])
@@ -42,7 +43,7 @@ export function App() {
   const provider = providers.find(p => p.id === settings?.selectedProviderId)
   const hasCompare = !!session?.localAssessment && session.report?.source === 'kimi'
   const report = hasCompare && localView && session?.report
-    ? { ...session.report, ...session.localAssessment!, source: 'local' as const, apiUsage: undefined, review: undefined }
+    ? { ...session.report, ...session.localAssessment!, source: 'local' as const, joint: undefined, apiUsage: undefined, review: undefined }
     : session?.report
   const issue = session && lastReviewProblem(session)
   const browse = () => { setResume(undefined); setDrawer(false); setPopup('review') }
@@ -79,6 +80,7 @@ export function App() {
     run(() => load(id))
   }
   function updateSettings(data: AppSettings, choices: ProviderPublicState[]) {
+    if (grant) { setGrant(undefined); run(async () => { await api.authorizeJoint(null) }) }
     setSettings(data)
     setProviders(choices)
   }
@@ -112,7 +114,7 @@ export function App() {
     try {
       const file = path || await api.selectDump()
       if (!file) return
-      const created = await api.startAnalysis(file)
+      const created = await api.startAnalysis(file,grant)
       currentId.current = created.id
       setLocalView(false)
       setResume(undefined)
@@ -122,7 +124,7 @@ export function App() {
       await Promise.all([load(created.id), list()])
     } catch (error) { reportError(error) }
     finally { setOpening(false) }
-  }, [busy, popup, list, load, reportError])
+  }, [busy, popup, list, load, reportError,grant])
 
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
@@ -163,6 +165,18 @@ export function App() {
     setResume(undefined)
   }
 
+  const chooseAI = () => {
+    if (busy) return
+    if (grant) {
+      setGrant(undefined)
+      run(async()=>{await api.authorizeJoint(null)})
+    } else action('joint')
+  }
+  const chooseSymbols = () => {
+    if (!settings || busy) return
+    if (!settings.symbolServerEnabled) action('symbols')
+    else run(async()=>{setSettings(await api.saveSettings({...settings,symbolServerEnabled:false}))})
+  }
   return <div className={'app-shell' + (compact ? ' compact' : '')} onDragOver={e => {
     e.preventDefault()
     if (!popup && !busy && e.dataTransfer.types.includes('Files')) setDrag(true)
@@ -171,8 +185,8 @@ export function App() {
     setDrag(false)
     if (popup || busy) return
     const files = e.dataTransfer.files
-    if (files.length !== 1 || !/\.dmp$/i.test(files[0]!.name)) {
-      setNotice({ text: '每次请拖入一个 .dmp 文件', error: true })
+    if (files.length !== 1 || !/\.(dmp|html)$/i.test(files[0]!.name)) {
+      setNotice({ text: '每次请拖入一个 .dmp 或本工具导出的 .html 文件', error: true })
       return
     }
     const path = api.getPathForFile(files[0]!)
@@ -186,7 +200,7 @@ export function App() {
         <button className="icon fold" title="收起侧边栏" aria-label="折叠导航" onClick={() => setCompact(true)}><PanelLeftClose/></button>
       </header>
       <div className="nav-top">
-        <button className={(session ? 'primary' : 'secondary') + ' open-dump'} disabled={busy} onClick={newDump} title="打开转储 (Ctrl+O)">
+        <button className={(session ? 'primary' : 'secondary') + ' open-dump'} disabled={busy} onClick={newDump} title="打开转储或已导出报告 (Ctrl+O)">
           <FolderOpen/><span>打开转储</span><kbd>Ctrl+O</kbd></button>
         <button className={'demo-entry' + (synthetic ? ' active' : '')} onClick={example} data-action="example" title="查看合成示例">
           <FlaskConical/><span>合成示例</span><ChevronRight/></button>
@@ -208,8 +222,9 @@ export function App() {
         </div>
       </nav>
       <div className="nav-bottom">
-        <div><Database/>调试符号<span>{settings?.symbolServerEnabled ? '按需联网' : '本机缓存'}</span></div>
-        <div><CloudUpload/>云端复核<span>{provider?.configured ? provider.name.split(' ')[0] + ' 已配置' : '未配置'}</span></div>
+        <button className="mode-side" disabled={busy || !settings} onClick={chooseSymbols} aria-pressed={!!settings?.symbolServerEnabled}><Database/>自动配符号<span>{settings?.symbolServerEnabled ? '微软 + 本机' : '本机'}</span></button>
+        <button className="mode-side" data-action="sidebar-joint" disabled={busy || !provider} onClick={chooseAI} aria-pressed={!!grant}>
+          <CloudUpload/>AI 联合诊断<span>{grant?'已启用':'关闭'}</span></button>
         <button className="settings-button" data-action="settings" disabled={!settings || !providers.length}
           onClick={() => action('settings')}><Settings2/>分析设置<ChevronRight/></button>
       </div>
@@ -221,10 +236,10 @@ export function App() {
         <div className="file-info">
           {session ? <><FileBox className="file-icon"/><div>
             <div className="file-name"><strong title={session.dump.fileName}>{session.dump.fileName}</strong>
-              {synthetic && <span className="tag">合成示例</span>}</div>
+              {(synthetic || session.report?.synthetic) && <span className="tag">合成示例</span>}</div>
             <div className="file-meta">{session.dump.architecture} <i/>{session.dump.dumpClass}
               {!!session.dump.size && <> <i/>{sizeOf(session.dump.size)}</>}</div>
-          </div></> : <><strong>分析工作台</strong><span className="slash">/</span><span className="dim">新建分析</span></>}
+          </div></> : <><strong>蓝屏诊断</strong><span className="slash">/</span><span className="dim">新建任务</span></>}
         </div>
         <div className="actions">
           {active && session?.id !== active.id && <button className="secondary" onClick={() => select(active.id)}>
@@ -234,15 +249,10 @@ export function App() {
             await refresh()
           })}><CircleX/>取消任务</button>}
           {session?.report && !running && <>
-            {session.state === 'awaiting_cloud_consent' && <button className="link" onClick={() => run(async () => {
-              await api.declineCloudAnalysis(session.id)
-              await refresh()
-            })} title="结束本次本地分析，之后仍可复核"><Check/>仅本地</button>}
-            {session.report.source === 'local' && <button className="primary" disabled={busy} data-action="review"
-              title="预览并选择本次复核可读的证据" onClick={browse}><Workflow/>{synthetic ? '演练 AI 复核' : 'AI 复核'}</button>}
-            {hasCompare && session.report.review && <button className="secondary" disabled={busy} data-action="review"
-              title="调整上次授权的证据，再次复核" onClick={browse}><Workflow/>重选证据</button>}
-            <button className="secondary export-button" data-action="export" onClick={() => action('export')}>
+            {!session.report.fromHtml && <button className="secondary" disabled={busy} data-action="review"
+              title="另行选择脱敏调试文本进行深入分析，发送前需要确认" onClick={browse}><Workflow/>
+              {synthetic ? '离线演练' : session.report.review ? '重选证据' : '补充证据'}</button>}
+            <button className="primary export-button" data-action="export" onClick={() => action('export')}>
               <Download/>导出报告<ChevronDown size={13}/></button>
           </>}
           {session && !synthetic && !running && <button className="icon delete" title="删除历史记录" aria-label="删除历史记录"
@@ -259,28 +269,50 @@ export function App() {
           <div className="tab-end">
             {hasCompare && <div className="switcher" role="group" aria-label="报告来源">
               <button data-source="local" aria-pressed={localView} onClick={() => { setLocalView(true); setPane('overview') }}>本地判断</button>
-              <button data-source="kimi" aria-pressed={!localView} onClick={() => { setLocalView(false); setPane('overview') }}>AI 复核</button>
+              <button data-source="kimi" aria-pressed={!localView} onClick={() => { setLocalView(false); setPane('overview') }}>{session.report?.joint?'联合诊断':'补充意见'}</button>
             </div>}
             <span role="status" className={'session-state' + (session.state === 'failed' || issue ? ' warning' : '')}>
               {running ? <LoaderCircle className="spin"/> : issue ? <CircleAlert/> : session.report ? <CircleCheck/> : <CircleX/>}
               {issue && hasCompare && !localView ? '上次复核' : issue && !hasCompare ? '仅有本地结果'
-                : hasCompare && localView && !running ? '本地报告' : states[session.state]}</span>
+                : hasCompare && localView && !running ? '本地报告' : session.report?.joint && !localView && !running ? '已完成' : states[session.state]}</span>
           </div>
         </nav>
         <main className="work-area">
           <ReportView key={session.id} session={session} report={report} pane={pane} change={setPane}
             issue={issue || undefined} retry={browse} open={newDump} busy={busy}/>
         </main>
-      </> : <Welcome open={newDump} example={example} disabled={busy} online={!!settings?.symbolServerEnabled}/>}
+      </> : <Welcome open={newDump} example={example} disabled={busy} online={!!settings?.symbolServerEnabled} ai={!!grant} mode={chooseAI} symbols={chooseSymbols}/>}
       <footer className="statusbar">
         <span><Monitor/>Windows x64<span className="status-divider"/>DbgEng</span>
-        <span><ShieldCheck/>{synthetic ? '示例数据 · 仅在本机展示' : session?.state === 'cloud_analyzing'
-          ? '正在复核已确认的内容' : session?.state === 'completed_ai' ? localView ? '正在查看本地判断' : '已核对证据编号 · 结论仍需人工确认' : '转储文件保留在本机'}</span>
+        <span><ShieldCheck/>{session?.report?.fromHtml?'仅重读报告，未发送给 AI':synthetic ? '示例数据 · 仅在本机展示' : session?.state === 'cloud_analyzing'
+          ? '仅发送授权范围内的信息' : session?.state === 'completed_ai' ? localView ? '正在查看本地判断' : session.report?.joint ? 'AI 仅读取匿名诊断特征' : '已核对引用编号' : '转储文件保留在本机'}</span>
       </footer>
     </section>
-    {drag && <div className="drop-overlay"><FileBox/>松开以打开单个 .dmp 文件</div>}
+    {drag && <div className="drop-overlay"><FileBox/>松开以打开转储或已导出的报告</div>}
     {notice && <div className={'toast' + (notice.error ? ' error' : '')} role="status">{notice.text}
       <button className="icon" aria-label="关闭通知" onClick={() => setNotice(undefined)}><X/></button></div>}
+    {popup === 'joint' && <Dialog close={close} title="开启 AI 联合诊断">
+      <div className="modal-copy">
+        <h3 className="scope"><ShieldCheck/>{provider?.name ?? 'Kimi'} · 本次使用期间</h3>
+        <p>开启后，新打开的转储将自动使用 AI 诊断。HTML 报告始终离线。关闭软件、切回本机或变更模型设置后需要重新授权。</p>
+        <p><b>会发给 Kimi</b>　停止码、常见异常类型、位置类别、匹配结果和有限的帧数。最多三轮，只有缺少关键依据时才补查。</p>
+        <p><b>留在本机</b>　原始文件、驱动名、地址、偏移、路径、时间和调试原文。涉及公司数据时请确认允许发送上述特征。</p>
+        {!provider?.configured && <p className="amber">当前没有可用密钥。配置 Kimi 后，再回来开启联合诊断。</p>}
+      </div>
+      <footer className="modal-actions"><button className="secondary" onClick={close}>仅在本机</button>
+        {provider?.configured ? <button className="primary" data-action="enable-joint" onClick={() => run(async()=>{
+          setGrant(await api.authorizeJoint(provider.id)); close()
+        })}>同意并开启</button> : <button className="primary" onClick={()=>action('settings')}>配置 Kimi</button>}
+      </footer>
+    </Dialog>}
+    {popup === 'symbols' && settings && <Dialog close={close} title="自动补充 Windows 符号">
+      <div className="modal-copy"><p>每次分析会先检查本机缓存。允许联网后，缺少 Windows 内核符号时，调试引擎会向微软请求匹配文件，并缓存到本机。</p>
+        <p>请求可能包含模块或符号文件名、版本和构建标识，不会上传转储。此选择会保留，可随时关闭。</p></div>
+      <footer className="modal-actions"><button className="secondary" onClick={close}>继续离线</button>
+        <button className="primary" data-action="enable-symbols" onClick={()=>run(async()=>{
+          setSettings(await api.saveSettings({...settings,symbolServerEnabled:true}));close()
+        })}>允许从微软补充</button></footer>
+    </Dialog>}
     {popup === 'settings' && settings && <SettingsDialog initial={settings} providers={providers} resume={!!resume}
       close={resume ? () => setPopup('review') : close} update={updateSettings} analyzing={busy}/>}
     {popup === 'review' && session && <ReviewDialog session={session} providers={providers} close={close} draft={resume}

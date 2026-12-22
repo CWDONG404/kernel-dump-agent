@@ -16,7 +16,7 @@ function checkBlob(path, id) {
   check(path, git('cat-file', 'blob', id))
 }
 const issue = (path, what) => issues.add(path + ' · ' + what)
-const denyPath = /(?:^|\/)(?:\.env[^/]*|\.npmrc|(?:settings|session|credentials|auth|secrets?|dbgeng-runtime)\.json|(?:sessions|symbols|exports|coverage|node_modules|release|out|\.native-cache)\/)|\.(?:[m]?dmp|dump|zip|rar|cab|7z|exe|dll|pdb|etl|log|key|pfx|pem|p12|sqlite3?|bak|nupkg|map|bin|db|rtf)$/i
+const denyPath = /(?:^|\/)(?:\.env[^/]*|\.npmrc|(?:settings|session|credentials|auth|secrets?|dbgeng-runtime)\.json|kernel-report-[^/]+\.(?:html|json)$|(?:sessions|symbols|exports|coverage|node_modules|release|out|\.native-cache)\/)|\.(?:[m]?dmp|dump|zip|rar|cab|7z|exe|dll|pdb|etl|log|key|pfx|pem|p12|sqlite3?|bak|nupkg|map|bin|db|rtf)$/i
 const secretChecks = [
   ['私钥', /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/],
   ['访问密钥', /\b(?:gh[pousr]_[a-z0-9]{28,}|github_pat_[a-z0-9_]{40,}|sk-[a-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|xox[baprs]-[\w-]{24,})/i],
@@ -30,7 +30,7 @@ function check(path, data) {
   if (knownKey && knownKey.length >= 8 && data.includes(knownKey)) issue(path, '包含本地模型凭据')
   if (denyPath.test(path)) return issue(path, '禁止提交诊断数据、私有配置和本地产物')
   if (data.length > 3 * 1024 * 1024) issue(path, '单文件超出检查范围')
-  if (/^docs\/images\/(?:overview|evidence|review|loop|welcome)\.png$/.test(path)) {
+  if (/^docs\/images\/(?:overview|evidence|review|loop|welcome|joint|power|legacy)\.png$/.test(path)) {
     if (data.length < 20 || !data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))) return issue(path, '截图格式有误')
     let pos = 8
     while (pos + 12 <= data.length) {

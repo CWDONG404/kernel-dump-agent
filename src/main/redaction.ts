@@ -50,7 +50,7 @@ export function redactText(input: string): string {
 
 // x64 转录会把 32 位异常码补齐为 16 个十六进制位。仅在两个确定的参数位置还原数值。
 export function displayArgument(code: string, index: number, text: string) {
-  if (index !== 0 || !/^0x(?:3b|7e)$/i.test(code)) return text
+  if (index !== 0 || !/^0x(?:3b|7e|1000007e|1e)$/i.test(code)) return text
   const extended = text.match(/^(?:0x)?(?:00000000`?([0-9a-f]{8})|ffffffff`?([89a-f][0-9a-f]{7}))$/i)
   return extended ? '0x' + (extended[1] ?? extended[2])!.toUpperCase() : text
 }
@@ -58,7 +58,7 @@ export function displayArgument(code: string, index: number, text: string) {
 function normalizeCheck(item: Evidence) {
   if (item.category !== 'bugcheck' && item.category !== 'diagnostic') return item.content
   return item.content.replace(
-    /(^[ \t]*Bugcheck[ \t]+(?:code[ \t]*[:=]?[ \t]*)?(?:0x)?0*(3b|7e)(?:[ \t]*,[ \t]*\{[ \t]*|[ \t]*\r?\n[ \t]*(?:Arguments?|Parameters?)[ \t]*[:=]?[ \t]+))((?:0x)?[\da-f]{8}`?[\da-f]{8})\b/gim,
+    /(^[ \t]*Bugcheck[ \t]+(?:code[ \t]*[:=]?[ \t]*)?(?:0x)?0*(3b|7e|1000007e|1e)(?:[ \t]*,[ \t]*\{[ \t]*|[ \t]*\r?\n[ \t]*(?:Arguments?|Parameters?)[ \t]*[:=]?[ \t]+))((?:0x)?[\da-f]{8}`?[\da-f]{8})\b/gim,
     (_, prefix: string, digits: string, value: string) => prefix + displayArgument('0x' + digits, 0, value))
 }
 

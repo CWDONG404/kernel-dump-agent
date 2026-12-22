@@ -3,7 +3,7 @@ import type { AnalysisState, EvidenceCategory, SessionSummary } from '../../shar
 export const api = window.kernelDump
 export const states: Record<AnalysisState, string> = {
   idle: '准备中', local_scanning: '本地分析中', awaiting_cloud_consent: '本地分析完成',
-  cloud_analyzing: '云端复核中', verifying: '核对引用中', completed_ai: '已复核',
+  cloud_analyzing: 'AI 诊断中', verifying: '核对依据中', completed_ai: '已复核',
   completed_local: '本地报告', failed: '分析失败', cancelled: '已取消'
 }
 export const categories: Record<EvidenceCategory, string> = {
@@ -44,7 +44,8 @@ export const seq = (id: string) => id.replace(/^ev-0*/i, '').padStart(2, '0')
 export function lastReviewProblem(session: SessionSummary) {
   if (!session.report || !['completed_local', 'completed_ai'].includes(session.state)) return
   if (session.error) return session.error
-  const event = [...session.events].reverse().find(event => event.phase === 'kimi' ||
+  const event = [...session.events].reverse().find(event => event.phase === 'kimi' || event.phase === 'joint' ||
+    (event.phase==='engine' && event.type==='warning' && event.message.includes('读取中断')) ||
     (event.type === 'state.changed' && /取消复核|开始多轮复核|开始单次复核|已完成复核/.test(event.message)))
   if (event?.type === 'warning' || event?.message.includes('取消复核')) return event.message
 }

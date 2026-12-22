@@ -2,7 +2,7 @@ import type { AnalysisState } from '../shared/contracts'
 
 const ALLOWED_TRANSITIONS: Readonly<Record<AnalysisState, readonly AnalysisState[]>> = {
   idle: ['local_scanning', 'failed', 'cancelled'],
-  local_scanning: ['awaiting_cloud_consent', 'failed', 'cancelled'],
+  local_scanning: ['completed_local', 'cloud_analyzing', 'awaiting_cloud_consent', 'failed', 'cancelled'],
   awaiting_cloud_consent: ['cloud_analyzing', 'completed_local', 'cancelled'],
   cloud_analyzing: ['verifying', 'completed_ai', 'completed_local', 'cancelled'],
   verifying: ['completed_ai', 'completed_local', 'cancelled'],

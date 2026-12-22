@@ -126,12 +126,36 @@ export const ApiUsageSchema = z.object({
 })
 export type ApiUsage = z.infer<typeof ApiUsageSchema>
 
+export const DiagnosticBriefSchema = z.object({
+  cause: z.string(),
+  subject: z.string(),
+  confidence: z.enum(['low', 'medium', 'high']),
+  basis: z.enum(['mapped', 'trap', 'power', 'automatic', 'system', 'none', 'conflict']),
+  offset: z.string().optional(),
+  reasons: z.array(z.object({ text: z.string(), evidenceIds: z.array(z.string()) })),
+  limit: z.string(),
+  next: z.string()
+})
+export type DiagnosticBrief = z.infer<typeof DiagnosticBriefSchema>
+
+export const JointDiagnosisSchema = z.object({
+  insight: z.string(),
+  next: z.string(),
+  rounds: z.array(z.object({
+    question: z.string(), result: z.string(), evidenceIds: z.array(z.string())
+  })).min(1).max(3)
+})
+export type JointDiagnosis = z.infer<typeof JointDiagnosisSchema>
+
 export const ReportV1Schema = z.object({
+  brief: DiagnosticBriefSchema.optional(),
+  joint: JointDiagnosisSchema.optional(),
   schemaVersion: z.literal(1),
   sessionId: z.string(),
   generatedAt: z.string(),
   analyzerVersion: z.string(),
   synthetic: z.boolean().optional(),
+  fromHtml: z.boolean().optional(),
   source: z.enum(['local', 'kimi']),
   dump: DumpMetadataSchema,
   bugcheck: z.object({
@@ -203,7 +227,7 @@ export type AppSettings = z.infer<typeof AppSettingsSchema>
 
 // 只保留本地判断，不为对照视图再复制一份原始调试输出。
 export const AssessmentSchema = ReportV1Schema.pick({
-  generatedAt: true, analyzerVersion: true, summary: true, rootCause: true, hypotheses: true,
+  brief: true, generatedAt: true, analyzerVersion: true, summary: true, rootCause: true, hypotheses: true,
   contributingFactors: true, remediation: true, uncertainties: true
 })
 export type Assessment = z.infer<typeof AssessmentSchema>
@@ -268,7 +292,8 @@ export type NativeEvent = z.infer<typeof NativeEventSchema>
 export interface KernelDumpApi {
   selectDump(): Promise<string | null>
   getPathForFile(file: File): string
-  startAnalysis(dumpPath: string): Promise<SessionSummary>
+  authorizeJoint(providerId: ProviderId | null): Promise<string | undefined>
+  startAnalysis(dumpPath: string, grant?: string): Promise<SessionSummary>
   cancelAnalysis(sessionId: string): Promise<void>
   getCloudPreview(sessionId: string, evidenceIds?: string[], mode?: ReviewMode): Promise<CloudPreview>
   rehearseExample(evidenceIds: string[]): Promise<Rehearsal>

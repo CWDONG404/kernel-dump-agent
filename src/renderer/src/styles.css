@@ -1,5 +1,6 @@
 @import './report.css';
 @import './dialogs.css';
+@import './brief.css';
 
 :root {
   color-scheme: light;

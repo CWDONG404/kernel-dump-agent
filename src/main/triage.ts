@@ -8,10 +8,10 @@ type Finding = {
 }
 
 export function commandFailed(text: string) {
-  return /\[Kernel Dump Agent: command failed|no export\s+\S+\s+found|extension .*? not found|could not load (?:the )?extension|The call to LoadLibrary\([^\r\n]*\) failed/i.test(text)
+  return /\[Kernel Dump Agent: command failed|is not extension gallery command|no export\s+\S+\s+found|extension .*? not found|could not load (?:the )?extension|The call to LoadLibrary\([^\r\n]*\) failed/i.test(text)
 }
 
-function hex(text?: string) {
+export function hex(text?: string) {
   const digits = text?.trim().toLowerCase().replace(/^0x/, '').replaceAll('`', '')
   return digits && /^[0-9a-f]{1,16}$/.test(digits) ? digits.replace(/^0+(?=.)/, '') : undefined
 }
@@ -30,22 +30,30 @@ function findIrp(value: string | undefined, evidence: Evidence[]) {
 }
 
 // lm 的区间右端不包含在模块内。重叠、截断或缺少完整地址时宁可不报模块。
+export function instructionIndex(code: string) {
+  return ({ '0xa': 3, '0xd1': 3, '0x3b': 1, '0x7e': 1, '0x1000007e': 1, '0x1e': 1, '0x50': 2 } as Record<string, number>)[code]
+}
+
 export function instructionModule(check: ReportV1['bugcheck'], evidence: Evidence[]) {
-  const position = ({ '0xa': 3, '0xd1': 3, '0x3b': 1, '0x7e': 1, '0x50': 2 } as Record<string, number>)[check.code]
+  const position = instructionIndex(check.code)
   if (position === undefined) return
   const ip = hex(check.parameters[position])
   const rawIp = check.parameters[position]?.trim()
   if (!ip || ip === '0' || !rawIp || !/^(?:0x)?[\da-f]{8}`?[\da-f]{8}$/i.test(rawIp)) return
   const address = BigInt('0x' + ip)
-  const matches: { name: string; id: string }[] = []
-  const pattern = /^\s*((?:0x)?[\da-f]{8}`?[\da-f]{8})[ \t]+((?:0x)?[\da-f]{8}`?[\da-f]{8})[ \t]+([\w.-]+)/gim
+  const matches: { name: string; id: string; offset: string; image?: string }[] = []
+  const pattern = /^\s*((?:0x)?[\da-f]{8}`?[\da-f]{8})[ \t]+((?:0x)?[\da-f]{8}`?[\da-f]{8})[ \t]+([\w.-]+)(?:[ \t]+([\w.-]+\.(?:sys|exe|dll))\b)?/gim
   for (const item of evidence) {
     if (item.category !== 'modules' || commandFailed(item.content) || /(?:truncated|已截断)/i.test(item.content)) continue
+    if (item.command === 'FaultContext') continue
     const loaded = item.content.split(/^\s*Unloaded modules\s*:/im, 1)[0]!
     for (const line of loaded.matchAll(pattern)) {
       const start = BigInt('0x' + hex(line[1]))
       const end = BigInt('0x' + hex(line[2]))
-      if (start <= address && address < end) matches.push({ name: line[3]!, id: item.id })
+      if (start <= address && address < end) matches.push({
+        name: line[3]!, id: item.id, offset: '0x' + (address - start).toString(16),
+        ...(line[4] ? { image: line[4] } : {})
+      })
       if (matches.length > 1) return
     }
   }
@@ -63,7 +71,7 @@ export function triage(check: ReportV1['bugcheck'], evidence: Evidence[]): Findi
   if (check.code === '0x9f' && subtype === '3') {
     const irps = findIrp(check.parameters[3], evidence)
     return {
-      summary: '设备栈中的一条电源请求超时。',
+      summary: '设备未在规定时间内完成电源请求。',
       detail: '参数 1 为 3，参数 4 指向被阻塞的 IRP。' +
         (irps.length ? '在电源或 IRP 列表中找到了同一地址。' : '目前还不能确认哪一层驱动持有请求。'),
       next: '用参数 2 对照物理设备，检查参数 4 对应请求在设备栈各层的完成状态。',
@@ -81,7 +89,7 @@ export function triage(check: ReportV1['bugcheck'], evidence: Evidence[]): Findi
     next: '对照出错处理器的栈帧，确认超时前正在执行的回调。', evidenceIds
   }
   if (check.code === '0x133' && subtype === '1') return {
-    summary: '系统在 DISPATCH_LEVEL 或更高级别累计停留过久。',
+    summary: '系统处理高优先级任务的累计时间超过限制。',
     detail: '参数 2 给出观察周期。最后一帧只能说明触发看门狗时的执行位置。',
     next: '结合多次转储或性能跟踪，核对各模块的 DPC 与中断耗时分布。', evidenceIds
   }

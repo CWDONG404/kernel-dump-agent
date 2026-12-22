@@ -341,51 +341,189 @@ bool StartSelfJob() {
     return true;
 }
 
-void RunTargetedProbes(IDebugControl7* control,
-                       OutputCallbacks* callbacks,
-                       const unsigned long bugcheckCode) {
-    std::vector<CommandSpec> commands;
-    switch (bugcheckCode) {
-        case 0xA:
-        case 0xD1:
-        case 0x3B:
-        case 0x7E:
-        case 0x139:
-            commands.push_back({L"!thread", "targeted", "thread", "故障线程上下文", 60});
-            break;
-        case 0x101:
-            commands.push_back({L"!locks", "targeted", "locks", "内核锁状态", 90});
-            commands.push_back({L"!thread", "targeted", "thread", "故障线程上下文", 60});
-            break;
-        case 0x133:
-            commands.push_back({L"!dpcs", "targeted", "thread", "DPC 队列", 90});
-            commands.push_back({L"!thread", "targeted", "thread", "故障线程上下文", 60});
-            break;
-        case 0x9F:
-            commands.push_back({L"!poaction", "targeted", "diagnostic", "电源状态与工作队列", 90});
-            commands.push_back({L"!irpfind", "targeted", "diagnostic", "未完成 IRP 探针", 120});
-            commands.push_back({L"!blackboxpnp", "targeted", "blackbox", "PnP 黑盒记录", 60});
-            break;
-        case 0x154:
-            commands.push_back({L"!blackboxntfs", "targeted", "blackbox", "NTFS 黑盒记录", 60});
-            commands.push_back({L"!blackboxbsd", "targeted", "blackbox", "启动状态黑盒记录", 60});
-            break;
-        case 0x7A:
-        case 0xF4:
-        case 0xEF:
-            commands.push_back({L"!blackboxntfs", "targeted", "blackbox", "NTFS 黑盒记录", 60});
-            commands.push_back({L"!blackboxbsd", "targeted", "blackbox", "启动状态黑盒记录", 60});
-            break;
-        default:
-            break;
+// 故障位置来自停止码参数。这里不调用扩展，不拼接命令，只读取匹配的 x64 结构。
+ULONG64 FaultIP(const ULONG code, const ULONG64* args) {
+    switch (code) {
+        case 0x7e: case 0x1000007e: case 0x3b: case 0x1e: return args[1];
+        case 0xd1: case 0xa: return args[3];
+        case 0x50: return args[2];
+        default: return 0;
+    }
+}
+
+template<class T>
+bool ReadRecord(IDebugDataSpaces* memory, ULONG64 address, T& record) {
+    if (memory == nullptr || address < 0xffff800000000000ULL ||
+        address > ~0ULL - sizeof(T)) return false;
+    ULONG bytes = 0;
+    return memory->ReadVirtual(address, &record, static_cast<ULONG>(sizeof(T)), &bytes) == S_OK &&
+           bytes == sizeof(T);
+}
+
+struct ModuleAtAddress {
+    ULONG matches = 0;
+    ULONG index = 0;
+    ULONG64 base = 0;
+    std::string name;
+};
+
+ModuleAtAddress FindModule(IDebugSymbols5* symbols, ULONG64 ip) {
+    ModuleAtAddress hit{};
+    ULONG loaded = 0, unloaded = 0;
+    auto& [found, index, base, imageName] = hit;
+    // 全部已加载映像中必须只有一个区间命中。跳过已卸载映像，拒绝有歧义的清单。
+    if (symbols->GetNumberModules(&loaded, &unloaded) == S_OK && loaded > 0 && loaded <= 16384) {
+        std::vector<DEBUG_MODULE_PARAMETERS> modules(loaded);
+        if (symbols->GetModuleParameters(loaded, nullptr, 0, modules.data()) == S_OK) {
+            for (ULONG i = 0; i < loaded; ++i) {
+                const auto& m = modules[i];
+                if (m.Flags & (DEBUG_MODULE_UNLOADED | DEBUG_MODULE_USER_MODE)) continue;
+                if (!m.Base || m.Base == DEBUG_INVALID_OFFSET || ip < m.Base || ip - m.Base >= m.Size) continue;
+                ++found; index = i; base = m.Base;
+            }
+        }
+    }
+    if (found == 1) {
+        wchar_t image[1024]{};
+        auto hr = symbols->GetModuleNameStringWide(DEBUG_MODNAME_IMAGE, index, base, image, 1024, nullptr);
+        if (hr != S_OK || !image[0]) {
+            hr = symbols->GetModuleNameStringWide(DEBUG_MODNAME_MODULE, index, base, image, 1024, nullptr);
+        }
+        if (hr == S_OK) {
+            const auto name = WideToUtf8(std::filesystem::path(image).filename().wstring());
+            if (!name.empty() && name.size() <= 128 && std::all_of(name.begin(), name.end(),
+                [](unsigned char c) { return std::isalnum(c) || c == '.' || c == '-' || c == '_'; })) {
+                imageName = name;
+            }
+        }
+    }
+    return hit;
+}
+
+// 停止码 0x9F/3 的参数 4 是被阻塞的电源请求。只用已匹配内核的类型信息，
+// 不假定不同版本 Windows 的结构偏移相同。任一必要字段缺失时放弃设备提名。
+struct KernelType {
+    IDebugSymbols5* symbols;
+    ULONG64 kernel;
+    ULONG id = 0;
+    ULONG size = 0;
+
+    bool Init(const char* name) {
+        return symbols->GetTypeId(kernel, name, &id) == S_OK &&
+               symbols->GetTypeSize(kernel, id, &size) == S_OK && size > 0 && size <= 65536;
     }
 
-    if (commands.empty()) {
-        Emit("phase.completed", "targeted", "当前 BugCheck 没有额外的白名单探针。");
-        return;
+    template<class T>
+    bool Read(IDebugDataSpaces* memory, ULONG64 object, const char* name, T& value) const {
+        ULONG offset = 0, fieldType = 0, fieldSize = 0;
+        return symbols->GetFieldTypeAndOffset(kernel, id, name, &fieldType, &offset) == S_OK &&
+               symbols->GetTypeSize(kernel, fieldType, &fieldSize) == S_OK && fieldSize == sizeof(T) &&
+               offset <= size && fieldSize <= size - offset && object <= ~0ULL - offset &&
+               ReadRecord(memory, object + offset, value);
     }
-    for (const auto& command : commands) ExecuteCommand(control, callbacks, command);
-    Emit("phase.completed", "targeted", "定向白名单探针执行完成。");
+};
+
+std::string InspectPowerRequest(IDebugSymbols5* symbols, IDebugDataSpaces* memory, ULONG64 irp) {
+    ULONG index = 0;
+    ULONG64 nt = 0;
+    if (symbols->GetModuleByModuleName("nt", 0, &index, &nt) != S_OK) return {};
+    KernelType request{symbols,nt}, location{symbols,nt}, device{symbols,nt}, driver{symbols,nt};
+    if (!request.Init("_IRP") || !location.Init("_IO_STACK_LOCATION") ||
+        !device.Init("_DEVICE_OBJECT") || !driver.Init("_DRIVER_OBJECT")) return {};
+    USHORT type = 0, size = 0;
+    UCHAR count = 0, current = 0, major = 0, minor = 0;
+    ULONG64 slot = 0, dev = 0, drv = 0, image = 0;
+    constexpr USHORT irpType = 6, deviceType = 3, driverType = 4;
+    constexpr UCHAR majorPower = 0x16;
+    if (!request.Read(memory, irp, "Type", type) || type != irpType ||
+        !request.Read(memory, irp, "Size", size) ||
+        !request.Read(memory, irp, "StackCount", count) || !count || count > 64 ||
+        !request.Read(memory, irp, "CurrentLocation", current) || !current || current > count ||
+        !request.Read(memory, irp, "Tail.Overlay.CurrentStackLocation", slot) ||
+        irp > ~0ULL - size || request.size + location.size * count > size ||
+        slot != irp + request.size + location.size * (current - 1)) return {};
+    if (!location.Read(memory, slot, "MajorFunction", major) || major != majorPower ||
+        !location.Read(memory, slot, "MinorFunction", minor) || minor > 3 ||
+        !location.Read(memory, slot, "DeviceObject", dev) ||
+        !device.Read(memory, dev, "Type", type) || type != deviceType ||
+        !device.Read(memory, dev, "DriverObject", drv) ||
+        !driver.Read(memory, drv, "Type", type) || type != driverType ||
+        !driver.Read(memory, drv, "DriverStart", image)) return {};
+    const auto hit = FindModule(symbols,image);
+    if (hit.matches != 1 || hit.base != image || hit.name.empty()) return {};
+    std::ostringstream output;
+    output << "Request=" << std::hex << std::setfill('0') << std::setw(16) << irp
+           << "\nPowerDeviceImage=" << hit.name << "\nPowerMinor=" << static_cast<unsigned>(minor) << "\n";
+    return output.str();
+}
+
+void CaptureFault(IDebugClient7* client, IDebugSymbols5* symbols, IDebugControl7* control, ULONG code, const ULONG64* args) {
+    const ULONG64 ip = FaultIP(code, args);
+    if (!ip) return;
+    std::ostringstream text;
+    text << "FaultIP=" << std::hex << std::setfill('0') << std::setw(16) << ip << "\n";
+    const auto [found, index, base, name] = FindModule(symbols,ip);
+    if (found == 1) {
+        if (!name.empty()) text << "Image=" << name << "+0x" << (ip - base) << "\n";
+        VS_FIXEDFILEINFO info{};
+        ULONG bytes = 0;
+        if (symbols->GetModuleVersionInformationWide(index, base, L"\\", &info, sizeof(info), &bytes) == S_OK &&
+            bytes == sizeof(info) && info.dwSignature == VS_FFI_SIGNATURE &&
+            (info.dwFileVersionMS || info.dwFileVersionLS)) {
+            text << "FileVersion=" << std::dec << HIWORD(info.dwFileVersionMS) << "." << LOWORD(info.dwFileVersionMS)
+                 << "." << HIWORD(info.dwFileVersionLS) << "." << LOWORD(info.dwFileVersionLS) << "\n";
+        }
+    } else text << (found > 1 ? "Mapping=ambiguous\n" : "Mapping=missing\n");
+
+    IDebugDataSpaces* memory = nullptr;
+    client->QueryInterface(IID_IDebugDataSpaces, reinterpret_cast<void**>(&memory));
+    if (code == 0x7e || code == 0x1000007e || code == 0x3b) {
+        if (code != 0x3b) {
+            EXCEPTION_RECORD64 ex{};
+            const bool complete = ReadRecord(memory, args[2], ex) && ex.ExceptionCode != 0 &&
+                                  ex.ExceptionAddress != 0 && ex.NumberParameters <= EXCEPTION_MAXIMUM_PARAMETERS;
+            const bool match = ex.ExceptionAddress == ip && ex.ExceptionCode == static_cast<ULONG>(args[0]);
+            text << "ExceptionRecord=" << (!complete ? "missing" : match ? "match" : "mismatch") << "\n";
+            if (complete && match && ex.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && ex.NumberParameters >= 2) {
+                const ULONG64 op = ex.ExceptionInformation[0];
+                if (op == 0 || op == 1 || op == 8) text << "Access=" << (op == 8 ? "execute" : op == 1 ? "write" : "read") << "\n";
+            }
+        }
+        CONTEXT context{};
+        const bool complete = ReadRecord(memory, code == 0x3b ? args[2] : args[3], context) &&
+            (context.ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL && context.Rip != 0;
+        text << "ContextIP=" << (!complete ? "missing" : context.Rip == ip ? "match" : "mismatch") << "\n";
+    }
+    // 只有实际读到现场指令字节才解释指令。仅记录助记符，不把字节、操作数或寄存器带出引擎。
+    if (memory != nullptr && found == 1 && ip >= 0xffff800000000000ULL) {
+        BYTE buffer[15]{};
+        ULONG bytes = 0;
+        const auto dataResult = memory->ReadVirtual(ip, buffer, 15, &bytes);
+        if (dataResult == S_OK && bytes > 0) {
+            wchar_t instruction[512]{};
+            ULONG64 end = 0;
+            ULONG count = 0;
+            const auto hr = control->DisassembleWide(ip, 0, instruction, 512, &count, &end);
+            if (hr == S_OK &&
+                end > ip && end - ip <= bytes) {
+                const std::wstring rendered(instruction);
+                const std::wregex syntax(LR"(^\s*[0-9A-Fa-f`]+\s+[0-9A-Fa-f]+\s+([A-Za-z][A-Za-z0-9]{1,17})\b)");
+                std::wsmatch parts;
+                if (std::regex_search(rendered, parts, syntax)) text << "Mnemonic=" << WideToUtf8(parts[1].str()) << "\n";
+            }
+        }
+    }
+    SafeRelease(memory);
+    Emit("command.output", "baseline", "故障地址与异常现场核验", "FaultContext", "diagnostic", text.str());
+}
+
+bool KernelSymbolsLoaded(IDebugSymbols5* symbols) {
+    ULONG index = 0;
+    ULONG64 base = 0;
+    DEBUG_MODULE_PARAMETERS module{};
+    return symbols->GetModuleByModuleName("nt", 0, &index, &base) == S_OK &&
+        symbols->GetModuleParameters(1, &base, 0, &module) == S_OK &&
+        (module.SymbolType == DEBUG_SYMTYPE_PDB || module.SymbolType == DEBUG_SYMTYPE_DIA);
 }
 
 int Analyze(const std::wstring& dumpPath,
@@ -425,8 +563,9 @@ int Analyze(const std::wstring& dumpPath,
     // 在打开文件之前替换继承的符号搜索路径，离线模式只使用本机缓存。
     std::error_code directoryError;
     std::filesystem::create_directories(symbolCache, directoryError);
-    const std::wstring symbolPath = symbolServer.empty()
-        ? symbolCache : L"srv*" + symbolCache + L"*" + symbolServer;
+    const std::wstring symbolPath = symbolCache + L";srv*" + symbolCache;
+    control->AddEngineOptions(DEBUG_ENGOPT_DISABLE_EXECUTION_COMMANDS | DEBUG_ENGOPT_DISABLE_MANAGED_SUPPORT |
+                              DEBUG_ENGOPT_DISALLOW_NETWORK_PATHS);
     if (directoryError || FAILED(symbols->SetSymbolPathWide(symbolPath.c_str()))) {
         Emit("fatal", "symbols", "无法初始化指定的符号缓存，分析已停止。");
         client->SetOutputCallbacksWide(nullptr);
@@ -481,23 +620,7 @@ int Analyze(const std::wstring& dumpPath,
     Emit("metadata", {}, {}, {}, {}, {}, DumpClassName(qualifier), "x64");
     Emit("phase.completed", "engine", "内核 Dump 已加载并确认架构为 x64。");
 
-    wchar_t executablePath[32768]{};
-    const DWORD executableLength = GetModuleFileNameW(nullptr, executablePath, static_cast<DWORD>(std::size(executablePath)));
-    if (executableLength > 0 && executableLength < std::size(executablePath)) {
-        const std::filesystem::path privateExtensionPath =
-            std::filesystem::path(executablePath).parent_path() / L"extensions";
-        const std::wstring extensionCommand = L".extpath \"" + privateExtensionPath.wstring() + L"\"";
-        ExecuteCommand(control, callbacks,
-                       {extensionCommand.c_str(), "engine", "diagnostic", "固定的应用私有扩展搜索路径", 30});
-    }
-
-    Emit("phase.started", "symbols", symbolServer.empty()
-        ? "使用本机符号缓存。" : "使用本机缓存和微软 HTTPS 符号服务。");
-    ExecuteCommand(control, callbacks, {L".sympath", "symbols", "symbols", "当前符号路径", 30});
-    ExecuteCommand(control, callbacks, {L".reload", "symbols", "symbols", "符号加载结果", 180});
-    Emit("phase.completed", "symbols", "符号阶段完成；详细结果已作为证据保存。");
-
-    Emit("phase.started", "baseline", "正在执行固定的基础分析命令。");
+    Emit("phase.started", "baseline", "正在读取蓝屏原因和故障地址。");
     // 优先读取结构化停止码。扩展缺失或调试器提示本地化时，仍能保留四个原始参数。
     ULONG bugcheck = 0;
     ULONG64 args[4] = {};
@@ -515,14 +638,50 @@ int Analyze(const std::wstring& dumpPath,
             control, callbacks, {L".bugcheck", "baseline", "bugcheck", "停止码与参数", 30});
         bugcheck = ParseBugcheckCode(fallback);
     }
-    ExecuteCommand(control, callbacks, {L"vertarget", "baseline", "system", "目标系统版本", 30});
-    ExecuteCommand(control, callbacks, {L"lm t n", "baseline", "modules", "已加载模块与时间戳", 90});
-    ExecuteCommand(control, callbacks, {L"kv", "baseline", "stack", "故障上下文调用堆栈", 60});
-    ExecuteCommand(control, callbacks, {L"!analyze -v", "baseline", "diagnostic", "DbgEng 详细自动分析", 180});
-    Emit("phase.completed", "baseline", "固定基础分析命令执行完成。");
-
-    Emit("phase.started", "targeted", "正在根据 BugCheck 选择预定义探针。");
-    RunTargetedProbes(control, callbacks, bugcheck);
+    // 先取得无需私有符号的证据。即使联网补符号超时，已经得到的结论仍可使用。
+    ExecuteCommand(control, callbacks, {L"lm t n", "baseline", "modules", "崩溃时的模块地址范围", 30});
+    if (readResult == S_OK && bugcheck != 0) {
+        RunWithDeadline("FaultContext", std::chrono::seconds(20), [&]() {
+            CaptureFault(client, symbols, control, bugcheck, args);
+            return S_OK;
+        });
+    }
+    ExecuteCommand(control, callbacks, {L"vertarget", "baseline", "system", "目标系统版本", 20});
+    Emit("phase.started", "symbols", "正在自动匹配本机缓存的 Windows 符号。");
+    // 只强制加载内核，不扫描所有厂商的私有符号。离线路径包含普通目录和本机符号库。
+    ExecuteCommand(control, callbacks, {L".reload /f nt", "symbols", "symbols", "本机内核符号匹配", 25});
+    bool loaded = KernelSymbolsLoaded(symbols);
+    if (!loaded && !symbolServer.empty()) {
+        Emit("phase.started", "symbols", "缓存未命中，正在从微软补充内核符号。");
+        const std::wstring network = L"srv*" + symbolCache + L"*" + symbolServer;
+        if (SUCCEEDED(symbols->SetSymbolPathWide(network.c_str()))) {
+            ExecuteCommand(control, callbacks, {L".reload /f nt", "symbols", "symbols", "从微软补充内核符号", 35});
+            loaded = KernelSymbolsLoaded(symbols);
+            if (FAILED(symbols->SetSymbolPathWide(symbolPath.c_str()))) {
+                Emit("fatal", "symbols", "恢复本机符号路径失败，已停止补查。");
+                return 17;
+            }
+        }
+    }
+    Emit("command.output", "symbols", "内核符号匹配结果", "KernelSymbols", "symbols",
+         loaded ? "Kernel symbols loaded" : "Kernel symbols unavailable");
+    Emit("phase.completed", "symbols", loaded ? "已匹配 Windows 内核符号。" :
+        "未找到匹配的内核符号，继续使用模块范围和偏移定位。");
+    if (loaded && readResult == S_OK && bugcheck == 0x9f && args[0] == 3 && args[3]) {
+        RunWithDeadline("PowerRequest", std::chrono::seconds(15), [&]() {
+            IDebugDataSpaces* memory = nullptr;
+            if (client->QueryInterface(IID_IDebugDataSpaces, reinterpret_cast<void**>(&memory)) == S_OK) {
+                const auto observation = InspectPowerRequest(symbols, memory, args[3]);
+                SafeRelease(memory);
+                if (!observation.empty()) {
+                    Emit("command.output", "baseline", "超时电源请求的当前设备层", "PowerRequest", "diagnostic", observation);
+                }
+            }
+            return S_OK;
+        });
+    }
+    ExecuteCommand(control, callbacks, {L"kv", "baseline", "stack", "故障线程调用栈", 35});
+    Emit("phase.completed", "baseline", "已核对故障现场和模块范围。");
 
     client->EndSession(DEBUG_END_PASSIVE);
     client->SetOutputCallbacksWide(nullptr);

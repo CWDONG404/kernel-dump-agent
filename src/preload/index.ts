@@ -4,7 +4,8 @@ import type { AnalysisEvent, AppSettings, KernelDumpApi, ProviderId } from '../s
 const api: KernelDumpApi = {
   selectDump: () => ipcRenderer.invoke('dump:select'),
   getPathForFile: (file) => webUtils.getPathForFile(file),
-  startAnalysis: (dumpPath) => ipcRenderer.invoke('analysis:start', dumpPath),
+  authorizeJoint: id => ipcRenderer.invoke('analysis:authorize-joint',id),
+  startAnalysis: (dumpPath, grant) => ipcRenderer.invoke('analysis:start', dumpPath, grant),
   cancelAnalysis: (sessionId) => ipcRenderer.invoke('analysis:cancel', sessionId),
   getCloudPreview: (sessionId, evidenceIds, mode) => ipcRenderer.invoke('analysis:preview', sessionId, evidenceIds, mode),
   rehearseExample: ids => ipcRenderer.invoke('analysis:rehearse', ids),

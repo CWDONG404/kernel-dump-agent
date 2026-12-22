@@ -7,7 +7,7 @@ import { exportReport } from './exporter'
 import { rehearseExample } from './rehearsal'
 import { createExample } from './example'
 import { EXAMPLE_ID } from '../shared/constants'
-import { localReport, sessionView } from './session-view'
+import { localReport, sessionView, withBrief } from './session-view'
 import { SESSION_ID } from './session-store'
 import { AppSettingsSchema, ProviderIdSchema, ReviewModeSchema } from '../shared/contracts'
 
@@ -32,15 +32,17 @@ export function registerIpc(options: {
 
   handle('dump:select', async () => {
     const result = await dialog.showOpenDialog({
-      title: '选择 Windows 内核 Dump',
+      title: '选择 Windows 内核转储或本工具导出的 HTML 报告',
       properties: ['openFile'],
-      filters: [{ name: 'Windows Dump', extensions: ['dmp'] }]
+      filters: [{ name: '内核转储或已导出的报告', extensions: ['dmp','html'] }, { name: 'Windows Dump', extensions: ['dmp'] }]
     })
     return result.canceled ? null : result.filePaths[0] ?? null
   })
-  handle('analysis:start', async (_event, path: unknown) => {
+  handle('analysis:authorize-joint', (_event, id: unknown) =>
+    orchestrator.authorizeJoint(id === null ? null : ProviderIdSchema.parse(id)))
+  handle('analysis:start', async (_event, path: unknown, grant?: unknown) => {
     if (typeof path !== 'string' || !path) throw new Error('无效的 Dump 路径')
-    return sessionView(await orchestrator.start(path))
+    return sessionView(await orchestrator.start(path, grant === undefined ? undefined : parseId(grant)))
   })
   handle('analysis:cancel', (_event, sessionId: unknown) => orchestrator.cancel(parseId(sessionId)))
   handle('analysis:preview', (_event, sessionId: unknown, evidenceIds?: unknown, mode: unknown = 'single') =>
@@ -69,7 +71,7 @@ export function registerIpc(options: {
     if (!session?.report) throw new Error('当前会话没有可导出的报告')
     const report = source === 'local' ? localReport(session) : session.report
     if (!report || (source && source !== report.source)) throw new Error('当前报告已变化，请重新选择')
-    return exportReport(report, format)
+    return exportReport(withBrief(report), format)
   })
   handle('providers:list', () => providers.listPublicState())
   handle('providers:save-key', (_event, providerId: unknown, key: unknown) => {

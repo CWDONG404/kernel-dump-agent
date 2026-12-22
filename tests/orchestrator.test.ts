@@ -9,6 +9,7 @@ import { AnalysisOrchestrator } from '../src/main/orchestrator'
 import { SessionStore } from '../src/main/session-store'
 import { localReport, sessionView } from '../src/main/session-view'
 import { createExample } from '../src/main/example'
+import { renderReportHtml } from '../src/main/html-report'
 import { EXAMPLE_ID } from '../src/shared/constants'
 import type { AnalysisEvent, KimiAnalysis } from '../src/shared/contracts'
 import { fixedDump, fixedSettings } from './fixtures'
@@ -40,7 +41,7 @@ const result = (id: string) => {
   return { analysis, usage: { providerId: preset.id, model: 'demo' } }
 }
 
-async function prepare(t: TestContext, overrides: Partial<Args[4]> = {}, client?: Args[5]) {
+async function prepare(t: TestContext, overrides: Partial<Args[4]> = {}, client?: Args[5], providers:Partial<Args[1]> = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'kda-test-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const root = join(dir, 'sessions')
@@ -49,7 +50,7 @@ async function prepare(t: TestContext, overrides: Partial<Args[4]> = {}, client?
   const bodies: string[] = []
   const service = new AnalysisOrchestrator(store, {
     getSettings: async () => fixedSettings, getKey: async () => 'unit-test',
-    getPreset: () => preset, getModel: () => 'demo'
+    getPreset: () => preset, getModel: () => 'demo', ...providers
   }, join(dir, 'symbols'), event => events.push(event), { ...local, ...overrides },
   client ?? { analyze: async ({ body }) => { bodies.push(body); return result('ev-001') } })
   await service.initialize()
@@ -86,7 +87,7 @@ test('只发确认过的请求，引用核实后才提交结果，符号缺失�
   const { service, settle, store, events, bodies } = await prepare(t)
   const { id } = await service.start('one')
   await settle()
-  assert.equal((await store.get(id))?.state, 'awaiting_cloud_consent')
+  assert.equal((await store.get(id))?.state, 'completed_local')
   const preview = await service.getCloudPreview(id, ['ev-001'])
   assert.equal(bodies.length, 0)
   await service.confirmCloud(id, preview.previewId)
@@ -95,7 +96,7 @@ test('只发确认过的请求，引用核实后才提交结果，符号缺失�
   assert.doesNotMatch(bodies[0]!, /not-selected|ffff8000/)
   assert.equal((await store.get(id))?.report?.rootCause.confidence, 'medium')
   assert.deepEqual(events.filter(item => item.type === 'state.changed').map(item => item.detail),
-    ['local_scanning', 'awaiting_cloud_consent', 'cloud_analyzing', 'verifying', 'completed_ai'])
+    ['local_scanning', 'completed_local', 'cloud_analyzing', 'verifying', 'completed_ai'])
   await assert.rejects(service.confirmCloud(id, preview.previewId))
 })
 
@@ -376,4 +377,131 @@ test('重选后取消复核，迟到的回复不能覆盖已有的两份报告',
   assert.deepEqual(restored.report, prior.report)
   assert.deepEqual(restored.localAssessment, prior.localAssessment)
   assert.ok(restored.events.at(-1)?.message.includes('保留上次复核结果'))
+})
+
+const baseline: Args[4]['run'] = async(_id,_dump,_cache,emit)=>{
+  await emit({type:'metadata',architecture:'x64',dumpClass:'kernel small dump'})
+  await emit({type:'command.output',category:'bugcheck',command:'ReadBugCheckData',
+    output:'Bugcheck code 7E\nArguments c0000096 fffff80012345670 ffffe30100000500 ffffe30100000600'})
+  await emit({type:'command.output',category:'modules',command:'lm t n',
+    output:'fffff80012340000 fffff80012380000 ExampleIO ExampleIO.sys'})
+  await emit({type:'command.output',category:'diagnostic',command:'FaultContext',
+    output:'FaultIP=fffff80012345670\nImage=ExampleIO.sys+0x5670\nExceptionRecord=match\nContextIP=match'})
+  await emit({type:'phase.started',phase:'symbols',message:'匹配本机符号'})
+  return fixedDump
+}
+
+const finished = {value:{action:'finish',insight:'先对照相同的工作负载，区分版本变化与瞬时状态。',
+  next:'保持环境相同，复测同一操作并记录两个版本的蓝屏次数。'},usage:result('ev-001').usage}
+
+test('选择转储就开始联合诊断，匹配符号期间可读首屏，保留本机判断且不泄露原文',async t=>{
+  const asking=latch(),release=latch()
+  const calls:string[]=[]
+  const {service,store,settle,events}=await prepare(t,{run:async(...args)=>{
+    const data=await baseline(...args)
+    await release.promise
+    return data
+  }},{analyze:async()=>assert.fail('未授权补充证据'),completeJson:async({body})=>{
+    calls.push(body);asking.resolve();return finished
+  }})
+  const grant=await service.authorizeJoint(preset.id)
+  const {id}=await service.start('one',grant)
+  await Promise.race([asking.promise,wait(2000)])
+  const early=await store.get(id)
+  release.resolve()
+  assert.equal(calls.length,1)
+  assert.equal(early?.state,'local_scanning')
+  assert.equal(early?.report?.brief?.subject,'ExampleIO.sys')
+  assert.equal(early?.report?.brief?.confidence,'medium')
+  assert.doesNotMatch(calls[0]!,/ExampleIO|ffff|unit-test|ev-001|5670|MEMORY\.DMP/i)
+  await settle()
+  const saved=await store.get(id)
+  assert.equal(saved?.state,'completed_ai')
+  assert.equal(saved?.report?.joint?.rounds.length,1)
+  assert.equal(localReport(saved!)?.joint,undefined)
+  assert.equal(localReport(saved!)?.brief?.subject,'ExampleIO.sys')
+  assert.ok(events.every(e=>e.detail!=='awaiting_cloud_consent'))
+  assert.ok(!JSON.stringify(saved).includes(grant!))
+})
+
+test('未带入本次授权、授权过期或密钥变更均只做本地分析',async t=>{
+  let key='first',calls=0
+  const {service,store,settle}=await prepare(t,{run:baseline},
+    {analyze:async()=>assert.fail(),completeJson:async()=>{calls++;return finished}}, {getKey:async()=>key})
+  const first=await service.authorizeJoint(preset.id)
+  const second=await service.authorizeJoint(preset.id)
+  key='updated'
+  for(const handle of [undefined,first,second]){
+    const {id}=await service.start('one',handle)
+    await settle()
+    assert.equal((await store.get(id))?.state,'completed_local')
+  }
+  const handle=await service.authorizeJoint(preset.id)
+  await service.authorizeJoint(null)
+  await service.start('one',handle)
+  await settle()
+  assert.equal(calls,0)
+})
+
+test('发送后撤回授权，晚到的补证决策不得继续发送或覆盖本机结论',async t=>{
+  const asking=latch(),release=latch()
+  let calls=0
+  const {service,store,settle}=await prepare(t,{run:baseline},{analyze:async()=>assert.fail(),
+    completeJson:async()=>{
+      calls++;asking.resolve();await release.promise
+      return {...finished,value:{action:'check_context',insight:'',next:''}}
+    }})
+  const {id}=await service.start('one',await service.authorizeJoint(preset.id))
+  await Promise.race([asking.promise,wait(2000)])
+  await service.authorizeJoint(null)
+  release.resolve()
+  await settle()
+  assert.equal(calls,1)
+  const saved=await store.get(id)
+  assert.equal(saved?.state,'completed_local')
+  assert.equal(saved?.report?.brief?.subject,'ExampleIO.sys')
+  assert.equal(saved?.report?.joint,undefined)
+})
+
+test('后续栈帧与初判冲突时丢弃先到的 AI 意见',async t=>{
+  const {service,store,settle}=await prepare(t,{run:async(...args)=>{
+    const data=await baseline(...args)
+    await args[3]({type:'command.output',category:'stack',command:'kv',
+      output:'ffffe30100000000 fffff80012345670 : 0 : nt!Dispatch (TrapFrame @ ffffe30100000360)\n'+
+        'ffffe30100000060 fffff80012342877 : 0 : AnotherExample+0x123'})
+    return data
+  }},{analyze:async()=>assert.fail(),completeJson:async()=>finished})
+  const {id}=await service.start('one',await service.authorizeJoint(preset.id))
+  await settle()
+  const saved=await store.get(id)
+  assert.equal(saved?.state,'completed_local')
+  assert.equal(saved?.report?.brief?.basis,'conflict')
+  assert.equal(saved?.report?.joint,undefined)
+  assert.ok(saved?.events.some(e=>e.type==='warning' && e.message.includes('改变了初判')))
+})
+
+test('已获取有效现场后原生引擎超时，仍然能查看并导出本机结果',async t=>{
+  const {service,store,settle}=await prepare(t,{run:async(...args)=>{
+    await baseline(...args);throw new Error('synthetic timeout')
+  }})
+  const {id}=await service.start('one')
+  await settle()
+  const saved=await store.get(id)
+  assert.equal(saved?.state,'completed_local')
+  assert.match(renderReportHtml(saved!.report!),/ExampleIO/)
+  assert.ok(saved?.events.some(e=>e.type==='warning'&&e.message.includes('读取中断')))
+})
+
+test('打开本工具导出的 HTML 时禁用引擎和所有云端发送路径',async t=>{
+  const {service,store,root}=await prepare(t,{inspectDump:async()=>assert.fail('不得运行引擎')},
+    {analyze:async()=>assert.fail(),completeJson:async()=>assert.fail()})
+  const html=join(root,'demo.html')
+  await writeFile(html,renderReportHtml(createExample().report!))
+  const {id}=await service.start(html,await service.authorizeJoint(preset.id))
+  assert.equal(service.busy,false)
+  const saved=await store.get(id)
+  assert.equal(saved?.report?.fromHtml,true)
+  assert.equal(saved?.report?.synthetic,true)
+  assert.equal(saved?.report?.source,'local')
+  await assert.rejects(service.getCloudPreview(id),/仅在本机/)
 })

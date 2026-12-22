@@ -3,7 +3,7 @@ const { app, dialog, session } = require('electron')
 const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
 const { join, resolve, basename } = require('node:path')
-const { mkdirSync, existsSync, writeFileSync, readFileSync } = require('node:fs')
+const { cpSync, mkdirSync, existsSync, writeFileSync, readFileSync } = require('node:fs')
 const { pathToFileURL } = require('node:url')
 const { setTimeout: pause } = require('node:timers/promises')
 
@@ -22,6 +22,8 @@ const blocked = []
 const errors = []
 const fakeKey = randomUUID()
 const reviews = []
+const anonymous=[]
+let jointBehavior='normal'
 let modelQueries = 0
 let behavior = 'normal'
 // 父进程丢弃真实凭据，下面只用一次性占位符验证环境变量的识别与禁用。
@@ -31,6 +33,21 @@ globalThis.fetch = async (url, options) => {
   if (url === 'https://api.kimi.com/coding/v1/models') {
     assert.ok(options?.headers?.Authorization === 'Bearer ' + envFixture)
     return Response.json({ data: [{ id: 'k3.1-pro' }] })
+  }
+  if(url==='https://api.kimi.com/coding/v1/chat/completions'){
+    assert.equal(options?.headers?.Authorization,'Bearer '+envFixture)
+    assert.doesNotMatch(options.body,/exampleio|fffff|0x3420|\.dmp|\.sys|addr_|fixture|[a-z]:\\\\/i)
+    const request=JSON.parse(JSON.parse(options.body).messages[1].content)
+    anonymous.push(request)
+    if(jointBehavior==='error')return new Response('',{status:503})
+    assert.equal(request.facts[0].exception,'0xc0000096')
+    assert.equal(request.facts[0].location,'mapped')
+    const need=request.round===1 && jointBehavior==='normal'
+    if(need)assert.deepEqual(request.available,['check_context'])
+    if(request.round===2)assert.equal(request.facts[1].saved_ip,'match')
+    const result=need?{action:'check_context',insight:'',next:''}:
+      {action:'finish',insight:'对比同一操作在两个版本下的表现，区分版本回归和偶发状态。',next:'保持设备和系统不变，复测触发操作并记录每个版本的故障次数。'}
+    return Response.json({choices:[{message:{content:JSON.stringify(result)}}]})
   }
   assert.ok(options?.headers?.Authorization === 'Bearer ' + fakeKey)
   assert.equal(options?.redirect, 'error')
@@ -57,9 +74,10 @@ globalThis.fetch = async (url, options) => {
   return Response.json({ choices: [{ message: { content: JSON.stringify(payload) } }] })
 }
 const invalidDump = join(temp, 'invalid.dmp')
+let selection=invalidDump
 writeFileSync(invalidDump, 'PAGE-INVALID')
 dialog.showSaveDialog = async options => ({ canceled: false, filePath: join(output, basename(options.defaultPath)) })
-dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [invalidDump] })
+dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selection] })
 const finish = (error) => {
   if (error) console.error(error.stack ?? error.message)
   app.exit(error ? 1 : 0)
@@ -130,6 +148,7 @@ async function check(win) {
     const image = await capture()
     assert.ok(!image.isEmpty())
     writeFileSync(join(output, name + '.png'), image.toPNG())
+    writeFileSync(join(output, name + '-preview.png'), image.resize({width:Math.round(bounds.view[0]*0.84),quality:'best'}).toPNG())
     console.log('验证画面', name, ...bounds.view, image.getSize().width)
   }
   await until(find('[data-action="settings"]') + ' && !' + find('[data-action="settings"]') + '.disabled')
@@ -144,6 +163,142 @@ async function check(win) {
   assert.equal(envOptions.find(p => p.credentialSource === 'environment')?.id, 'kimi-code')
   assert.ok(!JSON.stringify(envOptions).includes(envFixture))
   assert.ok((await call('testProvider','kimi-code')).ok)
+  // 文件选择器只返回当前临时目录中的合成 Dump。实际 IPC、原生引擎、持久化与渲染均不替换。
+  const runFixture=async (name, state) => {
+    selection=join(temp,name+'.dmp')
+    await click('[data-action="open-file"]')
+    await until('document.querySelector(".brief h1")?.innerText.includes("特权指令异常")')
+
+    for (let i=0;i<70;i++){
+      const [entry]=await call('listSessions')
+      if(entry?.state===state)break
+      if(['completed_local','completed_ai','failed'].includes(entry?.state))throw Error('Unexpected state '+entry?.state)
+      await pause(80)
+    }
+    const [entry]=await call('listSessions')
+    assert.equal(entry.state,state)
+    await pause(140)
+    const record=await call('getSession',entry.id)
+    assert.equal(record.dump.architecture,'x64')
+    assert.ok(record.evidence.some(e=>e.command==='FaultContext'))
+    return record
+  }
+  const removeFixture=async()=>{
+    await click('[aria-label="删除历史记录"]')
+    await click('[data-action="delete"]')
+    await until(find('.welcome'))
+    if(await js('!!document.querySelector(".toast button")')) await click('.toast button')
+  }
+  const offline=await runFixture('matched','completed_local')
+  assert.equal(offline.report.brief.subject,'ExampleIO.sys')
+  assert.equal(offline.report.brief.offset,'0x3420')
+  assert.equal(anonymous.length,0)
+  await shot('diagnosis')
+  await click('.basis [data-ref="ev-002"]')
+  await until('document.querySelector(".terminal mark[data-active=true]")?.textContent.trim()==="ExampleIO.sys"')
+  await click('[data-tab="overview"]')
+  await until(find('.brief h1'))
+  await js(`Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async s => { window.__copiedFixture = s } } })`)
+  await click('[data-action="copy-brief"]')
+  const summary=await js('window.__copiedFixture')
+  assert.match(summary,/ExampleIO\.sys/)
+  assert.match(summary,/0x3420/)
+  assert.doesNotMatch(summary,/fffff|\.dmp|Users|ADDR_/i)
+  await js('delete navigator.clipboard; delete window.__copiedFixture')
+  await removeFixture()
+  for(const [name,basis] of [['conflict','conflict'],['missing','none']]){
+    const limited=await runFixture(name,'completed_local')
+    assert.equal(limited.report.brief.basis,basis)
+    assert.equal(limited.report.brief.subject,'暂时无法定位')
+    await shot(name)
+    await removeFixture()
+  }
+  if(existsSync(join(temp,'power.dmp'))){
+    cpSync(join(temp,'symbol-fixture'),join(temp,'KernelDumpAgent','symbols'),{recursive:true})
+    selection=join(temp,'power.dmp')
+    await click('[data-action="open-file"]')
+    await until('document.querySelector(".brief h1")?.innerText.includes("电源请求")')
+    await until('document.querySelector(".finding-name")?.innerText.includes("ExampleIO.sys")')
+    await until(find('[aria-label="删除历史记录"]'))
+    const [entry]=await call('listSessions')
+    const record=await call('getSession',entry.id)
+    assert.equal(record.report.symbolHealth.status,'healthy')
+    assert.equal(record.report.brief.basis,'power')
+    assert.ok(record.report.brief.reasons.some(r=>r.text.includes('设置电源状态')))
+    assert.equal(anonymous.length,0)
+    await shot('power')
+    await removeFixture()
+  }
+  await click('[data-action="joint-mode"]')
+  await shot('consent')
+  await click('[data-action="enable-joint"]')
+  await until('[...document.querySelectorAll("[data-action=joint-mode]")].some(b=>b.getAttribute("aria-pressed")==="true")')
+  await shot('joint-home')
+  for(const [behavior,expected] of [['normal',2],['enough',1],['error',1]]){
+    jointBehavior=behavior
+    const start=anonymous.length
+    const record=await runFixture('matched',behavior==='error'?'completed_local':'completed_ai')
+    assert.equal(anonymous.length-start,expected)
+    if(behavior!=='error'){
+      assert.equal(record.report.joint.rounds.length,expected)
+      assert.ok(await js('document.querySelector(".joint-result")?.innerText.includes("复测")'))
+      if(behavior==='normal'){
+        await shot('joint')
+        assert.ok(await js('document.querySelector(".added-proof")?.innerText.includes("指令指针")'))
+        win.setContentSize(900,620)
+        await pause(190)
+        await shot('joint-compact')
+        win.setContentSize(1440,900)
+        await pause(160)
+        await click('[data-source="local"]')
+        assert.equal(await js('!!document.querySelector(".joint-result")'),false)
+        await click('[data-source="kimi"]')
+        await click('[data-action="export"]')
+        await click('[data-export="html"]')
+        const html=readFileSync(join(output,'kernel-report-0x7e-review.html'),'utf8')
+        assert.match(html,/例|复测/)
+        assert.doesNotMatch(html,/fffff80|0xffff|matched\.dmp|sk-kimi/i)
+      }
+    }else{
+      assert.equal(record.report.brief.subject,'ExampleIO.sys')
+      assert.ok(await js('document.querySelector(".run-banner")?.textContent.includes("503")'))
+      await shot('joint-failure')
+    }
+    await removeFixture()
+  }
+  // 在 AI 已授权时直接打开刚刚导出的报告，不能触发二次发送或复制旧 AI 输出。
+  const callsBeforeImport=anonymous.length
+  selection=join(output,'kernel-report-0x7e-review.html')
+  await click('[data-action="open-file"]')
+  await until('document.querySelector(".brief h1")?.innerText.includes("特权指令异常")')
+  const [reopened]=await call('listSessions')
+  const savedReport=await call('getSession',reopened.id)
+  assert.equal(savedReport.report.fromHtml,true)
+  assert.equal(savedReport.report.joint,undefined)
+  assert.equal(savedReport.report.source,'local')
+  assert.equal(savedReport.report.brief.subject,'ExampleIO.sys')
+  assert.equal(anonymous.length,callsBeforeImport)
+  assert.ok(!(await js('!!document.querySelector("[data-action=review]")')))
+  await shot('reopened')
+  await removeFixture()
+  selection=join(temp,'legacy-example.html')
+  await click('[data-action="open-file"]')
+  await until('document.querySelector(".finding-name")?.innerText.includes("MockFilter.sys")')
+  assert.ok(await js('document.querySelector(".basis")?.innerText.includes("17BDAB26")'))
+  await shot('legacy')
+  for (const [ref,term] of [['003','MockFilter.sys'],['004','+0xaf51']]){
+    await click('.basis [data-ref="ev-'+ref+'"]')
+    await until('document.querySelector(".terminal mark[data-active=true]")?.textContent.trim()==='+JSON.stringify(term))
+    assert.ok(await js('document.querySelector(".terminal").scrollTop>800'))
+    assert.equal(await js('!!document.querySelector("[data-action=raw]")'),false)
+    await click('[data-tab="overview"]')
+  }
+  assert.equal(anonymous.length,callsBeforeImport)
+  await removeFixture()
+  await click('[data-action=local-mode]')
+  assert.deepEqual(await call('listSessions'),[])
+  selection=invalidDump
+  console.log('真实 DbgEng 选文件、自动核对、置信边界、缺陷摘要、模拟联合诊断及断网回退通过')
   await call('saveSettings', { ...initial, selectedProviderId: 'kimi-open-cn', useEnvironmentKey: false })
   assert.ok((await call('getProviders')).every(p => !p.configured))
   assert.ok(!readFileSync(join(profile, 'settings.json'), 'utf8').includes(envFixture))
@@ -156,16 +311,18 @@ async function check(win) {
   assert.ok(await js("document.body.innerText.includes('samplebus.sys')"))
   assert.ok(await js("document.body.innerText.includes('0x9F')"))
   const readable = async () => {
-    const metrics = await js(`['.quick-rows','.terminal','.mentions'].map(s=>{
+    const layout = await js(`['.brief','.brief-grid','.suspect','.next-panel','.basis'].map(s=>{
       const el=document.querySelector(s)
-      return [s,el.scrollWidth-el.clientWidth,el.scrollHeight-el.clientHeight]
+      return [s,el.scrollWidth-el.clientWidth,el.getBoundingClientRect().bottom]
     })`)
-    for (const [selector,x,y] of metrics) assert.ok(x <= 1 && y <= 1, selector + ' 遮挡了示例证据 ' + [x,y])
+    for (const [selector,x] of layout) assert.ok(x<=1,selector+' 内容被截断')
+    assert.ok(await js('document.querySelector(".next-check").getBoundingClientRect().bottom<innerHeight-18'))
   }
   await shot('overview')
   await readable()
   await click('.text-status')
-  assert.equal(await js("document.querySelector('.quick-rows [aria-pressed=true]').dataset.evidence"),'ev-002')
+  assert.equal(await js("document.querySelector('.all-evidence [data-evidence][aria-pressed=true]').dataset.evidence"),'ev-002')
+  await click('[data-tab="overview"]')
   await click('[data-ref="ev-006"]')
   await until("document.querySelector('.terminal').innerText.includes('Pending')")
   assert.ok(!await js("document.body.innerText.includes('ffffa104')"))
@@ -250,7 +407,6 @@ async function check(win) {
   await click('[data-action="save-settings"]')
   win.setContentSize(900,620)
   await pause(160)
-  await click('[data-ref="ev-006"]')
   await shot('compact')
   await readable()
   await click('.menu')
@@ -274,7 +430,7 @@ async function check(win) {
   await pause(140)
   await click('.open-dump')
   await until("document.querySelector('.session-state')?.innerText.includes('分析失败')")
-  assert.equal(await js('!!document.querySelector(".finding")'), false)
+  assert.equal(await js('!!document.querySelector(".brief")'), false)
   await click('[aria-label="删除历史记录"]')
   await click('[data-action="delete"]')
   await until(find('.welcome'))

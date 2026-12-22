@@ -1,8 +1,9 @@
 import { spawn } from 'node:child_process'
-import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import electron from 'electron'
+import { fixtureDump, legacyFixture, windowsFixture } from './fixture-dump.mjs'
 
 const output = resolve('release/verification')
 await mkdir(output, { recursive: true })
@@ -13,11 +14,19 @@ delete env.KIMI_API_KEY
 delete env.ELECTRON_RUN_AS_NODE
 delete env.ELECTRON_RENDERER_URL
 try {
+  for (const [name,flags] of [['matched',{}],['conflict',{conflict:true}],['missing',{noOwner:true}]]) {
+    await writeFile(join(temp,name+'.dmp'),fixtureDump(flags))
+  }
+  await writeFile(join(temp,'legacy-example.html'),legacyFixture())
+  if (process.argv.includes('--symbols')) {
+    await writeFile(join(temp,'power.dmp'),windowsFixture('power'))
+    await cp(resolve('.tmp/public-check/cache'),join(temp,'symbol-fixture'),{recursive:true})
+  }
   const code = await new Promise((ok, fail) => {
     const child = spawn(electron, [
       '--user-data-dir=' + temp, '--disable-gpu', '--force-device-scale-factor=2', '--disable-lcd-text', '--disable-background-networking',
       resolve('scripts/ui-runner.cjs')
-    ], { env, stdio: 'inherit', windowsHide: true, timeout: 80_000 })
+    ], { env, stdio: 'inherit', windowsHide: true, timeout: 110_000 })
     child.once('error', fail)
     child.once('exit', (code) => ok(code ?? 1))
   })
