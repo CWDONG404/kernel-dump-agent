@@ -65,7 +65,13 @@ export class SessionStore {
     return validated
   }
 
-  async get(id: string): Promise<SessionSummary | null> {
+  // Windows 上正在读取的 session.json 可能无法被原子替换。
+  // 同一编号的读取、写入和删除共用队列。队列内部直接读取，不能再次排队等待自己。
+  get(id: string): Promise<SessionSummary | null> {
+    return this.queue(id, () => this.readStored(id))
+  }
+
+  private async readStored(id: string): Promise<SessionSummary | null> {
     const value = await readJsonFile<unknown | null>(this.sessionPath(id), null)
     if (!value) return null
     const session = SessionSummarySchema.parse(value)
@@ -79,7 +85,7 @@ export class SessionStore {
 
   private update(id: string, mutate: (session: SessionSummary) => void) {
     return this.queue(id, async () => {
-      const current = await this.get(id)
+      const current = await this.readStored(id)
       if (!current) throw new Error('分析会话不存在')
       if (current.state === 'cancelled') throw new Error('任务已取消')
       mutate(current)

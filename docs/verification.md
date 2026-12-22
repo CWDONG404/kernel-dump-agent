@@ -23,7 +23,7 @@ npm run test:package
 | 检查 | 入口与覆盖内容 |
 | --- | --- |
 | 停止码 | [参数分支](../tests/triage.test.ts) 区分 [0x9F](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x9f--driver-power-state-failure) 的 IRP 阻塞和 PnP 同步超时，也区分 [0x133](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x133-dpc-watchdog-violation) 的单次与累计超时。 |
-| 任务和数据 | [编排测试](../tests/orchestrator.test.ts) 覆盖并发启动、取消、意外退出恢复、损坏记录及引用失效后的回退。 |
+| 任务和数据 | [编排测试](../tests/orchestrator.test.ts) 覆盖并发启动、取消、意外退出恢复、损坏记录及引用失效后的回退。并发用例让八个读取者持续刷新同一会话，同时逐条写入九十条事件，检查进度和最终顺序。 |
 | 模型复核 | [请求测试](../tests/kimi-request.test.ts)、[响应测试](../tests/transport.test.ts)与[隐私测试](../tests/privacy.test.ts) 检查请求范围、过期和重放、分段中文、损坏响应及导出转义。 |
 | 原生进程 | [原生测试](../scripts/smoke-native.mjs) 将无效协议、未认可的符号源、异常缓存路径和损坏的转储交给实际的 `dump-engine.exe`。 |
 | 桌面交互 | [界面测试](../scripts/ui-runner.cjs) 在独立临时目录启动 Electron，测试窄窗和宽窗下的操作，保存并移除一次性测试密钥，使用进程内模拟响应核对预览和最终请求。 |

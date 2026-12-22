@@ -191,3 +191,29 @@ test('页面默认拿不到本地文件路径、旧推理文本以及原始地�
   assert.doesNotMatch(JSON.stringify(view), /hidden-thought|ffffa104|C:\\\\Dumps/)
   assert.match(JSON.stringify(session), /ffffa104/)
 })
+
+test('持续读取同一会话时，90 条事件全部写入且每个读取者看到的进度单调递增', async t => {
+  const { store } = await prepare(t)
+  const id = randomUUID()
+  await store.create(id, fixedDump)
+  const event = createExample().events[0]!
+  let writing = true
+  const writer = async () => {
+    try {
+      for (let n = 0; n < 90; n++) {
+        await store.appendEvent(id, { ...event, sessionId: id, id: String(n) })
+      }
+    } finally { writing = false }
+  }
+  const reader = async () => {
+    let last = 0
+    do {
+      const session = await store.get(id)
+      assert.ok(session && session.events.length >= last)
+      last = session.events.length
+    } while (writing)
+  }
+  const all = await Promise.allSettled([writer(), ...Array.from({ length: 8 }, reader)])
+  for (const result of all) if (result.status === 'rejected') throw result.reason
+  assert.deepEqual((await store.get(id))?.events.map(item => item.id), Array.from({ length: 90 }, (_, n) => String(n)))
+})

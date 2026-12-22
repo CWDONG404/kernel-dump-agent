@@ -191,44 +191,61 @@ async function check(win) {
   assert.equal(reviews.length, 0)
   assert.equal(modelQueries, 0)
   assert.equal(blocked.length, 0)
-  const id = randomUUID()
-  const seed = await js('window.kernelDump.getExample()')
-  seed.id = seed.report.sessionId = id
-  seed.state = 'awaiting_cloud_consent'
-  seed.dump.fileName = 'fixture.dmp'
-  delete seed.report.synthetic
-  seed.events = []
-  const dir = join(temp, 'KernelDumpAgent', 'sessions', id)
-  mkdirSync(dir, { recursive: true })
-  writeFileSync(join(dir, 'session.json'), JSON.stringify(seed))
-  const call = (name, ...args) => js('window.kernelDump.' + name + '(...' + JSON.stringify(args) + ')')
-  const provider = 'kimi-open-cn'
-  const choices = await call('saveProviderKey', provider, fakeKey)
-  assert.ok(!JSON.stringify(choices).includes(fakeKey))
-  assert.ok(!readFileSync(join(profile, 'credentials.json'), 'utf8').includes(fakeKey))
-  assert.ok((await call('testProvider', provider)).ok)
-  assert.equal(modelQueries, 1)
-  await call('declineCloudAnalysis', id)
-  await until(find('.history-item'))
-  await click('.history-item')
-  await click('[data-action="review"]')
-  await until(find('.preview article'))
-  await click('[data-select="ev-005"]')
-  await click('[data-action="request"]')
-  await until(find('[data-request]'))
-  const shown = JSON.parse(await js(find('[data-request]') + '.textContent'))
-  assert.equal(reviews.length, 0)
-  await click('[data-action="send"]')
-  await until("document.body.innerText.includes('测试服务复核成功')")
-  assert.deepEqual(reviews, [JSON.stringify(shown)])
-  assert.doesNotMatch(reviews[0], /ev-005|fixture\.dmp/)
-  assert.equal((await call('getSession', id)).report.rootCause.confidence, 'medium')
-  await click('[aria-label="删除历史记录"]')
-  await click('[data-action="delete"]')
-  await until(find('.welcome'))
-  const cleared = await call('deleteProviderKey', provider)
-  assert.ok(cleared.every(p => !p.configured))
-  assert.deepEqual(await js('window.kernelDump.listSessions()'), [])
+  const repeat = Math.max(1, Math.min(30, Math.floor(Number(process.env.KDA_TEST_ROUNDS)) || 3))
+  for (let round = 0; round < repeat; round++) {
+    const id = randomUUID()
+    const seed = await js('window.kernelDump.getExample()')
+    seed.id = seed.report.sessionId = id
+    seed.state = 'awaiting_cloud_consent'
+    seed.dump.fileName = 'fixture.dmp'
+    delete seed.report.synthetic
+    seed.events = []
+    const dir = join(temp, 'KernelDumpAgent', 'sessions', id)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'session.json'), JSON.stringify(seed))
+    const call = (name, ...args) => js('window.kernelDump.' + name + '(...' + JSON.stringify(args) + ')')
+    const provider = 'kimi-open-cn'
+    const choices = await call('saveProviderKey', provider, fakeKey)
+    assert.ok(!JSON.stringify(choices).includes(fakeKey))
+    assert.ok(!readFileSync(join(profile, 'credentials.json'), 'utf8').includes(fakeKey))
+    assert.ok((await call('testProvider', provider)).ok)
+    assert.equal(modelQueries, round + 1)
+    await call('declineCloudAnalysis', id)
+    await until(find('.history-item'))
+    await click('.history-item')
+    await click('[data-action="review"]')
+    await until(find('.preview article'))
+    await click('[data-select="ev-005"]')
+    await click('[data-action="request"]')
+    await until(find('[data-request]'))
+    const shown = JSON.parse(await js(find('[data-request]') + '.textContent'))
+    assert.equal(reviews.length, round)
+    await click('[data-action="send"]')
+    try {
+      await until("document.body.innerText.includes('测试服务复核成功')")
+    } catch (error) {
+      const record = await call('getSession', id)
+      const info = await js(`({
+        screen: document.querySelector('.session-state')?.textContent,
+        dialog: document.querySelector('dialog .warning')?.textContent,
+        error: document.querySelector('.toast.error')?.textContent
+      })`)
+      console.error('模拟复核失败', { round, posts: reviews.length, state: record?.state,
+        source: record?.report?.source, eventTypes: record?.events.map(item => item.type), ...info })
+      throw error
+    }
+    assert.equal(reviews.length, round + 1)
+    assert.equal(reviews[round], JSON.stringify(shown))
+    assert.doesNotMatch(reviews[round], /ev-005|fixture\.dmp/)
+    assert.equal((await call('getSession', id)).report.rootCause.confidence, 'medium')
+    await click('[aria-label="删除历史记录"]')
+    await click('[data-action="delete"]')
+    await until(find('.welcome'))
+    const cleared = await call('deleteProviderKey', provider)
+    assert.ok(cleared.every(p => !p.configured))
+    assert.deepEqual(await js('window.kernelDump.listSessions()'), [])
+  }
+  console.log('模拟复核次数', repeat)
   assert.deepEqual(errors, [])
   assert.deepEqual(blocked, [])
   console.log('界面回归通过 · 真实 IPC、示例、证据、复核预览、导出、设置、异常转储、删除记录、密钥加解密、模拟复核 · 页面零联网请求')
