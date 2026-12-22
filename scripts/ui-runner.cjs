@@ -98,7 +98,18 @@ async function check(win) {
     })()`)
     assert.ok(bounds.width <= 1 && bounds.height <= 1 && bounds.doc <= 1, name + ' 视口溢出 ' + JSON.stringify(bounds))
     // 隐藏窗口可能保留上一帧，先唤醒合成器，再等绘制结束后取画面。
-    const capture = () => win.capturePage(undefined, { stayHidden: true, stayAwake: true })
+    const capture = async () => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await win.capturePage(undefined, { stayHidden: true, stayAwake: true })
+        } catch (error) {
+          // 软件合成器在窗口刚创建或调整尺寸时偶尔尚未分配表面。仅重试截图。
+          if (error.message !== 'UnknownVizError' || attempt >= 3) throw error
+          view.invalidate()
+          await pause(150 * (attempt + 1))
+        }
+      }
+    }
     await capture()
     view.invalidate()
     await pause(180)
