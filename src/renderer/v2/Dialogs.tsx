@@ -44,7 +44,7 @@ import {
 } from './common'
 import { CaseList, DemoLauncher } from './Home'
 import { ModuleView, ToolView } from './Evidence'
-import { Settings } from './Settings'
+import { modelModeLabel, Settings } from './Settings'
 
 export function Consent({ data }: { data: PermissionPreview }) {
   const { send } = useUI()
@@ -59,6 +59,16 @@ export function Consent({ data }: { data: PermissionPreview }) {
   }
   const license = data.kind === 'enhancement'
   const model = data.kind === 'model' || data.kind === 'probe'
+  const policy = data.kind === 'model' ? data.modelPolicy : undefined
+  const once = policy?.requests === 1
+  const sends = once
+    ? '仅发送本次请求，用完后需重新授权'
+    : policy?.pause
+      ? '每次发送前均需确认'
+      : policy?.question
+        ? '本轮可自动追加请求，下个问题原文需再确认'
+        : '授权范围内的后续请求可自动发送'
+  const approve = once || policy?.pause ? '确认本次发送' : policy?.fresh ? '授权并发送' : '确认本轮并发送'
   return (
     <Surface
       title={data.title}
@@ -68,6 +78,19 @@ export function Consent({ data }: { data: PermissionPreview }) {
       onClose={() => decide(false)}
       foot={
         <>
+          {policy && (
+            <div
+              className={cn('consent-policy', !once && !policy.pause && 'automatic')}
+              id="consent-policy"
+              data-testid="consent-policy"
+            >
+              <strong>{sends}</strong>
+              <span>
+                {policy.fresh ? '本案上限' : '本案剩余'} {policy.requests} 次 · {policy.byteBalance} B ·{' '}
+                {policy.expires ? stamp(policy.expires) + ' 到期' : '确认后 ' + policy.hours + ' 小时内有效'}
+              </span>
+            </div>
+          )}
           <Button onClick={() => decide(false)} disabled={busy} data-testid="deny">
             取消
           </Button>
@@ -77,9 +100,18 @@ export function Consent({ data }: { data: PermissionPreview }) {
             loading={busy}
             disabled={license && !agreed}
             data-testid="consent"
+            aria-describedby={policy ? 'consent-policy' : undefined}
             onClick={() => decide(true)}
           >
-            {license ? '确认并获取' : data.kind === 'probe' ? '开始测试' : model ? '确认发送' : '允许查询'}
+            {license
+              ? '确认并获取'
+              : data.kind === 'probe'
+                ? '开始测试'
+                : policy
+                  ? approve
+                  : model
+                    ? '确认发送'
+                    : '允许查询'}
           </Button>
         </>
       }
@@ -90,12 +122,32 @@ export function Consent({ data }: { data: PermissionPreview }) {
           <code>{data.destination}</code>
         </div>
         <Note tone="attention">{data.detail}</Note>
+        {policy && (policy.replacing || policy.previous) && (
+          <p className="body-desc">
+            {policy.replacing && '原授权已撤销。'}
+            {policy.previous && (
+              <>
+                本案此前预扣 {policy.previous.requests} 次，共 {policy.previous.bytes}{' '}
+                B，含失败或结果未知的请求。
+              </>
+            )}
+          </p>
+        )}
         <div className="inline">
-          <b>{data.kind === 'model' ? '完整请求正文' : '此次操作明细'}</b>
+          <b id="consent-body-label">{data.kind === 'model' ? '完整请求正文' : '此次操作明细'}</b>
           <div className="grow" />
-          {data.budget && <Hint>{data.budget}</Hint>}
+          {policy ? (
+            <span className="body-desc">
+              {modelModeLabel[policy.mode]} · 本次 {policy.bytes} B
+              {policy.outputTokens && ' · 最多输出 ' + policy.outputTokens + ' token'}
+            </span>
+          ) : (
+            data.budget && <Hint>{data.budget}</Hint>
+          )}
         </div>
-        <pre className="raw consent-text">{data.payload}</pre>
+        <pre className="raw consent-text" role="region" aria-labelledby="consent-body-label" tabIndex={0}>
+          {data.payload}
+        </pre>
         {license && (
           <>
             <Button kind="ghost" size="sm" onClick={() => send({ op: 'license' })}>

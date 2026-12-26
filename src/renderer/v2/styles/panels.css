@@ -634,6 +634,31 @@
   max-height: 40vh;
   margin-top: -9px;
 }
+.consent-policy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.consent-policy strong {
+  color: var(--text);
+  font-size: 13px;
+}
+.consent-policy.automatic strong {
+  color: var(--amber);
+}
+@media (max-height: 700px) {
+  .consent-body {
+    padding-block: 15px;
+    gap: 13px;
+  }
+  .consent-text {
+    max-height: 30vh;
+  }
+}
 .surface .toast {
   position: fixed;
   bottom: 78px;
@@ -643,6 +668,9 @@
 }
 .surface:has(.setting-layout) .toast {
   bottom: 20px;
+}
+.surface:has(.model-layout) .toast {
+  bottom: 78px;
 }
 .palette {
   padding: 14px 14px 10px;
@@ -715,7 +743,19 @@
   font-size: 12px;
   color: var(--muted);
 }
-.setting-layout,
+.surface:has(.setting-layout) {
+  height: min(743px, 90vh);
+}
+.surface-body:has(> .setting-layout) {
+  display: flex;
+  overflow: hidden;
+}
+.setting-layout {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
 .report-layout {
   display: flex;
   align-items: stretch;
@@ -734,6 +774,31 @@
 }
 .setting-scroll {
   flex: 1;
+  min-width: 0;
+}
+.model-layout {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.model-fields {
+  flex: 1;
+}
+.model-form {
+  min-inline-size: 0;
+  margin: 0;
+  border: none;
+}
+.model-actions {
+  border-top: 1px solid var(--line);
+  background: var(--rail);
+  padding: 13px 28px;
+  flex: none;
+}
+.model-actions small {
+  color: var(--muted);
+  margin-left: auto;
+  overflow-wrap: anywhere;
 }
 .settings-body {
   display: flex;
@@ -786,12 +851,32 @@
 }
 .probe-results {
   display: grid;
-  gap: 10px;
-  border-top: 1px solid var(--line);
-  padding-top: 18px;
+  gap: 9px;
+  border: 1px solid var(--line);
+  padding: 12px;
+  background: var(--well);
+  border-radius: 8px;
 }
 .probe-results .inline {
   flex-wrap: wrap;
+}
+.probe-results summary {
+  color: var(--accent);
+  font-size: 12px;
+}
+.probe-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 7px;
+  padding-top: 7px;
+  font-size: 12px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+}
+.probe-entry span:first-child {
+  flex: 1 0 35%;
+  color: var(--text);
 }
 .grant-info,
 .send-record {
@@ -965,6 +1050,9 @@
   }
   .settings-body {
     padding: 20px;
+  }
+  .model-actions {
+    padding-inline: 20px;
   }
   .setting-tabs {
     width: 158px;

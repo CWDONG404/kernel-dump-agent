@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   CloudDownload,
   Cpu,
@@ -18,6 +18,8 @@ import {
 import {
   MODEL_PRESETS,
   MODEL_PROVIDERS,
+  type ModelCapabilities,
+  type ModelMode,
   type ModelProfile,
   type ModelProvider,
   type ModelSettings
@@ -32,8 +34,73 @@ const tabs = {
 }
 type Tab = keyof typeof tabs
 const keyLabel = { memory: '仅本次进程', encrypted: 'Windows 用户加密', locked: '凭据已锁定', none: '未设置' }
-function ModelForm({ saved }: { saved: ModelSettings }) {
+export const modelModeLabel: Record<ModelMode, string> = {
+  tools: '函数调用',
+  structured: '结构化输出',
+  json: 'JSON 模式',
+  prompt: '提示词约束',
+  text: '文本'
+}
+const protocolLabel = { chat: 'Chat Completions', responses: 'Responses' }
+const probeLabel = { connection: '连接', tools: '函数调用', structured: '结构化输出', json: 'JSON 模式' }
+type Probe = { configId: string; stage: 'pending' | 'failed' | 'finished' }
+
+// 到期时即使案件没有新事件，也要刷新额度提示。实际授权仍由主进程逐次判断。
+export function useGrantWindow(expires?: string) {
+  const [, tick] = useState(0)
+  const end = expires ? Date.parse(expires) : 0
+  const valid = end > Date.now()
+  useEffect(() => {
+    if (!valid) return
+    const timer = setTimeout(() => tick((n) => n + 1), Math.max(1, end - Date.now() + 1))
+    return () => clearTimeout(timer)
+  }, [valid, end])
+  return valid
+}
+
+function ProbeResults({ caps }: { caps: ModelCapabilities }) {
+  return (
+    <div className="probe-results">
+      <div className="setting-title">
+        <b>{protocolLabel[caps.protocol]}</b>
+        <small>{stamp(caps.testedAt)}</small>
+      </div>
+      <div className="inline">
+        {(['tools', 'structured', 'jsonMode'] as const).map((key) => (
+          <Hint key={key} tone={caps[key] ? 'ok' : 'neutral'}>
+            {probeLabel[key === 'jsonMode' ? 'json' : key]} · {caps[key] ? '可用' : '未验证'}
+          </Hint>
+        ))}
+      </div>
+      <details>
+        <summary>本次探测明细 · {caps.probes.length} 次请求</summary>
+        {caps.probes.map((p, index) => (
+          <div className="probe-entry" key={index}>
+            <span>
+              {index + 1}. {probeLabel[p.purpose]} · {protocolLabel[p.protocol]}
+            </span>
+            <span>
+              {p.supported ? '通过' : '未验证'} · {p.httpStatus ? 'HTTP ' + p.httpStatus : '未收到状态码'}
+            </span>
+            <span>{p.usage.totalTokens === null ? '用量未知' : p.usage.totalTokens + ' tokens'}</span>
+          </div>
+        ))}
+      </details>
+    </div>
+  )
+}
+
+function ModelForm({
+  saved,
+  probe,
+  progress
+}: {
+  saved: ModelSettings
+  probe?: Probe
+  progress: (state: Probe) => void
+}) {
   const { send, state } = useUI()
+  const fields = useRef<HTMLDivElement>(null)
   const [profile, set] = useState<ModelProfile>({
     provider: saved.provider,
     baseUrl: saved.baseUrl,
@@ -56,6 +123,43 @@ function ModelForm({ saved }: { saved: ModelSettings }) {
   const busy = !!state.task
   const caps = saved.capabilities
   const hosted = ['openai', 'deepseek', 'kimi'].includes(profile.provider)
+  const stage = probe?.configId === saved.configId ? probe.stage : undefined
+  const testing = stage === 'pending'
+  const failed = stage === 'failed' && !caps && !dirty
+  const stateLabel = dirty
+    ? '未保存'
+    : testing
+      ? '测试中'
+      : caps
+        ? '已测试'
+        : failed
+          ? '测试失败'
+          : stage === 'finished'
+            ? '测试未完成'
+            : '尚未测试'
+  const blocked = !profile.model.trim()
+    ? '请填写模型名称'
+    : !profile.baseUrl.trim()
+      ? '请填写接口地址'
+      : profile.timeoutMs < 1000 || profile.timeoutMs > 300000
+        ? '请设置 1 至 300 秒的超时时间'
+        : ''
+  const guidance =
+    blocked ||
+    (dirty
+      ? '保存后再测试'
+      : saved.keyState === 'locked'
+        ? '请重新填写密钥'
+        : hosted && !stored
+          ? '请先填写并保存密钥'
+          : '')
+  async function testModel() {
+    const configId = saved.configId
+    progress({ configId, stage: 'pending' })
+    const result = await send({ op: 'probe' })
+    progress({ configId, stage: result.ok ? 'finished' : 'failed' })
+    if (fields.current) fields.current.scrollTop = 0
+  }
   function preset(provider: ModelProvider) {
     const { model, baseUrl } = MODEL_PRESETS[provider]
     set({ ...profile, provider, model, baseUrl, protocol: 'auto' })
@@ -84,132 +188,141 @@ function ModelForm({ saved }: { saved: ModelSettings }) {
     }
   }
   return (
-    <div className="settings-body">
-      <div className="setting-title">
-        <h3>模型服务</h3>
-        <Hint tone={!dirty && caps ? 'ok' : 'neutral'}>{dirty ? '未保存' : caps ? '已测试' : '尚未测试'}</Hint>
-      </div>
-      <p className="body-desc">默认使用本机规则。保存配置后，测试连接并在调查助手中选择模型。每个案件单独授权。</p>
-      <div className="form-pair">
-        <Field label="服务商">
-          <select
-            data-testid="provider"
-            value={profile.provider}
-            onChange={(e) => preset(e.target.value as ModelProvider)}
+    <>
+      <div className="model-fields scroll" ref={fields}>
+        <fieldset className="settings-body model-form" aria-label="模型配置" disabled={busy || testing}>
+          <div className="setting-title">
+            <h3>模型服务</h3>
+            <span role="status" data-testid="probe-state">
+              <Hint tone={failed ? 'bad' : !dirty && !testing && caps ? 'ok' : 'neutral'}>{stateLabel}</Hint>
+            </span>
+          </div>
+          <p className="body-desc">
+            {failed
+              ? '请核对服务状态、接口地址、模型名称和鉴权后重试。仍可使用本机规则。'
+              : '测试只发送合成问题，可能计费。验证成功后可在调查助手中选择模型，每个案件单独授权。'}
+          </p>
+          {caps && !dirty && !testing && <ProbeResults caps={caps} />}
+          <div className="form-pair">
+            <Field label="服务商">
+              <select
+                data-testid="provider"
+                value={profile.provider}
+                onChange={(e) => preset(e.target.value as ModelProvider)}
+              >
+                {MODEL_PROVIDERS.map((id) => (
+                  <option key={id} value={id}>
+                    {MODEL_PRESETS[id].label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <Field label="模型名称">
+              <input
+                data-testid="model-name"
+                autoComplete="off"
+                spellCheck={false}
+                maxLength={160}
+                value={profile.model}
+                placeholder="输入服务商的模型 ID"
+                onChange={(e) => set({ ...profile, model: e.target.value })}
+              />
+            </Field>
+          </div>
+          <Field
+            label="接口地址 · Base URL"
+            desc={
+              hosted
+                ? '官方预设固定地址。更换服务地址请选自定义兼容接口。'
+                : '远程仅接受 HTTPS。HTTP 仅允许本机回环地址。请勿在地址中填写密钥。'
+            }
           >
-            {MODEL_PROVIDERS.map((id) => (
-              <option key={id} value={id}>
-                {MODEL_PRESETS[id].label}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="模型名称">
-          <input
-            data-testid="model-name"
-            autoComplete="off"
-            spellCheck={false}
-            maxLength={160}
-            value={profile.model}
-            placeholder="输入服务商的模型 ID"
-            onChange={(e) => set({ ...profile, model: e.target.value })}
-          />
-        </Field>
-      </div>
-      <Field
-        label="接口地址 · Base URL"
-        desc={
-          hosted
-            ? '官方预设固定地址。更换服务地址请选自定义兼容接口。'
-            : '远程仅接受 HTTPS。HTTP 仅允许本机回环地址。请勿在地址中填写密钥。'
-        }
-      >
-        <input
-          className="mono"
-          data-testid="endpoint"
-          autoComplete="off"
-          spellCheck={false}
-          value={profile.baseUrl}
-          readOnly={hosted}
-          maxLength={512}
-          placeholder="https://…/v1"
-          onChange={(e) => {
-            set({ ...profile, baseUrl: e.target.value })
-            change('')
-          }}
-        />
-      </Field>
-      <div className="form-pair">
-        <Field label="请求协议">
-          <select
-            value={profile.protocol}
-            onChange={(e) => set({ ...profile, protocol: e.target.value as ModelProfile['protocol'] })}
+            <input
+              className="mono"
+              data-testid="endpoint"
+              autoComplete="off"
+              spellCheck={false}
+              value={profile.baseUrl}
+              readOnly={hosted}
+              maxLength={512}
+              placeholder="https://…/v1"
+              onChange={(e) => {
+                set({ ...profile, baseUrl: e.target.value })
+                change('')
+                keep(false)
+                clear(false)
+              }}
+            />
+          </Field>
+          <div className="form-pair">
+            <Field label="请求协议">
+              <select
+                value={profile.protocol}
+                onChange={(e) => set({ ...profile, protocol: e.target.value as ModelProfile['protocol'] })}
+              >
+                <option value="auto">自动探测</option>
+                <option value="chat">Chat Completions</option>
+                <option value="responses">Responses</option>
+              </select>
+            </Field>
+            <Field label="单次超时（秒）">
+              <input
+                type="number"
+                min={1}
+                max={300}
+                step={1}
+                value={profile.timeoutMs / 1000 || ''}
+                onChange={(e) => set({ ...profile, timeoutMs: Math.round(e.target.valueAsNumber * 1000) || 0 })}
+              />
+            </Field>
+          </div>
+          <Field
+            label="API Key"
+            desc={
+              changing
+                ? '服务地址已变。保存后清除原凭据，旧密钥不会发送到新地址。'
+                : erase
+                  ? '保存后移除此服务的密钥。'
+                  : stored
+                    ? '密钥状态 · ' + keyLabel[saved.keyState]
+                    : hosted
+                      ? '此服务需要密钥。保存配置不会自动测试连接。'
+                      : '无鉴权的本机服务可以留空。'
+            }
           >
-            <option value="auto">自动探测</option>
-            <option value="chat">Chat Completions</option>
-            <option value="responses">Responses</option>
-          </select>
-        </Field>
-        <Field label="单次超时（秒）">
-          <input
-            type="number"
-            min={1}
-            max={300}
-            step={1}
-            value={profile.timeoutMs / 1000 || ''}
-            onChange={(e) => set({ ...profile, timeoutMs: Math.round(e.target.valueAsNumber * 1000) || 0 })}
-          />
-        </Field>
+            <input
+              type="password"
+              spellCheck={false}
+              data-testid="api-key"
+              autoComplete="new-password"
+              maxLength={2048}
+              value={secret}
+              placeholder={same && stored && !erase ? '留空保留当前密钥' : '仅用于向所选接口鉴权'}
+              onChange={(e) => {
+                change(e.target.value)
+                clear(false)
+              }}
+            />
+          </Field>
+          {secret ? (
+            <Switch
+              checked={persist}
+              onChange={keep}
+              label="使用 Windows 当前账户加密保存"
+              detail="关闭后密钥只在应用进程中保留。"
+            />
+          ) : stored && same ? (
+            <Switch checked={erase} onChange={clear} label="移除当前密钥" />
+          ) : null}
+        </fieldset>
       </div>
-      <Field
-        label="API Key"
-        desc={
-          changing
-            ? '服务地址已变。保存后清除原凭据，旧密钥不会发送到新地址。'
-            : erase
-              ? '保存后移除此服务的密钥。'
-              : stored
-                ? '密钥状态 · ' + keyLabel[saved.keyState]
-                : '可留空供无鉴权的本机服务使用。'
-        }
-      >
-        <input
-          type="password"
-          spellCheck={false}
-          data-testid="api-key"
-          autoComplete="new-password"
-          maxLength={2048}
-          value={secret}
-          placeholder={same && stored && !erase ? '已保存，留空保留当前密钥' : '仅用于向所选接口鉴权'}
-          onChange={(e) => {
-            change(e.target.value)
-            clear(false)
-          }}
-        />
-      </Field>
-      {secret ? (
-        <Switch
-          checked={persist}
-          onChange={keep}
-          label="使用 Windows 当前账户加密保存"
-          detail="关闭后密钥只在应用进程中保留。"
-        />
-      ) : stored && same ? (
-        <Switch checked={erase} onChange={clear} label="移除当前密钥" />
-      ) : null}
-      <div className="button-row">
+      <div className="button-row model-actions">
         <Button
           icon={Save}
           kind="solid"
           data-testid="save-model"
-          disabled={
-            !dirty ||
-            busy ||
-            !profile.model.trim() ||
-            !profile.baseUrl.trim() ||
-            profile.timeoutMs < 1000 ||
-            profile.timeoutMs > 300000
-          }
+          disabled={!dirty || busy || testing || !!blocked}
+          aria-describedby={blocked ? 'model-guidance' : undefined}
           onClick={save}
         >
           保存配置
@@ -217,38 +330,25 @@ function ModelForm({ saved }: { saved: ModelSettings }) {
         <Button
           icon={Unplug}
           data-testid="probe"
-          disabled={dirty || busy || (hosted && !stored) || saved.keyState === 'locked'}
-          onClick={() => send({ op: 'probe' })}
+          disabled={busy || !!guidance}
+          loading={testing}
+          aria-describedby={guidance ? 'model-guidance' : undefined}
+          onClick={testModel}
         >
           测试连接与能力
         </Button>
-        {busy && (
+        {testing && busy && (
           <Button icon={X} onClick={() => send({ op: 'cancel' })}>
             停止
           </Button>
         )}
+        {guidance && (
+          <small id="model-guidance" role="status">
+            {guidance}
+          </small>
+        )}
       </div>
-      {caps && !dirty && (
-        <div className="probe-results">
-          <div className="setting-title">
-            <h3>{caps.protocol === 'chat' ? 'Chat Completions' : 'Responses'}</h3>
-            <small>{stamp(caps.testedAt)}</small>
-          </div>
-          <div className="inline">
-            {[
-              ['函数调用', caps.tools],
-              ['结构化输出', caps.structured],
-              ['JSON 模式', caps.jsonMode]
-            ].map(([label, supported]) => (
-              <Hint key={String(label)} tone={supported ? 'ok' : 'neutral'}>
-                {label} · {supported ? '可用' : '未验证'}
-              </Hint>
-            ))}
-          </div>
-          <small>实际发起 {caps.probes.length} 次探测，结果仅适用于本次测试的端点与模型。</small>
-        </div>
-      )}
-    </div>
+    </>
   )
 }
 function Runtime() {
@@ -287,7 +387,9 @@ function Runtime() {
         <FileKey2 />
         <div>
           <b>调试符号解析 · DIA</b>
-          <p>用于解析 PDB、查询类型和成员。没有符号、缺页或符号未收录私有类型时，增强组件也无法恢复这些信息。</p>
+          <p>
+            用于解析 PDB、查询类型和成员。没有符号、缺页或符号未收录私有类型时，增强组件也无法恢复这些信息。
+          </p>
         </div>
         <Hint tone={dia ? 'ok' : 'attention'}>{dia ? '已就绪' : engineIssue ? '不可用' : '可选'}</Hint>
       </div>
@@ -335,7 +437,9 @@ function Runtime() {
       <div className="setting-title">
         <h3>符号来源</h3>
       </div>
-      <p>每份样本分别选择本地目录、私有 PDB 和微软公共缓存。联网补证前可以逐项预览文件标识，模型授权互相独立。</p>
+      <p>
+        每份样本分别选择本地目录、私有 PDB 和微软公共缓存。联网补证前可以逐项预览文件标识，模型授权互相独立。
+      </p>
     </div>
   )
 }
@@ -343,12 +447,9 @@ function Privacy() {
   const { state, send, settings } = useUI()
   const { file, temporary } = state
   const grant = file?.grant
+  const inWindow = useGrantWindow(grant?.expires)
   const valid =
-    grant &&
-    grant.configId === settings?.configId &&
-    grant.remaining > 0 &&
-    grant.byteBalance > 0 &&
-    Date.parse(grant.expires) > Date.now()
+    grant && grant.configId === settings?.configId && grant.remaining > 0 && grant.byteBalance > 0 && inWindow
   return (
     <div className="settings-body">
       <div className="setting-title">
@@ -356,15 +457,21 @@ function Privacy() {
         <Hint tone={temporary ? 'attention' : 'ok'}>{temporary ? '临时会话' : '账户加密保护'}</Hint>
       </div>
       <p>
-        原始转储留在选取位置。案件保存文件路径、调查内容、调试原文和发送记录。请用受信任的 Windows
-        用户账户，妥善保护备份和导出文件。需要严格离线时，请选用本机固定磁盘上的非同步目录，避开网络映射、按需下载与云备份。
+        原始转储留在选取位置。
+        {temporary
+          ? '本次案件只在内存中保留，退出后无法恢复。'
+          : '案件中的文件路径、调查内容、调试原文和发送记录由 Windows 当前账户保护。编号、时间和大小等元数据可见。'}
+        严格离线时，请使用本机固定磁盘上的非同步目录，避开网络映射、按需下载与云备份。
       </p>
       <p className="body-desc">
-        从历史案件移除记录不会删除转储、已导出的 HTML、公共缓存或已发送的副本。无法保证存储设备上的痕迹被彻底擦除。
+        从历史案件移除记录不会删除转储、已导出的
+        HTML、公共缓存或已发送的副本。无法保证存储设备上的痕迹被彻底擦除。
       </p>
       <div className="setting-title">
         <h3>本案模型授权</h3>
-        <Hint tone={valid ? 'ok' : 'neutral'}>{!grant ? '未授权' : valid ? '已授权' : '已失效'}</Hint>
+        <Hint tone={valid && settings?.capabilities ? 'ok' : 'neutral'}>
+          {!grant ? '未授权' : !valid ? '已失效' : !settings?.capabilities ? '待重新测试' : '已授权'}
+        </Hint>
       </div>
       {grant && (
         <>
@@ -373,18 +480,36 @@ function Privacy() {
               {grant.model} · {grant.scope.join(' / ')}
             </strong>
             <code>{grant.endpoint}</code>
+            {valid && (
+              <b className={grant.pause ? 'ok' : 'attention'}>
+                {!settings?.capabilities && '重新测试通过后，'}
+                {grant.pause
+                  ? '每次发送前均需确认'
+                  : grant.fields.question
+                    ? '新问题原文单独确认，本轮内可自动追加'
+                    : '授权范围内的后续请求可自动发送'}
+              </b>
+            )}
             <p>
               {[
                 '结构事实',
-                grant.fields.names && '模块名',
-                grant.fields.versions && '版本',
-                grant.fields.question && '问题原文需单独确认'
+                grant.fields.names ? '模块名' : '模块别名',
+                grant.fields.versions ? '含版本字段' : '隐藏版本字段',
+                grant.fields.question ? '含问题原文' : '仅问题类型'
               ]
                 .filter(Boolean)
                 .join(' · ')}
             </p>
             <span>
-              剩余 {grant.remaining} 次 · {formatSize(grant.byteBalance)} · {stamp(grant.expires)} 到期
+              {valid
+                ? '剩余 ' +
+                  grant.remaining +
+                  ' 次 · ' +
+                  formatSize(grant.byteBalance) +
+                  ' · ' +
+                  stamp(grant.expires) +
+                  ' 到期'
+                : '如需继续使用模型，请在调查助手中重新核对授权。'}
             </span>
           </div>
           <Button icon={FileLock2} kind="danger" onClick={() => send({ op: 'revoke' })}>
@@ -400,7 +525,7 @@ function Privacy() {
         </p>
       )}
       <div className="setting-title">
-        <h3>案件请求记录</h3>
+        <h3>本案模型请求</h3>
         <Hint>{file?.sends.length ?? 0}</Hint>
       </div>
       {file?.sends.length ? (
@@ -425,7 +550,9 @@ function Privacy() {
             <code>{s.request.endpoint}</code>
             <div className="inline">
               <small>
-                {formatSize(s.request.bytes)} · {s.receipt?.usage.totalTokens ?? '未知'} tokens
+                {modelModeLabel[s.request.mode]} · {formatSize(s.request.bytes)} ·{' '}
+                {s.receipt?.usage.totalTokens == null ? '用量未知' : s.receipt.usage.totalTokens + ' tokens'}
+                {s.receipt?.httpStatus && ' · HTTP ' + s.receipt.httpStatus}
               </small>
               <div className="grow" />
               <Refs ids={[s.ref]} />
@@ -438,13 +565,17 @@ function Privacy() {
           没有本案模型发送记录
         </p>
       )}
-      <Note>即使端点位于本机，服务也可能转发请求。测试连接只使用合成问题。公共符号访问可在调试记录里核对。</Note>
+      <Note>
+        即使端点位于本机，服务也可能转发请求。中止或撤销无法收回已经发出的内容。
+        测试连接只使用合成问题。公共符号访问可在调试记录里核对。
+      </Note>
     </div>
   )
 }
 export function Settings({ initial }: { initial?: string }) {
   const { close, settings } = useUI()
   const [tab, select] = useState<Tab>(initial === 'runtime' || initial === 'privacy' ? initial : 'model')
+  const [probe, progress] = useState<Probe>()
   return (
     <Surface title="设置" sub="Kernel Dump Agent V2" icon={Settings2} onClose={close} size="wide">
       <div className="setting-layout">
@@ -455,6 +586,7 @@ export function Settings({ initial }: { initial?: string }) {
               <button
                 key={key}
                 className={cn('nav-item', tab === key && 'active')}
+                aria-current={tab === key ? 'page' : undefined}
                 data-testid={'setting-' + key}
                 onClick={() => select(key)}
               >
@@ -464,10 +596,13 @@ export function Settings({ initial }: { initial?: string }) {
             )
           })}
         </div>
-        <div className="setting-scroll scroll" key={tab}>
+        <div
+          className={cn('setting-scroll', tab === 'model' && settings ? 'model-layout' : 'scroll')}
+          key={tab}
+        >
           {tab === 'model' ? (
             settings ? (
-              <ModelForm key={settings.configId} saved={settings} />
+              <ModelForm key={settings.configId} saved={settings} probe={probe} progress={progress} />
             ) : (
               <Empty title="无法读取模型配置" detail="你仍可使用本地规则调查。" />
             )

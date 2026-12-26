@@ -35,6 +35,7 @@ export interface AgentHooks {
   observe?:(row:{request:number;menu:string[][];choices:string[];refs:string[]})=>void
 }
 const when=()=>new Date().toISOString()
+const grantHours=8
 
 export class Investigator {
   constructor(private readonly collector:Collector,private readonly hooks:AgentHooks={}) {}
@@ -159,14 +160,18 @@ export class Investigator {
             fields.question?'发送本轮问题原文，文字中的名称、版本和敏感信息不会自动移除':'仅问题类型'].join(' · ')
           const frequency=pause?'逐次确认':
             fields.question?'本轮范围内可自动追加，下个问题原文需重新确认':'授权范围内后续自动发送'
-          const history=mustApprove&&file.sends.length?' · 本案历史预扣 '+file.sends.length+' 次 / '+
-            file.sends.reduce((n,r)=>n+r.request.bytes,0)+' B（含失败或状态未知的请求）':''
+          const previous=mustApprove&&file.sends.length
+            ?{requests:file.sends.length,bytes:file.sends.reduce((n,r)=>n+r.request.bytes,0)}:undefined
+          const history=previous?' · 本案历史预扣 '+previous.requests+' 次 / '+previous.bytes+' B（含失败或状态未知的请求）':''
           const ok=await this.hooks.consent?.({
             id:p.requestId,kind:'model',title:mustApprove?'核准本案模型访问':newQuestion?'核准本轮问题原文':'核准本次模型请求',destination:p.endpoint,
             detail:[p.model,p.protocol,selected.join(' / '),extra].join(' · '),
+            modelPolicy:{fresh:mustApprove,replacing:mustApprove&&replacing,pause,question:fields.question,
+              requests,byteBalance:bytes,bytes:p.bytes,mode:p.mode,outputTokens:plan.request.maxOutputTokens,
+              hours:grantHours,expires:grant?.expires,previous},
             budget:(mustApprove&&replacing?'旧授权已撤销 · ':'')+'当前 '+p.bytes+' B · '+
               (mustApprove?'本次新授权上限 ':'余额 ')+requests+' 次 / '+bytes+' B · 每次最多 1000 输出 token'+
-              ' · '+frequency+(mustApprove?' · 仅本案 8 小时':'')+history,
+              ' · '+frequency+(mustApprove?' · 仅本案 '+grantHours+' 小时':'')+history,
             payload:body
           },active)
           checkScope()
@@ -174,7 +179,7 @@ export class Investigator {
           if(!grant){
             const approved=Date.now()
             grant={provider:p.provider,model:p.model,configId:p.configId,endpoint:p.endpoint,scope:[...selected],
-              fields:{...fields},created:new Date(approved).toISOString(),expires:new Date(approved+8*3600000).toISOString(),
+              fields:{...fields},created:new Date(approved).toISOString(),expires:new Date(approved+grantHours*3600000).toISOString(),
               pause,remaining:requests,byteBalance:bytes}
             file.grant=grant
             mustApprove=false

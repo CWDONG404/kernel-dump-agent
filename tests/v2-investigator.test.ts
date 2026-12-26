@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Investigator, type InvestigationInput } from '../src/main/v2/agent'
-import { current } from '../src/shared/v2/case'
+import { current, type PermissionPreview } from '../src/shared/v2/case'
 import { allowance, exercisePolicy, fresh, practice, simulatedGateway } from '../scripts/v2-harness'
 
 const base:InvestigationInput={scope:'all',method:'model',goal:'请尝试推翻这几次蓝屏属于同一缺陷的解释，案号 MARKER_42',strategy:'D3',grant:allowance}
@@ -39,8 +39,8 @@ for(const tools of [true,false])test('模型规划 · '+(tools?'函数':'结构�
   const capabilities=(await model.getSettings()).capabilities!
   assert.equal(capabilities.tools,tools)
   assert.equal(capabilities.structured,true)
-  const previews:string[]=[]
-  const agent=new Investigator(collector,{model,consent:async p=>{previews.push(p.payload);return true}})
+  const previews:PermissionPreview[]=[]
+  const agent=new Investigator(collector,{model,consent:async p=>{previews.push(p);return true}})
   const turn=await agent.ask(base,fresh())
   assert.equal(turn.calls,3,turn.stop)
   assert.equal(turn.actions,2)
@@ -48,7 +48,13 @@ for(const tools of [true,false])test('模型规划 · '+(tools?'函数':'结构�
   assert.equal(file.sends.length,3)
   assert.equal(file.grant!.remaining,0)
   assert.equal(previews.length,1)
-  assert.equal(previews[0],bodies[0])
+  assert.equal(previews[0]!.payload,bodies[0])
+  assert.deepEqual(previews[0]!.modelPolicy,{
+    fresh:true,replacing:false,pause:false,question:false,requests:allowance.requests,
+    byteBalance:allowance.bytes,bytes:Buffer.byteLength(bodies[0]!),mode:tools?'tools':'structured',
+    outputTokens:1000,hours:8,expires:undefined,previous:undefined
+  })
+  assert.equal(Date.parse(file.grant!.expires)-Date.parse(file.grant!.created),8*3600000)
   for(const [i,sent] of file.sends.entries()){
     assert.equal(sent.request.mode,tools?'tools':'structured')
     assert.equal(sent.status,'completed')
@@ -68,11 +74,11 @@ test('拒发不联网，逐次授权第二轮拒绝后保留第一轮新观察�
   const {collector,file}=await practice()
   const {model,bodies,close}=await simulatedGateway()
   t.after(close)
-  let count=0
+  const reviews:PermissionPreview[]=[]
   const denied=await new Investigator(collector,{model,consent:async()=>false}).ask(base,fresh())
   assert.equal(denied.calls,0)
   assert.equal(bodies.length,0)
-  const agent=new Investigator(collector,{model,consent:async()=>++count===1})
+  const agent=new Investigator(collector,{model,consent:async p=>reviews.push(p)===1})
   const turn=await agent.ask({...base,grant:{...allowance,pause:true,fields:{question:true,names:true,versions:true}}},fresh())
   assert.equal(turn.calls,1)
   assert.equal(turn.modelNote,undefined)
@@ -81,6 +87,14 @@ test('拒发不联网，逐次授权第二轮拒绝后保留第一轮新观察�
   assert.match(bodies[0]!,/AsterFlt/)
   assert.match(bodies[0]!,/26100/)
   assert.equal(file.grant?.remaining,2)
+  assert.equal(reviews[0]!.modelPolicy?.fresh,true)
+  assert.equal(reviews[0]!.modelPolicy?.pause,true)
+  assert.equal(reviews[1]!.modelPolicy?.fresh,false)
+  assert.equal(reviews[1]!.modelPolicy?.pause,true)
+  assert.equal(reviews[1]!.modelPolicy?.expires,file.grant?.expires)
+  assert.equal(reviews[1]!.modelPolicy?.requests,2)
+  assert.equal(reviews[1]!.modelPolicy?.byteBalance,allowance.bytes-Buffer.byteLength(bodies[0]!))
+  assert.equal(reviews[1]!.modelPolicy?.bytes,Buffer.byteLength(reviews[1]!.payload))
   assert.equal(file.samples[2]!.waits,undefined)
 })
 test('单样本不泄漏其他样本，变更范围需要重新授权',async t=>{
@@ -101,7 +115,7 @@ test('同一案件可复用额度，每条新问题原文仍须单独核准，�
   const {collector,file}=await practice()
   const {model,bodies,close}=await simulatedGateway()
   t.after(close)
-  const approvals:{payload:string;detail:string;budget?:string}[]=[]
+  const approvals:PermissionPreview[]=[]
   let approve=true
   const agent=new Investigator(collector,{model,consent:async preview=>{
     approvals.push(preview)
@@ -121,6 +135,10 @@ test('同一案件可复用额度，每条新问题原文仍须单独核准，�
   assert.match(other.stop,/拒绝/)
   assert.equal(approvals.length,2)
   assert.match(approvals[1]!.payload,/LOCAL_ONLY_817/)
+  assert.equal(approvals[1]!.modelPolicy?.question,true)
+  assert.equal(approvals[1]!.modelPolicy?.pause,false)
+  assert.equal(approvals[1]!.modelPolicy?.requests,7)
+  assert.equal(approvals[1]!.modelPolicy?.byteBalance,file.grant?.byteBalance)
   assert.equal(file.grant?.remaining,7)
   assert.equal(file.sends.length,3)
   approve=true
@@ -131,6 +149,24 @@ test('同一案件可复用额度，每条新问题原文仍须单独核准，�
   assert.match(bodies[3]!,/QUESTION_909/)
   assert.doesNotMatch(bodies.join(' '),/LOCAL_ONLY_817/)
   assert.equal(file.grant?.remaining,6)
+})
+test('改为一次授权时独立显示新额度、已撤销状态与历史预扣，拒绝后不发出新请求',async t=>{
+  const {collector,file}=await practice()
+  const {model,bodies,close}=await simulatedGateway()
+  t.after(close)
+  const previews:PermissionPreview[]=[]
+  const agent=new Investigator(collector,{model,consent:async p=>previews.push(p)===1})
+  await agent.ask({...base,grant:{...allowance,requests:6}},fresh())
+  assert.equal(file.grant?.remaining,3)
+  const second=await agent.ask({...base,grant:{...allowance,requests:1}},fresh())
+  const policy=previews[1]!.modelPolicy!
+  assert.equal(policy.fresh,true)
+  assert.equal(policy.replacing,true)
+  assert.equal(policy.requests,1)
+  assert.deepEqual(policy.previous,{requests:3,bytes:bodies.reduce((n,body)=>n+Buffer.byteLength(body),0)})
+  assert.equal(file.grant,undefined)
+  assert.equal(second.calls,0)
+  assert.equal(bodies.length,3)
 })
 test('未启用问题原文时，复用案件范围仅发送问题类别，原始文字不进入历史投影',async t=>{
   const {collector}=await practice()

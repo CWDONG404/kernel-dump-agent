@@ -23,6 +23,7 @@ import {
 } from 'lucide-react'
 import { type GrantInput, type Scope, type Turn, formatSize } from '../../shared/v2/case'
 import { cn, Button, Dot, Field, Hint, hour, Note, Refs, Surface, Switch, useCase, when } from './common'
+import { useGrantWindow } from './Settings'
 export interface Prompt {
   goal: string
   scope?: Scope
@@ -157,9 +158,10 @@ const freshGrant = (): GrantInput => ({
 })
 
 export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => void }) {
-  const { file, sample, page, scope, select, state, settings, showAgent, send, modal, busy, agentOpen } = useCase()
+  const { file, sample, page, scope, select, state, settings, showAgent, send, modal, busy, agentOpen } =
+    useCase()
   const [value, setValue] = useState('')
-  const [useModel, setUseModel] = useState(false)
+  const [selectedModel, setSelectedModel] = useState<string>()
   const [strategy, setStrategy] = useState<'D3' | 'B+'>('D3')
   const [pending, setPending] = useState<Prompt>()
   const [configure, setConfigure] = useState(false)
@@ -170,11 +172,15 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
   const input = useRef<HTMLTextAreaElement>(null)
   const busyRef = useRef(false)
   const multi = file.samples.length > 1
-  const model = useModel && !!settings?.capabilities
+  const model = selectedModel === settings?.configId && !!settings?.capabilities
+  const inWindow = useGrantWindow(file.grant?.expires)
+  useEffect(() => {
+    if (!settings?.capabilities) setSelectedModel(undefined)
+  }, [settings?.capabilities])
   const granted =
     settings?.configId === file.grant?.configId &&
     file.grant &&
-    Date.parse(file.grant.expires) > Date.now() &&
+    inWindow &&
     file.grant.remaining > 0 &&
     file.grant.byteBalance > 0 &&
     (scope === 'all'
@@ -285,7 +291,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
             className={cn('mode-button', !model && 'active')}
             disabled={busy}
             onClick={() => {
-              setUseModel(false)
+              setSelectedModel(undefined)
               setMenu(false)
             }}
           >
@@ -300,7 +306,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
             disabled={busy}
             onClick={() => {
               if (!settings?.capabilities) return modal('settings', 'model')
-              setUseModel(true)
+              setSelectedModel(settings.configId)
             }}
           >
             <Sparkles size={16} />
@@ -375,7 +381,9 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
             {!model && (
               <button
                 className="link connect-link"
-                onClick={() => (settings?.capabilities ? setUseModel(true) : modal('settings', 'model'))}
+                onClick={() =>
+                  settings?.capabilities ? setSelectedModel(settings.configId) : modal('settings', 'model')
+                }
               >
                 <Sparkles size={14} />
                 {settings?.capabilities ? '使用已测试的模型' : '接入自己的模型'}
@@ -426,9 +434,9 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
               </select>
               <ChevronDown size={11} />
             </span>
-            {model && consent && (
+            {model && consent && !configure && (
               <small>
-                {consent.remaining} 次 · {formatSize(consent.byteBalance)}
+                剩余 {consent.remaining} 次 · {formatSize(consent.byteBalance)}
               </small>
             )}
           </div>
@@ -437,7 +445,9 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
             rows={2}
             disabled={!ready}
             value={value}
-            placeholder={scope === 'all' && multi ? '询问这些样本，或提出新的假设…' : '询问现场、驱动或继续补查…'}
+            placeholder={
+              scope === 'all' && multi ? '询问这些样本，或提出新的假设…' : '询问现场、驱动或继续补查…'
+            }
             aria-label="调查问题"
             maxLength={2400}
             onChange={(e) => setValue(e.target.value)}
@@ -477,7 +487,15 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
         </div>
         <div className="composer-security">
           <LockKeyhole size={12} />
-          {model ? '仅发送已授权的字段 · 每轮至多 3 次请求' : '仅本机处理 · 不调用模型'}
+          {!model
+            ? '仅本机处理 · 不调用模型'
+            : !consent || configure
+              ? '发送前核对授权 · 每轮至多 3 次请求'
+              : consent.pause
+                ? '每次发送前均需确认'
+                : consent.fields.question
+                  ? '问题原文单独确认 · 本轮可自动追加'
+                  : '仅限已授权字段 · 后续请求可自动发送'}
         </div>
       </div>
       {pending && (
@@ -507,8 +525,10 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
         >
           <div className="form-stack">
             <Note>
-              授权仅覆盖{(pending.scope ?? scope) === 'all' ? '当前全案样本' : '样本 ' + (pending.scope ?? scope)}
-              。默认发送问题类型、停止码、模块别名与符号状态、提取的现场特征、记录编号和可选动作。授权最长 8 小时。
+              授权仅覆盖
+              {(pending.scope ?? scope) === 'all' ? '当前全案样本' : '样本 ' + (pending.scope ?? scope)}
+              。默认发送问题类型、停止码、模块别名与符号状态、提取的现场特征、记录编号和可选动作。授权最长 8
+              小时。
             </Note>
             {file.grant && (
               <Note tone="attention">
@@ -520,9 +540,11 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
                 key={k}
                 label={['模块名称', '系统与模块版本', '问题原文'][i]!}
                 detail={
-                  ['保留可识别的模块基础名', '允许对照驱动版本和系统构建', '可能包含敏感文字，每个新问题单独确认'][
-                    i
-                  ]
+                  [
+                    '保留可识别的模块基础名',
+                    '允许对照驱动版本和系统构建',
+                    '可能包含敏感文字，每个新问题单独确认'
+                  ][i]
                 }
                 checked={grant.fields[k]}
                 onChange={(v) => setGrant({ ...grant, fields: { ...grant.fields, [k]: v } })}
@@ -555,9 +577,18 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
               </Field>
             </div>
             <Switch
-              label="每次补查后均暂停确认"
-              detail="关闭时，后续请求可在本案的授权范围内自动发送。实际正文逐次留存。"
+              label="每次发送前都需确认"
+              detail={
+                grant.requests === 1
+                  ? '此次仅允许发送 1 次，后续需重新授权。'
+                  : grant.pause
+                    ? '每次请求都会展示完整正文，确认后才会发送。'
+                    : grant.fields.question
+                      ? '本轮内可自动追加。每个新问题的原文仍需单独确认。'
+                      : '后续请求可在当前授权范围内自动发送，直至额度用尽、到期或撤销。'
+              }
               checked={grant.pause}
+              disabled={grant.requests === 1}
               onChange={(pause) => setGrant({ ...grant, pause })}
             />
           </div>

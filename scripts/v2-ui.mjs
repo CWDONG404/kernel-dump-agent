@@ -84,7 +84,7 @@ async function check(d, scale) {
     const metrics = await page.evaluate(() => {
       const overs = []
       for (const el of document.querySelectorAll(
-        '.shell,.top-bar,.page-header,.workspace,.stage,.page-content,.home,.chat-log,.composer-box,.copilot,.status-bar,.surface[open],.surface-body,.settings-body,.form-stack,.raw-layout,.graph-toolbar,.report-view,.dialog-pad,.scene-list,.module-table,.matrix-wrap,.symbol-config,.nav-upper'
+        '.shell,.top-bar,.page-header,.workspace,.stage,.page-content,.home,.chat-log,.composer-box,.copilot,.status-bar,.surface[open],.surface-body,.settings-body,.model-fields,.model-actions,.consent-policy,.form-stack,.raw-layout,.graph-toolbar,.report-view,.dialog-pad,.scene-list,.module-table,.matrix-wrap,.symbol-config,.nav-upper'
       )) {
         const rect = el.getBoundingClientRect()
         if (!rect.width || !rect.height) continue
@@ -190,6 +190,30 @@ async function check(d, scale) {
     await nav('symbols')
     await screen('small-symbols-' + scale * 100)
     await key('Control+,')
+    await test('probe-state').waitFor()
+    assert.ok(
+      await page.locator('.model-actions').evaluate((el) => {
+        const dialog = el.closest('dialog')
+        const box = dialog.getBoundingClientRect()
+        const surface = dialog.querySelector('.surface-body')
+        const controls = [el, ...el.querySelectorAll('button')]
+        return (
+          surface.scrollHeight <= surface.clientHeight + 1 &&
+          controls.every((c) => {
+            const r = c.getBoundingClientRect()
+            return (
+              r.width > 0 &&
+              r.height > 0 &&
+              r.bottom <= box.bottom + 1 &&
+              r.top >= box.top - 1 &&
+              r.left >= box.left - 1 &&
+              r.right <= box.right + 1
+            )
+          })
+        )
+      }),
+      '小窗下模型操作须保留在弹窗内，禁止嵌套滚动挤出操作'
+    )
     await screen('small-settings-' + scale * 100)
     await close()
     await test('report').click()
@@ -470,6 +494,11 @@ async function check(d, scale) {
   await test('consent').waitFor()
   assert.equal(mock.requests.length, 0)
   const preview = await page.locator('.consent-text').textContent()
+  const policyText = await test('consent-policy').innerText()
+  assert.match(policyText, /后续请求可自动发送/)
+  assert.match(policyText, /本案上限 6 次/)
+  assert.match(policyText, /8 小时内有效/)
+  assert.equal(await test('consent').innerText(), '授权并发送')
   assert(!preview.includes('本行不应上传') && !preview.includes('AsterFlt') && !preview.includes(profile.apiKey))
   await screen('permission')
   await test('consent').click()
@@ -496,6 +525,11 @@ async function check(d, scale) {
   await idle()
   assert.equal((await d.settings()).capabilities, null)
   await page.locator('.probe-results').waitFor({ state: 'hidden' })
+  await test('probe-state')
+    .getByText('测试失败', { exact: true })
+    .or(test('probe-state').filter({ hasText: '测试失败' }))
+    .first()
+    .waitFor()
   await screen('probe-failure')
   await idleToast()
   // 末尾斜线仍会规范化为同一地址，界面承诺的移除必须真实发生。

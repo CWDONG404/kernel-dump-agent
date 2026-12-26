@@ -271,6 +271,21 @@ export interface PermissionPreview {
   payload:string
   destination:string
   budget?:string
+  // 仅用于渲染授权边界。主进程持有实际额度，客户端只回传预览编号和是否同意。
+  modelPolicy?:{
+    fresh:boolean
+    replacing:boolean
+    pause:boolean
+    question:boolean
+    requests:number
+    byteBalance:number
+    bytes:number
+    mode:ModelRequestPreview['mode']
+    outputTokens?:number
+    hours:number
+    expires?:string
+    previous?:{requests:number; bytes:number}
+  }
 }
 export interface Snapshot {
   file:CaseFile|null
