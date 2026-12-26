@@ -29,6 +29,8 @@ Copy-Item -LiteralPath (Join-Path $runtime 'msdia140.dll') -Destination $output 
 Copy-Item -LiteralPath (Join-Path $manifest.symSrvPackageRoot 'content\amd64\symsrv.dll') -Destination $output -Force
 Copy-Item -LiteralPath $manifest.license -Destination (Join-Path $output 'LICENSE-Microsoft-Windows-SDK.rtf') -Force
 
+& (Join-Path $PSScriptRoot 'check-native-dependencies.ps1')
+
 $runtimeManifest = [ordered]@{
     package = $manifest.package
     version = $manifest.version
