@@ -16,6 +16,8 @@ export interface NativeModule {
   timestamp: number
   checksum: number
   version?: string
+  versionFrom?: 'dump' | 'image' | 'engine'
+  namedExports?: number // 可验证的 PE 导出表声明数量，不代表调试器已载入
   imageKey?: string // PE 存储键，TimeDateStamp(8 位十六进制) + SizeOfImage
   symbolType: string
   symbolState: NativeSymbolState
@@ -28,6 +30,8 @@ export interface NativeModule {
   pdbPath?: string   // 引擎实际命中的本地文件
   actualPdbGuid?: string
   actualPdbAge?: number
+  actualPdbInfoAge?: number
+  actualPdbDbiAge?: number
   source?: string    // 实际命中的本地根目录，不推断其下载服务
   imagePath?: string // 本机按模块时间标记和映像长度核对的候选 PE
   candidatePdbPath?: string // 已检查的候选文件，不能据此宣称调试器已加载
@@ -113,6 +117,7 @@ export interface NativeThread {
 export interface NativeThreads extends NativePage {
   threads: NativeThread[]
   scope: 'process_list' | 'current_only' | 'known_only' | 'unavailable'
+  headSource?: 'debugger' | 'header' | 'symbol'
 }
 
 export interface NativePowerLayer {

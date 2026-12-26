@@ -1,0 +1,335 @@
+#include "engine.h"
+
+#include <algorithm>
+#include <cctype>
+
+namespace kda::v2 {
+namespace {
+
+constexpr ULONG kMaxThreads = 16384;
+constexpr ULONG kMaxProcesses = 4096;
+struct Links { ULONG64 next, previous; };
+
+bool IsException(ULONG code) {
+    return code == 0x7e || code == 0x1000007e || code == 0x3b;
+}
+
+std::string Mnemonic(IDebugDataSpaces* memory, IDebugControl7* control, ULONG64 ip) {
+    // 只使用真实转储页。此 API 的文本含操作数，本动作仅保留经核验的助记符。
+    BYTE bytes[15]{};
+    ULONG count{};
+    if (!KernelAddress(ip) || memory->ReadVirtual(ip, bytes, sizeof(bytes), &count) != S_OK || !count) return {};
+    wchar_t line[512]{};
+    ULONG64 end{};
+    if (control->DisassembleWide(ip, 0, line, 512, nullptr, &end) != S_OK || end <= ip || end - ip > count) return {};
+    std::istringstream rendered(WideToUtf8(line));
+    std::string address, encoded, name;
+    if (!(rendered >> address >> encoded >> name) || name.size() > 18 ||
+        !std::isalpha(static_cast<unsigned char>(name[0])) ||
+        !std::all_of(encoded.begin(), encoded.end(), [](char c) { return HexDigit(c) >= 0; }) ||
+        !std::all_of(name.begin(), name.end(), [](unsigned char c) { return std::isalnum(c); })) return {};
+    return name;
+}
+
+bool ListOffset(const KernelType& type, const char* name, ULONG& offset) {
+    ULONG id{}, size{};
+    return type.symbols->GetFieldTypeAndOffset(type.kernel, type.id, name, &id, &offset) == S_OK &&
+           type.symbols->GetTypeSize(type.kernel, id, &size) == S_OK && size == sizeof(Links) &&
+           offset <= type.size && size <= type.size - offset;
+}
+
+// 逐结点核对双向链接。遇到断链、重复或预算上限即停止，不猜测下一页内容。
+template<class F>
+bool WalkList(IDebugDataSpaces* memory, ULONG64 head, ULONG offset, ULONG& budget, F visit) {
+    Links first{};
+    if (!KernelObject(head) || !ReadRecord(memory, head, first)) return false;
+    ULONG64 previous = head;
+    ULONG64 next = first.next;
+    std::set<ULONG64> seen;
+    while (next != head) {
+        Links link{};
+        if (!budget || !KernelObject(next) || !KernelObject(next - offset) || !seen.insert(next).second ||
+            !ReadRecord(memory, next, link) || link.previous != previous || !KernelObject(link.next)) return false;
+        --budget;
+        if (!visit(next - offset)) return false;
+        previous = next;
+        next = link.next;
+    }
+    return previous == first.previous;
+}
+
+} // namespace
+
+void Session::Location(Object& target, ULONG64 ip) {
+    target.Address("ip", ip);
+    std::string mapping;
+    const auto* item = Owner(ip, mapping);
+    target.Text("mapping", mapping);
+    if (!item) return;
+    target.Text("moduleId", item->Id());
+    target.Text("module", item->name);
+    target.Address("rva", ip - item->params.Base);
+    // 地址标签不是函数边界证明。仅在已可用的符号上给出最近标签和相对偏移。
+    DEBUG_MODULE_PARAMETERS params{};
+    if (symbols_->GetModuleParameters(1, nullptr, item->index, &params) != S_OK || params.Base != item->params.Base ||
+        (params.SymbolType != DEBUG_SYMTYPE_PDB && params.SymbolType != DEBUG_SYMTYPE_DIA &&
+         params.SymbolType != DEBUG_SYMTYPE_EXPORT)) return;
+    const auto state = Inspect(*item).state;
+    if (state != "matched" && state != "exports") return;
+    wchar_t name[1024]{};
+    ULONG64 delta{};
+    if (symbols_->GetNameByOffsetWide(ip, name, 1024, nullptr, &delta) == S_OK && delta <= ip - params.Base) {
+        const auto text = WideToUtf8(name);
+        if (text.find('!') != text.npos) {
+            target.Text("symbol", text);
+            target.Address("displacement", delta);
+        }
+    }
+}
+
+bool Session::SavedContext(CONTEXT& context) {
+    if (!IsException(code_)) return false;
+    const ULONG64 address = code_ == 0x3b ? args_[2] : args_[3];
+    return KernelObject(address) && ReadRecord(memory_.Get(), address, context) &&
+           (context.ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL && context.Rip;
+}
+
+void Session::Fault(Result& result) {
+    auto& data = result.data;
+    const auto ip = FaultIP(code_, args_.data());
+    if (!ip) throw std::runtime_error("此停止码或参数没有可信的直接故障 IP，不能用当前调试器位置替代。");
+    Location(data, ip);
+    std::string mapping;
+    if (Owner(ip, mapping)) data.Optional("mnemonic", Mnemonic(memory_.Get(), control_.Get(), ip));
+    else result.Partial("故障地址不能唯一映射到已加载模块。");
+    if (!IsException(code_)) return;
+    if (code_ != 0x3b) {
+        EXCEPTION_RECORD64 record{};
+        bool read = ReadRecord(memory_.Get(), args_[2], record) && record.ExceptionCode &&
+                    record.ExceptionAddress && record.NumberParameters <= EXCEPTION_MAXIMUM_PARAMETERS;
+        bool match = read && record.ExceptionAddress == ip && record.ExceptionCode == static_cast<ULONG>(args_[0]);
+        data.Text("exceptionRecord", !read ? "missing" : match ? "match" : "mismatch");
+        if (!match) result.Partial(read ? "异常记录与停止码参数冲突。" : "无法读取完整的异常记录。");
+        if (read) {
+            data.Text("exceptionCode", Hex(record.ExceptionCode, 8));
+            data.Address("exceptionAddress", record.ExceptionAddress);
+        }
+        if (match && record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters >= 2) {
+            const auto access = record.ExceptionInformation[0];
+            if (access == 0 || access == 1 || access == 8) {
+                data.Text("access", access == 8 ? "execute" : access == 1 ? "write" : "read");
+                data.Address("accessAddress", record.ExceptionInformation[1]);
+            }
+        }
+    }
+    CONTEXT saved{};
+    const bool read = SavedContext(saved);
+    const bool match = read && saved.Rip == ip;
+    data.Text("contextIP", !read ? "missing" : match ? "match" : "mismatch");
+    if (read) data.Address("savedIP", saved.Rip);
+    if (!match) result.Partial(read ? "保存的 RIP 与停止码参数冲突。" : "缺少有效的异常上下文。");
+}
+
+std::string Session::AddThread(ULONG64 address, ULONG64 process, ULONG64 nt, bool current) {
+    if (!KernelObject(address)) return {};
+    const auto existing = threadIds_.find(address);
+    if (existing == threadIds_.end() && threads_.size() >= kMaxThreads) return {};
+    ThreadRecord thread;
+    KernelType type{symbols_.Get(), nt};
+    UCHAR kind{};
+    bool typed = nt && type.Init("_ETHREAD") && type.Read(memory_.Get(), address, "Tcb.Header.Type", kind) && kind == 6;
+    if (!current && !typed) return {};
+    if (existing == threadIds_.end()) thread.id = "t" + std::to_string(nextThreadId_++);
+    else {
+        const auto& old = threads_[existing->second];
+        if (old.process && process && old.process != process) return {};
+        thread.id = old.id;
+        if (!process) process = old.process;
+        current = current || old.current;
+    }
+    thread.address = address;
+    thread.process = process;
+    thread.current = current;
+    auto& data = thread.data;
+    data.Text("id", thread.id);
+    data.Address("address", address);
+    data.Flag("current", current);
+    if (process) data.Address("process", process);
+    if (typed) {
+        ULONG64 pid{}, tid{};
+        UCHAR state{}, reason{};
+        if (type.Read(memory_.Get(), address, "Cid.UniqueProcess", pid)) data.Address("pid", pid);
+        if (type.Read(memory_.Get(), address, "Cid.UniqueThread", tid)) data.Address("tid", tid);
+        if (type.Read(memory_.Get(), address, "Tcb.State", state)) data.Number("state", state);
+        if (type.Read(memory_.Get(), address, "Tcb.WaitReason", reason)) data.Number("waitReason", reason);
+    }
+    if (existing == threadIds_.end()) {
+        threadIds_[address] = threads_.size();
+        threads_.push_back(thread);
+    } else threads_[existing->second] = thread;
+    return thread.id;
+}
+
+void Session::ScanThreads() {
+    if (threadsScanned_) return;
+    threadsScanned_ = true;
+    threadsComplete_ = false;
+    processListRead_ = false;
+    processHeadSource_.clear();
+    threadLimit_.clear();
+    const auto* kernel = TypedKernel();
+    const ULONG64 nt = kernel ? kernel->params.Base : 0;
+    ULONG64 current{};
+    if (system_->GetCurrentThreadDataOffset(&current) == S_OK && KernelObject(current))
+        AddThread(current, 0, nt, true);
+    KernelType process{symbols_.Get(), nt}, thread{symbols_.Get(), nt};
+    ULONG processLinks{}, threadHead{}, threadLinks{};
+    if (!nt || !process.Init("_EPROCESS") || !thread.Init("_ETHREAD") ||
+        !ListOffset(process, "ActiveProcessLinks", processLinks) || !ListOffset(process, "ThreadListHead", threadHead) ||
+        !ListOffset(thread, "ThreadListEntry", threadLinks)) {
+        threadLimit_ = "缺少匹配的内核符号或线程枚举所需类型，只能返回已知线程。";
+        return;
+    }
+    ULONG64 head{};
+    ULONG read{};
+    if (memory_->ReadDebuggerData(DEBUG_DATA_PsActiveProcessHeadAddr, &head, sizeof(head), &read) == S_OK &&
+        read == sizeof(head) && KernelObject(head)) {
+        processHeadSource_ = "debugger";
+        if (KernelObject(headerProcessHead_) && headerProcessHead_ != head) {
+            threadLimit_ = "引擎与转储头的活动进程链表地址冲突，未枚举。";
+            return;
+        }
+    } else if (KernelObject(headerProcessHead_)) {
+        head = headerProcessHead_;
+        processHeadSource_ = "header";
+    } else if (symbols_->GetOffsetByName("nt!PsActiveProcessHead", &head) == S_OK && KernelObject(head))
+        processHeadSource_ = "symbol";
+    else {
+        threadLimit_ = "转储未提供可用的活动进程链表头。";
+        return;
+    }
+    ULONG processes = kMaxProcesses, remaining = kMaxThreads;
+    bool allThreads = true;
+    bool allProcesses = WalkList(memory_.Get(), head, processLinks, processes, [&](ULONG64 address) {
+        processListRead_ = true;
+        if (address > ~0ULL - threadHead) return false;
+        ULONG64 pid{};
+        if (!process.Read(memory_.Get(), address, "UniqueProcessId", pid)) {
+            allThreads = false;
+            return true;
+        }
+        bool ok = WalkList(memory_.Get(), address + threadHead, threadLinks, remaining, [&](ULONG64 threadAddress) {
+            ULONG64 owner{};
+            if (!thread.Read(memory_.Get(), threadAddress, "Cid.UniqueProcess", owner) || pid != owner ||
+                AddThread(threadAddress, address, nt, threadAddress == current).empty()) allThreads = false;
+            return true;
+        });
+        allThreads = allThreads && ok;
+        return remaining != 0;
+    });
+    threadsComplete_ = processListRead_ && allProcesses && allThreads && !threads_.empty();
+    if (!threadsComplete_) threadLimit_ = !remaining || !processes ? "进程或线程达到枚举上限。" :
+        "部分进程或线程页不可读、对象类型不符或链表不完整，当前仅含可验证的子集。";
+}
+
+void Session::Threads(const Fields& fields, Result& result) {
+    Validate(fields, {"offset", "limit"});
+    ScanThreads();
+    const auto total = static_cast<ULONG>(threads_.size());
+    auto first = Value(fields, "offset", 0, total);
+    auto end = std::min(total, first + Value(fields, "limit", 128, 512, 1));
+    if (!threadsComplete_) result.Partial(threadLimit_);
+    std::vector<std::string> list;
+    for (auto i = first; i < end; ++i) list.push_back(threads_[i].data.Json());
+    result.data.Page(total, first, end);
+    const bool knownOther = std::any_of(threads_.begin(), threads_.end(), [](const ThreadRecord& t) { return !t.current; });
+    result.data.Text("scope", processListRead_ ? "process_list" :
+        threads_.empty() ? "unavailable" : knownOther ? "known_only" : "current_only");
+    result.data.Optional("headSource", processHeadSource_);
+    result.data.Raw("threads", Array(list));
+}
+
+void Session::Stack(const Fields& fields, Result& result) {
+    Validate(fields, {"threadId", "limit"});
+    const auto target = Get(fields, "threadId", "current");
+    const auto limit = Value(fields, "limit", 64, 256, 1);
+    std::vector<DEBUG_STACK_FRAME_EX> frames(limit + 1);
+    ULONG count{};
+    HRESULT status{};
+    bool restored = true;
+    if (target == "exception") {
+        CONTEXT saved{};
+        if (!SavedContext(saved) || !saved.Rsp) throw std::runtime_error("转储未保留可展开的 x64 异常上下文。");
+        if (saved.Rip != FaultIP(code_, args_.data())) result.Partial("本次使用保存的上下文，其 RIP 与停止码参数不一致。");
+        std::vector<CONTEXT> context(limit + 1);
+        status = control_->GetContextStackTraceEx(&saved, sizeof(saved), frames.data(), limit + 1, context.data(),
+            static_cast<ULONG>(context.size() * sizeof(CONTEXT)), sizeof(CONTEXT), &count);
+        if (count && frames.front().InstructionOffset != saved.Rip)
+            throw std::runtime_error("返回的栈顶与目标异常上下文不一致。");
+    } else {
+        const ThreadRecord* thread = nullptr;
+        if (target != "current") {
+            auto it = std::find_if(threads_.begin(), threads_.end(), [&](const ThreadRecord& t) { return t.id == target; });
+            if (it == threads_.end()) throw std::runtime_error("线程标识无效或已过期，请先重新查询线程。");
+            if (!it->current) thread = &*it;
+        }
+        if (!thread) status = control_->GetStackTraceEx(0, 0, 0, frames.data(), limit + 1, &count);
+        else {
+            // 内核地址空间是共享的。只切换隐式线程，绝不切换到目标用户进程地址空间。
+            ULONG64 oldThread{}, actual{}, stack{}, ip{};
+            if (system_->GetImplicitThreadDataOffset(&oldThread) != S_OK || !KernelObject(oldThread))
+                throw std::runtime_error("无法保存原隐式线程，未尝试切换。");
+            const auto nt = TypedKernel();
+            KernelType type{symbols_.Get(), nt ? nt->params.Base : 0};
+            ULONG64 low{}, high{};
+            if (!nt || !type.Init("_ETHREAD") ||
+                !type.Read(memory_.Get(), thread->address, "Tcb.StackBase", high) ||
+                !type.Read(memory_.Get(), thread->address, "Tcb.StackLimit", low) ||
+                !KernelObject(low) || !KernelObject(high) || high <= low)
+                throw std::runtime_error("目标线程缺少可核验的内核栈范围，未尝试切换。");
+            const auto switchStatus = system_->SetImplicitThreadDataOffset(thread->address);
+            bool switched = switchStatus == S_OK && system_->GetImplicitThreadDataOffset(&actual) == S_OK &&
+                actual == thread->address && registers_->GetStackOffset(&stack) == S_OK &&
+                stack >= low && stack < high && registers_->GetInstructionOffset(&ip) == S_OK && KernelAddress(ip);
+            if (switched) {
+                status = control_->GetStackTraceEx(0, stack, ip, frames.data(), limit + 1, &count);
+                if (count && frames.front().InstructionOffset != ip) switched = false;
+            }
+            // 即使目标上下文切换失败，也要回读原先选择。失败时进程结束，严禁继续调查。
+            if (system_->GetImplicitThreadDataOffset(&actual) != S_OK || actual != oldThread)
+                system_->SetImplicitThreadDataOffset(oldThread);
+            restored = system_->GetImplicitThreadDataOffset(&actual) == S_OK && actual == oldThread;
+            if (!restored) {
+                dirty_ = true;
+                result.Partial("引擎无法恢复原线程上下文，必须重开会话。");
+            }
+            if (!switched) throw std::runtime_error(restored ? "无法核验目标内核栈或线程切换失败，未返回其他线程的栈。" :
+                "无法切换至目标线程且原上下文无法恢复，必须重开会话。");
+        }
+    }
+    if (count > frames.size()) throw std::runtime_error("调试器返回了无效的栈帧数。");
+    if (status != S_OK) result.Partial("调用栈读取不完整，" + HResultText(status) + "。");
+    if (!count) result.Partial("没有可核验的栈帧，可能缺少栈页或展开信息。");
+    if (count > limit) result.Partial("栈帧超过本次请求上限，已明确截断。");
+    std::vector<std::string> items;
+    for (ULONG i = 0; i < std::min(limit, count); ++i) {
+        const auto& frame = frames[i];
+        if (!frame.InstructionOffset) {
+            result.Partial("存在空指令地址，已在该帧停止。");
+            break;
+        }
+        Object data;
+        data.Number("index", i);
+        data.Address("stack", frame.StackOffset);
+        data.Address("returnAddress", frame.ReturnOffset);
+        Location(data, frame.InstructionOffset);
+        items.push_back(data.Json());
+    }
+    if (count == 1) result.Partial("仅取得栈顶，无法交叉检查调用者。");
+    result.data.Text("threadId", target);
+    result.data.Raw("frames", Array(items));
+    result.data.Flag("truncated", count > limit);
+    result.data.Flag("contextRestored", restored);
+}
+
+} // namespace kda::v2

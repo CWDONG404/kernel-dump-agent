@@ -49,7 +49,7 @@
     </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>$(DbgEngPackageRoot)\build\native\lib\amd64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>dbgeng.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>dbgeng.lib;dbghelp.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SubSystem>Console</SubSystem>
     </Link>
   </ItemDefinitionGroup>
@@ -69,12 +69,19 @@
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <OptimizeReferences>true</OptimizeReferences>
       <AdditionalLibraryDirectories>$(DbgEngPackageRoot)\build\native\lib\amd64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>dbgeng.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>dbgeng.lib;dbghelp.lib;ole32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <SubSystem>Console</SubSystem>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="dump-engine.cpp" />
+    <ClCompile Include="v2\session.cpp" />
+    <ClCompile Include="v2\modules.cpp" />
+    <ClCompile Include="v2\image.cpp" />
+    <ClCompile Include="v2\pdb.cpp" />
+    <ClCompile Include="v2\power.cpp" />
+    <ClCompile Include="v2\investigation.cpp" />
+    <ClCompile Include="v2\protocol.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

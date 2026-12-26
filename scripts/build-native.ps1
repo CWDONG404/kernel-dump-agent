@@ -36,6 +36,7 @@ $runtimeManifest = [ordered]@{
     symSrvPackage = $manifest.symSrvPackage
     symSrvSha256 = $manifest.symSrvSha256
     architecture = 'x64'
+    workerSha256 = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $output 'dump-engine.exe')).Hash
     files = @('dump-engine.exe', 'dbgeng.dll', 'dbgcore.dll', 'dbghelp.dll', 'dbgmodel.dll', 'msdia140.dll', 'symsrv.dll')
 }
 $runtimeManifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $output 'dbgeng-runtime.json') -Encoding UTF8

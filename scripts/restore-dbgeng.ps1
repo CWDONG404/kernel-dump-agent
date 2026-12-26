@@ -5,6 +5,7 @@ $symSrvPackageId = 'Microsoft.Debugging.Platform.SymSrv'
 $packageVersion = '20260319.1511.0'
 $expectedSha256 = '875678516F9CEED4A1C8B9B106D165106FCAA38723AD7C584C47B95B231600DE'
 $symSrvExpectedSha256 = '8D24440267581038DE0101B36C0D75DAF7F063D86F3D6ADCA61038C236DF7CE7'
+$licenseExpectedSha256 = 'DD07EB178E00C6BBA4148457FC00FF77CD4887EB521D504186FE59C9EC8BBE62'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $cacheRoot = Join-Path $projectRoot '.native-cache'
 $packagePath = Join-Path $cacheRoot "$packageId.$packageVersion.nupkg"
@@ -27,18 +28,26 @@ function Get-Sha256([string] $path) {
     }
 }
 
-function Download-File([string] $uri, [string] $destination) {
+function Save-VerifiedPackage([string] $uri, [string] $destination, [string] $expected) {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $client = New-Object Net.WebClient
-    try { $client.DownloadFile($uri, $destination) }
-    finally { $client.Dispose() }
+    $partial = $destination + '.' + [guid]::NewGuid().ToString('N') + '.partial'
+    try {
+        $client.DownloadFile($uri, $partial)
+        if ((Get-Sha256 $partial) -ne $expected) { throw '下载内容的 SHA-256 与已审核版本不符，请先核对上游。' }
+        [IO.File]::Move($partial, $destination, $true)
+    }
+    finally {
+        $client.Dispose()
+        if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
+    }
 }
 
 New-Item -ItemType Directory -Force -Path $cacheRoot | Out-Null
 
-if (-not (Test-Path -LiteralPath $packagePath)) {
+if (-not (Test-Path -LiteralPath $packagePath) -or (Get-Item -LiteralPath $packagePath).Length -eq 0) {
     Write-Host "Downloading $packageId $packageVersion from NuGet.org..."
-    Download-File $packageUrl $packagePath
+    Save-VerifiedPackage $packageUrl $packagePath $expectedSha256
 }
 
 $actualSha256 = Get-Sha256 $packagePath
@@ -46,9 +55,9 @@ if ($actualSha256 -ne $expectedSha256) {
     throw "DbgEng package SHA256 mismatch. Expected $expectedSha256, got $actualSha256."
 }
 
-if (-not (Test-Path -LiteralPath $symSrvPackagePath)) {
+if (-not (Test-Path -LiteralPath $symSrvPackagePath) -or (Get-Item -LiteralPath $symSrvPackagePath).Length -eq 0) {
     Write-Host "Downloading $symSrvPackageId $packageVersion from NuGet.org..."
-    Download-File $symSrvPackageUrl $symSrvPackagePath
+    Save-VerifiedPackage $symSrvPackageUrl $symSrvPackagePath $symSrvExpectedSha256
 }
 $symSrvActualSha256 = Get-Sha256 $symSrvPackagePath
 if ($symSrvActualSha256 -ne $symSrvExpectedSha256) {
@@ -85,10 +94,11 @@ if (-not (Test-Path -LiteralPath $symSrvDll)) {
     [IO.Compression.ZipFile]::ExtractToDirectory($symSrvPackagePath, $symSrvExtractRoot)
 }
 
-if (-not (Test-Path -LiteralPath $licensePath)) {
+if (-not (Test-Path -LiteralPath $licensePath) -or (Get-Item -LiteralPath $licensePath).Length -eq 0) {
     Write-Host 'Downloading the Microsoft Windows SDK license...'
-    Download-File 'https://aka.ms/WinSDKLicenseURL' $licensePath
+    Save-VerifiedPackage 'https://aka.ms/WinSDKLicenseURL' $licensePath $licenseExpectedSha256
 }
+if ((Get-Sha256 $licensePath) -ne $licenseExpectedSha256) { throw 'SDK 许可文本与已审核的版本不符。' }
 
 $manifest = [ordered]@{
     package = $packageId
