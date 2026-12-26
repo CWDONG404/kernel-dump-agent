@@ -26,7 +26,12 @@ async function service(){
   }catch(error){await close();throw error}
 }
 const cases:[Replay,string][]=[['counterexample','separate'],['similar','joint'],['partial','unknown']]
-const rows=[]
+const rows:Array<{
+  scenario:Replay;strategy:Strategy;start:string[];end:string[];expected:string
+  pass:boolean;acquired:boolean;allRefs:boolean;correct:boolean;budget:boolean
+  actions:number;calls:number;ms:number;requestBytes?:number;inputTokens:number|null;outputTokens:number|null
+  stop:string;trace:string[];menu:unknown[]
+}>=[]
 const gateway=await service()
 try {
   for(const [index,[scenario,expected]] of cases.entries()){
