@@ -324,7 +324,7 @@ export interface Snapshot {
 export const pairNames:Record<PairKind,string> = { duplicate:'文件完全重复', similar:'异常特征相似',joint:'疑似共同机制',separate:'存在反例 · 分查',unknown:'证据不足' }
 export const strengthNames:Record<Strength,string> = {direct:'现场已核',linked:'关联线索',limited:'证据有限',conflict:'记录冲突'}
 export const roleNames:Record<Role,string> = {site:'故障位置',request:'请求经过',participant:'栈内参与',observer:'系统路径',possibleVictim:'可能受影响'}
-export const coverageNames:Record<Coverage,string> = {complete:'范围完整',partial:'部分可读',absent:'未保存',failed:'失败',cancelled:'中断'}
+export const coverageNames:Record<Coverage,string> = {complete:'范围完整',partial:'部分可读',absent:'未取得数据',failed:'失败',cancelled:'中断'}
 export const symbolNames:Record<NativeModule['symbolState'],string> = {
   not_attempted:'未尝试',deferred:'延迟加载',not_found:'未找到',mismatch:'标识不符',exports:'仅导出',
   matched:'已匹配',unverified:'未独立核实',error:'加载失败',unloaded:'已卸载'
@@ -343,4 +343,10 @@ export function formatSize(n:number) {
   if (!n) return '0 B'
   const i = Math.max(0,Math.min(4,Math.floor(Math.log(n)/Math.log(1024))))
   return (n/(1024**i)).toFixed(i>0?1:0)+' '+['B','KB','MB','GB','TB'][i]
+}
+
+/** 随机案件 ID 的可读前缀，用于粘贴摘要、报告和本机历史的对应。不能用作授权或唯一性判断。 */
+export function handoffId(id:string):string | undefined {
+  if (!/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i.test(id)) return undefined
+  return 'KDA-' + id.slice(0,13).replace('-','').toUpperCase()
 }

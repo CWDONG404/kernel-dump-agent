@@ -315,6 +315,37 @@ kbd {
     transform: rotate(360deg);
   }
 }
+.collapsed .sidebar .recent-item, .collapsed.start .nav-heading {
+  display:none;
+}
+.evidence-status {
+  flex:none;
+  max-height: 25%;
+  overflow:auto;
+  padding: 8px 24px;
+  border-bottom:1px solid var(--line);
+  background:color-mix(in srgb, var(--amber) 7%, var(--bg));
+  color: var(--amber);
+  font-size:12px;
+}
+.evidence-status > div + div {margin-top: 6px}
+.progress-item {min-width:0}
+.progress-item .stop-task, .progress-item .mono { flex:none; white-space:nowrap }
+@media (max-height: 705px) {
+  .collapsed .nav-upper {padding-block: 6px;gap:2px}
+  .collapsed .nav-heading {margin-top: 5px;min-height: 4px}
+  .collapsed .nav-item, .collapsed .sample-link { height:30px }
+  .collapsed .nav-bottom { padding-block: 6px }
+}
+@media (max-height: 636px) {
+  .collapsed .nav-item, .collapsed .sample-link {height:27px}
+  .collapsed .new-case {height:31px;margin-bottom:2px}
+}
+@media (max-height: 595px) {
+  .collapsed .nav-heading {display:none}
+  .collapsed .nav-upper {gap:1px}
+  .collapsed .nav-bottom {padding-block:4px}
+}
 .exercises {
   border: 1px solid var(--line);
   border-radius: 11px;

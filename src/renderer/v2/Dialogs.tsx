@@ -23,7 +23,14 @@ import {
   Unplug
 } from 'lucide-react'
 import { bindHandoff } from '../../shared/v2/handoff'
-import { current, type Disposition, type PermissionPreview, type Scope, type Target } from '../../shared/v2/case'
+import {
+  current,
+  handoffId,
+  type Disposition,
+  type PermissionPreview,
+  type Scope,
+  type Target
+} from '../../shared/v2/case'
 import type { ReportOptions, ReportPreview, TrialInput } from '../../shared/v2/desktop'
 import {
   Button,
@@ -744,9 +751,15 @@ function Palette() {
 function HistoryView() {
   const { state, close } = useUI()
   const [q, change] = useState('')
+  const query = q.trim()
+  // 没有精确编号绝不把多个案件的同号证据混作同一条。
+  const lookup = query.match(/^KDA-([a-f0-9]{12})(?:[\s·/]+(E\d{3,8}))?$/i)
   const rows = state.history.filter((r) =>
-    [r.title, r.summary, ...r.codes].join(' ').toLowerCase().includes(q.toLowerCase().trim())
+    lookup
+      ? handoffId(r.id) === 'KDA-' + lookup[1]!.toUpperCase()
+      : [r.title, r.summary, handoffId(r.id), ...r.codes].join(' ').toLowerCase().includes(query.toLowerCase())
   )
+  const ref = rows.length === 1 ? lookup?.[2]?.toUpperCase() : undefined
   return (
     <Surface
       title="历史案件"
@@ -759,13 +772,14 @@ function HistoryView() {
         <input
           type="search"
           data-autofocus
-          placeholder="按案件名、判断或停止码查找…"
+          aria-label="搜索历史案件"
+          placeholder="案件名、停止码、交接编号，或编号加记录号…"
           value={q}
           onChange={(e) => change(e.target.value)}
         />
         {state.locked > 0 && <Note tone="attention">{state.locked} 个案件暂时无法解锁，已保留数据。</Note>}
         {rows.length ? (
-          <CaseList rows={rows} />
+          <CaseList rows={rows} showId evidence={ref} />
         ) : (
           <Empty
             icon={Files}

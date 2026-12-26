@@ -343,10 +343,12 @@ function CandidateTable({ row }: { row: Finding }) {
                 <b className="attention">保留</b>
                 <p>{c.against}</p>
               </div>
-              <div>
-                <b>验证</b>
-                <p>{c.next}</p>
-              </div>
+              {c.next !== row.next && (
+                <div>
+                  <b>验证</b>
+                  <p>{c.next}</p>
+                </div>
+              )}
               <div className="inline">
                 <Refs ids={c.refs} />
                 <div className="grow" />
@@ -481,7 +483,7 @@ export function StackView({ s }: { s: Sample }) {
       title="调用栈与线程"
       icon={ListTree}
       tail={
-        <Button size="sm" kind="ghost" disabled={busy} icon={Search} onClick={() => query()}>
+        <Button size="sm" kind="ghost" disabled={busy || !!s.symbolSnapshot} icon={Search} onClick={() => query()}>
           {pages ? '重新枚举' : '枚举线程'}
         </Button>
       }
@@ -541,7 +543,7 @@ export function StackView({ s }: { s: Sample }) {
             <Refs ids={[s.threads!.ref]} />
             <div className="grow" />
             {pages.nextOffset !== null && (
-              <Button size="sm" disabled={busy} onClick={() => query(pages.nextOffset!)}>
+              <Button size="sm" disabled={busy || !!s.symbolSnapshot} onClick={() => query(pages.nextOffset!)}>
                 下一页
               </Button>
             )}
@@ -563,7 +565,7 @@ export function StackView({ s }: { s: Sample }) {
                 <Button
                   size="xs"
                   kind="ghost"
-                  disabled={busy}
+                  disabled={busy || !!s.symbolSnapshot}
                   onClick={async () => {
                     const r = await send({ op: 'tool', action: { sample: s.id, op: 'stack', threadId: t.id } })
                     if (r.ok) setId(t.id)

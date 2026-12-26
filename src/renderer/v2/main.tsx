@@ -20,6 +20,7 @@ import {
   PanelLeftOpen,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Settings2,
   ShieldCheck,
@@ -39,11 +40,13 @@ import {
   DemoLabel,
   Dot,
   Hint,
+  Refs,
   cn,
   destinations,
   pages,
   onlyPair,
   sampleName,
+  useCase,
   useUI,
   type DialogSpec,
   type Page,
@@ -201,7 +204,8 @@ function Sidebar() {
               <button
                 key={s.id}
                 className={cn('sample-link', s.id === scope && 'picked')}
-                title={sampleName(s)}
+                title={sampleName(s) + ' · ' + collectionState(s)}
+                aria-label={s.id + ' · ' + sampleName(s) + ' · ' + collectionState(s)}
                 onClick={() => go('overview', s.id)}
               >
                 <Badge id={s.id} />
@@ -211,7 +215,11 @@ function Sidebar() {
                     {s.open ? stopCode(s.open.value.code) : s.status === 'opening' ? '正在读取' : '未取得停止码'}
                   </small>
                 </span>
-                <Dot tone={s.status === 'ready' ? 'ok' : s.status === 'failed' ? 'bad' : 'attention'} />
+                <Dot
+                  tone={
+                    s.status === 'ready' && !s.symbolSnapshot ? 'ok' : s.status === 'failed' ? 'bad' : 'attention'
+                  }
+                />
               </button>
             ))}
             {file.samples.length < 3 && !file.replay && !file.lab && (
@@ -263,6 +271,72 @@ function Sidebar() {
     </nav>
   )
 }
+function collectionState(s: import('../../shared/v2/case').Sample) {
+  if (s.symbolSnapshot) return '仅历史证据，需重载符号'
+  return {
+    ready: '初查范围完整',
+    opening: '正在读取',
+    partial: '初查部分可读，详见调试记录',
+    failed: '初查失败',
+    cancelled: '初查中断'
+  }[s.status]
+}
+
+function EvidenceStatus() {
+  const { file, page, scope, sample, busy, send } = useCase()
+  const old = file.samples.filter(
+    (s) =>
+      s.symbolSnapshot &&
+      (page === 'symbols'
+        ? sample.id === s.id
+        : ['overview', 'graph', 'records'].includes(page)
+          ? scope === 'all' || scope === s.id
+          : true)
+  )
+  const pending =
+    !busy && !file.lab && !file.replay && ['overview', 'compare'].includes(page)
+      ? file.samples.filter(
+          (s) =>
+            (scope === 'all' || s.id === scope || page === 'compare') &&
+            s.open &&
+            ['ready', 'partial'].includes(s.status) &&
+            !s.file.sha256
+        )
+      : []
+  if (!old.length && !pending.length) return null
+  return (
+    <div className="evidence-status" role="status">
+      {old.map((s) => (
+        <div className="inline wrap" key={s.id} data-testid={'snapshot-' + s.id}>
+          <Badge id={s.id} />
+          <span title={s.symbolSnapshot?.reason}>符号授权已撤回 · 仅显示上次证据</span>
+          <Refs ids={[s.symbolSnapshot?.ref]} />
+          <Button size="xs" disabled={busy} icon={RefreshCw} onClick={() => send({ op: 'reload', sample: s.id })}>
+            按当前目录重载
+          </Button>
+        </div>
+      ))}
+      {!!pending.length && (
+        <div className="inline wrap">
+          <CircleAlert size={14} />
+          <span>指纹未核完 · {file.samples.length > 1 ? '暂不能确认文件重复' : '原件移动后将无法重新关联'}</span>
+          {pending.map((s) => (
+            <Button
+              key={s.id}
+              size="xs"
+              data-testid={'fingerprint-' + s.id}
+              title="从头读取原件，只补算 SHA-256，保留已有初查"
+              onClick={() => send({ op: 'fingerprint', sample: s.id })}
+            >
+              补算 {s.id}
+            </Button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function Stage() {
   const { state, page, scope, modal, agentOpen, showAgent } = useUI()
   const View = {
@@ -309,6 +383,7 @@ function Stage() {
           </Button>
         )}
       </header>
+      <EvidenceStatus />
       <View key={page + (['overview', 'symbols'].includes(page) ? scope : '')} />
     </main>
   )
@@ -316,6 +391,7 @@ function Stage() {
 function StatusBar() {
   const { state, send, modal, go } = useUI()
   const { engine, dia, task, temporary, file } = state
+  const digest = task?.label === '核对文件指纹'
   const [time, tick] = useState(0)
   useEffect(() => {
     if (!task) return
@@ -336,11 +412,20 @@ function StatusBar() {
           <LoaderCircle className="spin purple" size={13} />
           {task.target !== 'all' && askTargets(task.target).map((id) => <Badge key={id} id={id} />)}
           <strong>{task.label}</strong>
-          {!!task.total && <progress max={task.total} value={task.done ?? 0} />}
+          {!!task.total && (
+            <>
+              <progress aria-label={task.label} max={task.total} value={task.done ?? 0} />
+              <span className="mono">{Math.floor((100 * (task.done ?? 0)) / task.total)}%</span>
+            </>
+          )}
           {time > 0 && <span>{time}s</span>}
-          <button onClick={() => send({ op: 'cancel' })} className="stop-task">
+          <button
+            onClick={() => send({ op: 'cancel' })}
+            className="stop-task"
+            title={digest ? '停止本轮文件核对并保留初查，稍后可补算指纹' : '停止当前任务'}
+          >
             <Square size={10} />
-            停止
+            {digest ? '停止核对' : '停止'}
           </button>
         </div>
       ) : file ? (

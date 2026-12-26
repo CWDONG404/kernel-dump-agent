@@ -891,13 +891,14 @@ export function ToolView({ moduleId, target }: { moduleId?: string; target?: Tar
       foot={
         <>
           <Button onClick={close}>返回</Button>
-          <Button kind="solid" icon={Play} loading={busy} onClick={run}>
+          <Button kind="solid" icon={Play} loading={busy} disabled={!!s.symbolSnapshot || !s.open} onClick={run}>
             执行查询
           </Button>
         </>
       }
     >
       <div className="form-stack">
+        {s.symbolSnapshot && <Note tone="attention">{s.symbolSnapshot.reason}</Note>}
         <Field label="目标样本">
           <select
             value={s.id}

@@ -276,7 +276,8 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
         '当前符号能支持这个判断吗？'
       ]
   const draft = state.draft
-  const ready = !!file.judgments.length
+  const frozen = selectedSamples.find((s) => s.symbolSnapshot)
+  const ready = !!file.judgments.length && !frozen
   return (
     <aside className={cn('copilot', !agentOpen && 'hidden')} aria-label="调查助手">
       <header>
@@ -371,7 +372,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
                 <Orbit size={22} />
               </span>
               <div>
-                <h3>{ready ? '继续调查' : '正在读取现场'}</h3>
+                <h3>{frozen ? '请先恢复符号环境' : ready ? '继续调查' : '正在读取现场'}</h3>
                 <small>
                   {file.evidence.length} 条本案记录 · {file.samples.length} 个样本
                 </small>
@@ -419,7 +420,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
         {draft && <Transcript key={draft.id} working turn={draft} />}
       </div>
       <div className="composer-box">
-        {file.turns.length > 0 && !busy && (
+        {file.turns.length > 0 && ready && !busy && (
           <div className="quick-row">
             {[questions[1]!, questions.at(-1)!].map((q, i) => (
               <button key={q} onClick={() => investigate({ goal: q })}>
@@ -430,6 +431,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
           </div>
         )}
         <div className="composer">
+          {frozen && <div className="scope-hint">{frozen.id} 仅有历史证据，请重新加载符号或切换提问范围。</div>}
           {page === 'symbols' && scope !== sample.id && multi && (
             <div className="scope-hint">
               正在核对 {sample.id}，提问范围为{scopeLabel(scope)}。
@@ -511,7 +513,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
                 icon={ArrowUp}
                 kind="solid"
                 title="发送问题"
-                disabled={busy || !value.trim()}
+                disabled={busy || !ready || !value.trim()}
                 onClick={() => investigate({ goal: value })}
               />
             )}

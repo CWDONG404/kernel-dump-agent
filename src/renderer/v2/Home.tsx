@@ -15,7 +15,7 @@ import {
   Sparkles,
   Trash2
 } from 'lucide-react'
-import { type IndexRow, type Replay } from '../../shared/v2/case'
+import { handoffId, type IndexRow, type Replay } from '../../shared/v2/case'
 import { Button, cn, DemoLabel, Hint, Note, stamp, useUI } from './common'
 
 // 切片示意只出现在导入页。单文件标记与分层视图共用相同的几何构造。
@@ -186,19 +186,37 @@ export function DemoLauncher({ compact = false }: { compact?: boolean }) {
     </div>
   )
 }
-export function CaseList({ rows }: { rows: IndexRow[] }) {
-  const { state, send, modal } = useUI()
+export function CaseList({ rows, showId, evidence }: { rows: IndexRow[]; showId?: boolean; evidence?: string }) {
+  const { state, send, modal, toast, raw } = useUI()
+  const openRow = async (id: string) => {
+    const result = await send({ op: 'open', id })
+    if (!result.ok || !evidence) return
+    try {
+      const file = (await window.kda.snapshot()).file
+      if (file && file.id === id && file.evidence.some((e) => e.id === evidence)) raw(evidence)
+      else toast('该案中找不到 ' + evidence + '，请核实记录编号。', 'attention')
+    } catch {
+      toast('无法重新核对交接编号，请在调试记录中查询。', 'attention')
+    }
+  }
   return (
     <div className="case-list">
       {rows.map((row) => (
         <div key={row.id} className={cn('case-row', state.file?.id === row.id && 'active')}>
-          <button className="case-link" disabled={!!state.task} onClick={() => send({ op: 'open', id: row.id })}>
+          <button className="case-link" disabled={!!state.task} onClick={() => openRow(row.id)}>
             <span className="case-link-icon">{row.count > 1 ? <Files size={19} /> : <FileStack size={19} />}</span>
             <span className="case-title">
               <strong>{row.title}</strong>
-              <small>{row.summary}</small>
+              <small>
+                {showId && handoffId(row.id) && <span className="mono">{handoffId(row.id)} · </span>}
+                {row.summary}
+              </small>
             </span>
-            <span className="case-code mono">{[...new Set(row.codes)].join(' / ')}</span>
+            {evidence ? (
+              <Hint tone="purple">定位 {evidence}</Hint>
+            ) : (
+              <span className="case-code mono">{[...new Set(row.codes)].join(' / ')}</span>
+            )}
             {row.replay ? (
               <DemoLabel />
             ) : row.lab ? (

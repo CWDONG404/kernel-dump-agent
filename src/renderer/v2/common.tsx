@@ -170,14 +170,16 @@ export function Button({
 export function Hint({
   children,
   tone = 'neutral',
+  title,
   icon: Icon
 }: {
   children: ReactNode
   tone?: Tone
+  title?: string
   icon?: LucideIcon
 }) {
   return (
-    <span className={'hint ' + tone}>
+    <span className={'hint ' + tone} title={title}>
       {Icon && <Icon size={13} />}
       {children}
     </span>
@@ -229,7 +231,10 @@ export function SymbolBadge({ value }: { value: NativeSymbolState }) {
 }
 export function Coverage({ entry }: { entry: Evidence }) {
   return (
-    <Hint tone={entry.coverage === 'complete' ? 'ok' : entry.coverage === 'failed' ? 'bad' : 'attention'}>
+    <Hint
+      title={entry.coverage === 'absent' ? '已保存本次查询记录，当前转储没有提供可用数据。' : entry.detail}
+      tone={entry.coverage === 'complete' ? 'ok' : entry.coverage === 'failed' ? 'bad' : 'attention'}
+    >
       {coverageNames[entry.coverage]}
     </Hint>
   )

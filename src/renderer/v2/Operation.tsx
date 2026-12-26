@@ -65,7 +65,7 @@ function Check({ s, power = false }: { s: Sample; power?: boolean }) {
         size="sm"
         kind="soft"
         icon={ScanSearch}
-        disabled={busy}
+        disabled={busy || !!s.symbolSnapshot}
         data-testid={'scene-' + action}
         onClick={() => send({ op: 'tool', action: { sample: s.id, op: action } })}
       >
@@ -121,6 +121,39 @@ export function PowerFacts({ s }: { s: Sample }) {
           <span>{thread.role}</span>
           <strong>{status}</strong>
           <Refs ids={thread.refs} />
+        </div>
+      )}
+      {p.parameterPages && (
+        <div className="parameter-pages" data-testid="parameter-pages">
+          <div className="inline wrap">
+            <span>参数起始字节</span>
+            {(
+              [
+                ['pdo', 'PDO'],
+                ['irp', 'IRP'],
+                ['blockedThread', '持锁线程'],
+                ['triage', 'TRIAGE']
+              ] as const
+            ).map(([page, label]) => {
+              const state = p.parameterPages![page]
+              return (
+                state && (
+                  <Hint key={page} tone={state === 'captured' ? 'info' : 'attention'}>
+                    {label} · {{ captured: '可读', unavailable: '未读到', not_checked: '未探测' }[state]}
+                  </Hint>
+                )
+              )
+            })}
+            <Refs ids={[s.power?.ref]} />
+          </div>
+          <p>
+            {p.triageVerified === true
+              ? 'TRIAGE 签名与版本已核实。'
+              : p.triageVerified === false
+                ? '未核实 TRIAGE 签名与版本。'
+                : '尚未解析对象布局。'}
+            起始字节可读不能证明结构完整。
+          </p>
         </div>
       )}
       {p.detailed && (

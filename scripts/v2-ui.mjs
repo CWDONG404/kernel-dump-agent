@@ -43,7 +43,8 @@ const trials = [
   ['合成 · 损坏的转储.dmp', Buffer.alloc(2048)],
   ['合成 · 访问异常.dmp', faultAccessFixture('image')],
   ['合成 · 恢复电源.dmp', powerFixture('resume')],
-  ['合成 · PnP 持锁.dmp', powerFixture('pnp')]
+  ['合成 · PnP 持锁.dmp', powerFixture('pnp')],
+  ['合成 · 分块核验.dmp', Buffer.concat([native], 96 * 1024 * 1024)]
 ].map(([name, data]) => {
   const path = join(root, name)
   writeFileSync(path, data, { flag: 'wx' })
@@ -461,6 +462,17 @@ async function check(d, scale) {
   assert.notEqual(await page.locator('.pair-picker .selected').innerText(), 'A / C')
   await nav('overview')
   await test('select-B').click()
+  const pages = test('parameter-pages')
+  await pages.waitFor()
+  assert.match(await pages.innerText(), /PDO · 可读/)
+  assert.match(await pages.innerText(), /IRP · 可读/)
+  assert.match(await pages.innerText(), /尚未解析对象布局/)
+  await pages.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  await screen('parameter-loss')
+  await pages.locator('.ref').click()
+  await test('raw-content').waitFor()
+  assert.match(await test('raw-content').innerText(), /parameterPages/)
+  await close()
   await nav('symbols')
   await btn('微软公共符号').click()
   await test('deny').waitFor()
@@ -654,6 +666,17 @@ async function check(d, scale) {
   assert(lab.file.samples.every((s) => s.open.value.code === 0x7e && !s.fault.value.detailed))
   assert(!lab.file.evidence.some((e) => e.source === 'replay'))
   await screen('lab-initial')
+  const tracking = 'KDA-' + lab.file.id.slice(0, 13).replace('-', '').toUpperCase()
+  await test('history').click()
+  await page.getByLabel('搜索历史案件').fill(tracking.toLowerCase() + ' E001')
+  const historyHit = page.locator('dialog .case-link')
+  assert.equal(await historyHit.count(), 1)
+  assert((await historyHit.innerText()).includes(tracking))
+  await screen('handoff-search')
+  await historyHit.click()
+  await test('raw-content').waitFor()
+  assert.match(await page.locator('dialog[open]').innerText(), /E001/)
+  await close()
   await key('Control+n')
   await test('home').waitFor()
   await page.locator('.case-link').filter({ hasText: lab.file.title }).click()
@@ -668,6 +691,7 @@ async function check(d, scale) {
     .slice(lab.file.evidence.length)
     .filter((e) => e.source === 'dbgeng' && e.op === 'faultDetails')
   assert.deepEqual(probes.map((e) => e.target).sort(), ['A', 'B'])
+  assert.equal(live.file.turns[0].actions, 2, '定向核实已完成，不应继续枚举无关线程')
   assert.equal(live.file.sends.length, 0)
   assert(live.file.judgments.at(-1).pairs[0].conflicts.some((c) => c.includes('访问目标')))
   await screen('lab-investigation')
@@ -687,6 +711,37 @@ async function check(d, scale) {
   await btn('确认移除').click()
   await d.waitForState((s) => !s.task && !s.history.some((row) => row.id === lab.file.id))
   result('实读演练 · 本机生成、重开、两次真实补查、可解释差异、标记报告和演练移除')
+  // 补零文件只用于核验分块读取，不能用于评估真实转储的吞吐量。
+  await page.evaluate(() => {
+    const watch = new MutationObserver(() => {
+      const stop = document.querySelector('button.stop-task')
+      if (!stop?.textContent.includes('停止核对')) return
+      watch.disconnect()
+      stop.click()
+    })
+    watch.observe(document.body, { subtree: true, childList: true, characterData: true })
+  })
+  await drag([trials[7].path])
+  const stopped = await d.waitForState((s) => s.file?.samples[0]?.file.name === '合成 · 分块核验.dmp' && !s.task)
+  const loaded = stopped.file.samples[0]
+  assert.ok(loaded.open)
+  assert(!loaded.file.sha256 && ['ready', 'partial'].includes(loaded.status))
+  assert.equal(stopped.file.evidence.at(-1).coverage, 'cancelled')
+  await idleToast()
+  await screen('fingerprint-stopped')
+  await test('fingerprint-A').click()
+  const verified = await d.waitForState((s) => s.file.samples[0].file.sha256 && !s.task)
+  assert.equal(verified.file.samples[0].file.sha256, trials[7].hash)
+  assert.equal(verified.file.samples[0].open.ref, loaded.open.ref)
+  assert.deepEqual(
+    verified.file.evidence.slice(stopped.file.evidence.length).map((e) => e.op),
+    ['hash']
+  )
+  assert.equal(await test('fingerprint-A').count(), 0)
+  await key('Control+n')
+  await test('home').waitFor()
+  await idleToast()
+  result('文件核验 · 转储尾部补零到 96 MiB，停止核对后从实窗补算，未覆盖初查')
   if (process.argv.includes('--public-cache')) {
     // 不发起下载。仅允许用已固定摘要的公开缓存与 NuGet 原件。
     await key('Control+n')
