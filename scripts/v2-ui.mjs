@@ -511,6 +511,8 @@ async function check(d, scale) {
   await btn('微软公共符号').click()
   await test('deny').waitFor()
   assert.ok(['pdb', 'image'].includes((await d.snapshot()).preview?.kind))
+  assert.match(await test('symbol-scope').innerText(), /样本 B · 第 1 代 · 微软公/)
+  assert.doesNotMatch(await page.locator('.consent-text').innerText(), /epoch|target/)
   await screen('symbols-permission')
   await test('deny').click()
   await idle()
@@ -567,6 +569,9 @@ async function check(d, scale) {
   await page.getByLabel('调查问题').fill(secretText)
   await test('send').click()
   await text('本案模型授权').waitFor()
+  assert.equal(await test('grant-destination').locator('code').innerText(), profile.baseUrl)
+  assert.match(await test('grant-destination').innerText(), /回环服务[\s\S]*仍可能向外转发/)
+  await text('Chat Completions · ' + profile.model).waitFor()
   await screen('grant')
   await page.getByRole('button', { name: '查看完整请求' }).click()
   await test('consent').waitFor()
@@ -841,13 +846,32 @@ async function check(d, scale) {
     await nav('symbols')
     for (const key of ['A', 'B']) {
       await test('select-' + key).click()
-      await d.queueOpen([cache])
-      await btn('添加目录').click()
+      if (key === 'A') {
+        await d.queueOpen([cache])
+        await btn('添加目录').click()
+      } else {
+        await page.locator('.root-choices summary').click()
+        await btn('复用到 B').click()
+        await test('deny').waitFor()
+        assert.match(await test('symbol-scope').innerText(), /样本 B · 第 1 代 · 本机目录/)
+        assert.equal(await page.locator('.consent-text').innerText(), cache)
+        await test('deny').click()
+        await idle()
+        assert.deepEqual((await d.snapshot()).file.samples[1].roots, [])
+        await btn('复用到 B').click()
+        await test('consent').waitFor()
+        await screen('reuse-directory')
+        await test('consent').click()
+      }
       await d.waitForState(
         (s) => s.file.samples.find((x) => x.id === key).modules[0]?.symbolState === 'matched' && !s.task
       )
       await idleToast()
     }
+    assert.equal(
+      (await d.snapshot()).file.evidence.filter((e) => e.op === 'root-consent' && e.target === 'B').length,
+      1
+    )
     await page.locator('.env-title').click()
     await page.locator('.symbol-change summary').click()
     assert.match(await test('key-coverage').innerText(), /1 \/ 2 已匹配/)

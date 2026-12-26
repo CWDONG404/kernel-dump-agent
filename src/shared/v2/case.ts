@@ -285,12 +285,13 @@ export interface Activity {
 }
 export interface PermissionPreview {
   id:string
-  kind:'model'|'pdb'|'image'|'enhancement'|'probe'
+  kind:'model'|'pdb'|'image'|'enhancement'|'probe'|'localRoot'
   title:string
   detail:string
   payload:string
   destination:string
   budget?:string
+  symbolScope?:{target:Target;epoch:number}
   // 仅用于渲染授权边界。主进程持有实际额度，客户端只回传预览编号和是否同意。
   modelPolicy?:{
     fresh:boolean

@@ -47,6 +47,8 @@ export const requestShape=z.discriminatedUnion('op',[
   z.strictObject({op:z.enum(['addRoot','addPdb','download','retry','fingerprint','relink','locate']),sample}),
   z.strictObject({op:z.literal('cache'),sample,enabled:z.boolean()}),
   z.strictObject({op:z.literal('removeRoot'),sample,index:z.int().min(0).max(19)}),
+  z.strictObject({op:z.literal('reuseRoot'),caseId:id,sample,source:sample,index:z.int().min(0).max(19),
+    epoch:z.int().positive(),sourceEpoch:z.int().positive()}),
   z.strictObject({op:z.literal('reload'),sample,moduleId:z.string().regex(/^m\d+$/).optional()}),
   z.strictObject({op:z.enum(['export','copy']),caseId:id,token:id}),
   z.strictObject({op:z.literal('enhance'),source:z.enum(['download','file'])})
@@ -433,6 +435,7 @@ export class Workspace {
           if(dirs.length)await management.configure(s,[...dirs,...s.roots],signal,'更新本地符号目录')
           break
         }
+        case 'reuseRoot':return management.reuse(s,r,signal)
         case 'removeRoot':
           if(!s.roots[r.index])throw new Error('目录顺序有变化，请重新选择')
           await management.configure(s,s.roots.filter((_,i)=>i!==r.index),signal,'移除本地符号目录')

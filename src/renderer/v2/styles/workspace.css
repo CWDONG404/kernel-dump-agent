@@ -663,6 +663,19 @@ p.fine-print {
 }
 .root-list span {
   color: var(--muted);
+  white-space: nowrap;
+}
+.root-choices {
+  color: var(--accent);
+  font-size: 12px;
+}
+.root-choices summary {
+  font-weight: 550;
+  cursor: pointer;
+  padding-block: 4px;
+}
+.root-choices[open] summary {
+  padding-bottom: 10px;
 }
 .symbol-change {
   padding: 0 3px;

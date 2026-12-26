@@ -30,7 +30,7 @@ import {
 } from '../../shared/v2/case'
 import { canFaultDetails, canPowerDetails } from '../../shared/v2/operation'
 import type { NativeModule } from '../../shared/v2/native'
-import { importantModules, symbolStatus } from '../../shared/v2/symbols'
+import { importantModules, reusableRoots, symbolStatus } from '../../shared/v2/symbols'
 import {
   type Tone,
   Badge,
@@ -259,6 +259,7 @@ const FingerprintIcon = FileKey2
 
 function SymbolEnvironment({ s }: { s: Sample }) {
   const { file, state, send, busy, modal } = useCase()
+  const alternatives = reusableRoots(file.samples, s)
   return (
     <div className="symbol-config">
       {file.lab ? (
@@ -327,6 +328,38 @@ function SymbolEnvironment({ s }: { s: Sample }) {
                 />
               </div>
             ))}
+            {alternatives.length > 0 && (
+              <details className="root-choices" key={s.id}>
+                <summary>从同案样本复用目录 · {alternatives.length}</summary>
+                {alternatives.map(({ source, sourceEpoch, index, path }) => (
+                  <div key={path} className="inline">
+                    <span>
+                      {source} · {index + 1}
+                    </span>
+                    <code>{path}</code>
+                    <div className="grow" />
+                    <Button
+                      kind="soft"
+                      size="xs"
+                      disabled={busy || s.roots.length >= 20 || !s.open}
+                      onClick={() =>
+                        send({
+                          op: 'reuseRoot',
+                          caseId: file.id,
+                          sample: s.id,
+                          source,
+                          sourceEpoch,
+                          index,
+                          epoch: s.epoch
+                        })
+                      }
+                    >
+                      复用到 {s.id}
+                    </Button>
+                  </div>
+                ))}
+              </details>
+            )}
             {!!s.publicRoots?.length && (
               <Switch
                 label="使用已核实的公共缓存"

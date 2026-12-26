@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { basename, dirname, extname, normalize } from 'node:path'
 import type { Evidence, Sample } from '../../shared/v2/case'
 import type { NativeModule } from '../../shared/v2/native'
-import { importantModules } from '../../shared/v2/symbols'
+import { importantModules, reusableRoots } from '../../shared/v2/symbols'
+import type { RootSelection } from '../../shared/v2/desktop'
 import { type Consent } from './agent'
 import { type Collector, type Progress, type SymbolPaths } from './collector'
 import { filePath, localTarget } from './files'
@@ -35,6 +36,32 @@ export class SymbolManagement {
     const selection=[...new Set([...specific,...importantModules(s)])]
     await this.collector.resymbol(s,selection,signal,reason,
       {roots:paths,publicSymbols:cache.publicSymbols,publicRoots:cache.publicRoots})
+  }
+  async reuse(s:Sample,r:RootSelection,signal:AbortSignal) {
+    const selected=()=>{
+      signal.throwIfAborted()
+      this.validate(s)
+      const {file}=this.collector
+      if(file.lab||file.id!==r.caseId||!file.samples.includes(s)||r.sample!==s.id||s.epoch!==r.epoch)
+        throw new Error('样本或符号目录已变更，请重新选择目录')
+      if(s.roots.length>=20)throw new Error('每个样本最多配置 20 个私有符号目录')
+      const item=reusableRoots(file.samples,s).find(x=>x.source===r.source&&x.sourceEpoch===r.sourceEpoch&&x.index===r.index)
+      if(!item)throw new Error('目录已添加或来源已变更，请重新选择目录')
+      return item.path
+    }
+    const path=selected()
+    const label='样本 '+r.source+' · 第 '+r.sourceEpoch+' 代 · 目录 '+(r.index+1)
+    const preview={id:randomUUID(),kind:'localRoot' as const,title:'为样本 '+s.id+' 复用本机目录',
+      destination:label,symbolScope:{target:s.id,epoch:s.epoch},payload:path,
+      detail:'将此目录加入样本 '+s.id+' 的首位并重载关键模块。每个样本独立授权，今后移除其中一处不会同步移除其他样本的目录。此操作不联网。'}
+    if(!await this.consent(preview,signal))return
+    if(selected()!==path)throw new Error('原目录已改变，请重新选择')
+    const journal=this.collector.journal
+    const approval=journal.add(s.id,{op:'root-consent',title:'授权使用同案本机目录',source:'symbols',
+      coverage:'complete',detail:label+'。仅记录授权，实际加载情况见后续符号记录。'},{...r,path})
+    journal.save()
+    await this.configure(s,[path,...s.roots],signal,'复用样本 '+r.source+' 的本机符号目录 · '+approval.id)
+    return {detail:'已为样本 '+s.id+' 添加本机目录并重载，请核对实际匹配结果。'}
   }
   async includePdb(s:Sample,path:string,signal:AbortSignal) {
     this.validate(s)
@@ -129,7 +156,8 @@ export class SymbolManagement {
     const original=JSON.stringify(plan)
     const destination='https://msdl.microsoft.com/download/symbols/ · 微软只读 Blob'
     const confirm=async(kind:'pdb'|'image',title:string,detail:string,payload:unknown)=>{
-      const approval={id:randomUUID(),kind,title,destination,payload:JSON.stringify(payload,null,2),detail}
+      const approval={id:randomUUID(),kind,title,destination,payload:JSON.stringify(payload,null,2),detail,
+        symbolScope:{target,epoch:initial}}
       const result=await this.consent({...approval},signal)
       signal.throwIfAborted()
       if(initial!==s.epoch||caseId!==this.collector.file.id||this.collector.file.samples.find(m=>m.id===target)!==s||
@@ -163,7 +191,7 @@ export class SymbolManagement {
     }
     const requests=kernelPdb?[kernelPdb,...plan.symbols]:plan.symbols
     if(!requests.length)return '未取得可下载标识，请查看符号记录或指定本地文件。'
-    const pdbApproval=await confirm('pdb','核准公共符号查询','先检查本机缓存。未命中时仅以所列标识向微软查询，私有目录、转储和调试日志不会发送。',requests)
+    const pdbApproval=await confirm('pdb','核准公共 PDB 下载','先检查本机缓存。未命中时仅以所列标识向微软查询并下载，私有目录、转储和调试日志不会发送。',requests)
     if(!pdbApproval)return '未向微软发起 PDB 请求。'
     const options={cacheDir:this.cacheDir,approved:true,signal}
     const reply=await fetchPublicSymbols(requests,{...options,onProgress:result=>{

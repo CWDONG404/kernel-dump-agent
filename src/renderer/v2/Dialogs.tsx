@@ -65,6 +65,8 @@ export function Consent({ data }: { data: PermissionPreview }) {
     }
   }
   const license = data.kind === 'enhancement'
+  const localRoot = data.kind === 'localRoot'
+  const scope = data.symbolScope
   const model = data.kind === 'model' || data.kind === 'probe'
   const policy = data.kind === 'model' ? data.modelPolicy : undefined
   const once = policy?.requests === 1
@@ -80,7 +82,20 @@ export function Consent({ data }: { data: PermissionPreview }) {
     <Surface
       title={data.title}
       icon={LockKeyhole}
-      sub={license ? '可选组件与许可' : model ? '模型请求预览' : '微软公共符号 · 独立授权'}
+      sub={
+        scope ? (
+          <span data-testid="symbol-scope">
+            样本 {scope.target} · 第 {scope.epoch} 代 ·{' '}
+            {localRoot ? '本机目录' : data.kind === 'pdb' ? '微软公共符号' : '微软公开映像'}
+          </span>
+        ) : license ? (
+          '可选组件与许可'
+        ) : model ? (
+          '模型请求预览'
+        ) : (
+          '微软公共符号 · 独立授权'
+        )
+      }
       size="wide"
       onClose={() => decide(false)}
       foot={
@@ -118,14 +133,18 @@ export function Consent({ data }: { data: PermissionPreview }) {
                   ? approve
                   : model
                     ? '确认发送'
-                    : '允许查询'}
+                    : localRoot
+                      ? '加入目录并重载'
+                      : data.kind === 'pdb'
+                        ? '允许下载'
+                        : '允许获取'}
           </Button>
         </>
       }
     >
       <div className="dialog-pad consent-body">
         <div className="destination">
-          <span>{license ? '来源' : '接收服务'}</span>
+          <span>{license || localRoot ? '来源' : '接收服务'}</span>
           <code>{data.destination}</code>
         </div>
         <Note tone="attention">{data.detail}</Note>
@@ -140,7 +159,9 @@ export function Consent({ data }: { data: PermissionPreview }) {
           </p>
         )}
         <div className="inline">
-          <b id="consent-body-label">{data.kind === 'model' ? '完整请求正文' : '此次操作明细'}</b>
+          <b id="consent-body-label">
+            {data.kind === 'model' ? '完整请求正文' : localRoot ? '授权读取的目录' : '此次操作明细'}
+          </b>
           <div className="grow" />
           {policy ? (
             <span className="body-desc">

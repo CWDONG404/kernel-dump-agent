@@ -5,7 +5,12 @@ export interface ReportOptions {names?:boolean;versions?:boolean;notes?:boolean}
 export interface ReportPreview {html:string;summary:string;version:number;token:string}
 export type InvestigationInput={scope:AskScope;goal:string;method:'local'|'model';strategy:Strategy;grant?:GrantInput}
 export type TrialInput=Omit<Experiment,'id'|'ref'|'at'>
+/** 只引用当前案内已授权的本地目录，不接受任意文件路径或公共缓存。 */
+export type RootSelection={
+  op:'reuseRoot';caseId:string;sample:Target;source:Target;index:number;sourceEpoch:number;epoch:number
+}
 export type Request =
+  | RootSelection
   | {op:'demo';branch:Replay}
   | {op:'labSample'}
   | {op:'pick';append:boolean}

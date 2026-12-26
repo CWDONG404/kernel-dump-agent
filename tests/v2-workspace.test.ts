@@ -6,7 +6,7 @@ import { Readable } from 'node:stream'
 import { join } from 'node:path'
 import { mkdtemp,rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { Workspace, type Host } from '../src/main/v2/workspace'
+import { requestShape, Workspace, type Host } from '../src/main/v2/workspace'
 import { current, type CaseFile, type IndexRow, type PermissionPreview } from '../src/shared/v2/case'
 import { Collector } from '../src/main/v2/collector'
 import { addSample, Journal, newCase, summary } from '../src/main/v2/journal'
@@ -207,6 +207,8 @@ for(const kind of ['pdb','image'] as const)test('公共符号 '+kind+' · 发起
   assert.equal(network.mock.callCount(),1)
   assert.equal(previews.length,1)
   assert.equal(previews[0]?.kind,kind)
+  assert.deepEqual(previews[0]?.symbolScope,{target:s.id,epoch:s.epoch})
+  assert.doesNotMatch(previews[0]!.payload,/target|epoch|private-source/)
   assert.equal(beforeRequest?.evidence.length,1)
   const approval=beforeRequest!.evidence[0]!
   assert.equal(approval.op,'symbol-consent')
@@ -222,6 +224,51 @@ for(const kind of ['pdb','image'] as const)test('公共符号 '+kind+' · 发起
   assert.equal(result.approvalRef,approval.id)
   assert.equal(result.status,'not-found')
   assert.doesNotMatch(JSON.stringify([row,result]),/private-source|private-candidate|22222222222222222222222222222222/)
+})
+
+test('同案目录只从已授权索引选择，主进程核对来源、目标及两次视图，拒绝后不读取',async t=>{
+  const {s,file,vault,collector}=symbolCase()
+  t.after(()=>vault.close())
+  const b=addSample(file,{...s.file,name:'other.dmp'})
+  b.open={ref:'E002',value:exerciseOpen('B')}
+  const root=join(tmpdir(),'kda-synthetic-symbols')
+  s.roots=[root]
+  s.publicRoots=[join(tmpdir(),'kda-not-private')]
+  const request={op:'reuseRoot',caseId:file.id,sample:b.id,source:s.id,index:0,sourceEpoch:s.epoch,epoch:b.epoch} as const
+  assert.ok(requestShape.safeParse(request).success)
+  for(const extra of [{path:root},{index:20},{index:-1},{sourceEpoch:0},{source:'all'}])
+    assert.equal(requestShape.safeParse({...request,...extra}).success,false)
+  const previews:PermissionPreview[]=[]
+  let approve=()=>false
+  const management=new SymbolManagement(collector,'',async preview=>{previews.push(preview);return approve()},()=>{})
+  const applied=t.mock.method(management,'configure',async()=>{})
+  const signal=new AbortController().signal
+  for(const extra of [{caseId:'stale'},{sample:s.id},{source:b.id},{epoch:2},{sourceEpoch:2},{index:1}])
+    await assert.rejects(management.reuse(b,{...request,...extra},signal),/目录|样本/)
+  b.roots=[root.toUpperCase()]
+  await assert.rejects(management.reuse(b,request,signal),/目录/)
+  b.roots=[]
+  assert.equal(previews.length,0)
+  await management.reuse(b,request,signal)
+  assert.equal(previews[0]!.kind,'localRoot')
+  assert.equal(previews[0]!.payload,root)
+  assert.deepEqual(previews[0]!.symbolScope,{target:b.id,epoch:b.epoch})
+  assert.equal(file.evidence.length,0)
+  approve=()=>{s.roots=[join(tmpdir(),'kda-other')];return true}
+  await assert.rejects(management.reuse(b,request,signal),/目录/)
+  s.roots=[root]
+  approve=()=>{b.epoch++;return true}
+  await assert.rejects(management.reuse(b,request,signal),/目录/)
+  assert.equal(applied.mock.callCount(),0)
+  b.epoch=request.epoch
+  approve=()=>true
+  await management.reuse(b,request,signal)
+  assert.equal(applied.mock.callCount(),1)
+  assert.equal(applied.mock.calls[0]!.arguments[0],b)
+  assert.deepEqual(applied.mock.calls[0]!.arguments[1],[root])
+  assert.equal(file.evidence[0]?.op,'root-consent')
+  assert.equal(file.evidence[0]?.target,'B')
+  assert.equal(s.epoch,1)
 })
 
 test('授权被拒绝、预览后标识变更或本地收据无法持久化时均不会联网',async t=>{

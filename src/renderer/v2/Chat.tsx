@@ -197,6 +197,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
   const selectedSamples = file.samples.filter((s) => askTargets(scope).includes(s.id))
   const group = selectedSamples.length > 1
   const model = selectedModel === settings?.configId && !!settings?.capabilities
+  const loopback = /^https?:\/\/(?:127\.0\.0\.1|\[::1\]|localhost)(?::\d+)?(?:\/|$)/i.test(settings?.baseUrl ?? '')
   const inWindow = useGrantWindow(file.grant?.expires)
   useEffect(() => {
     if (!settings?.capabilities) setSelectedModel(undefined)
@@ -548,7 +549,13 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
         <Surface
           title="本案模型授权"
           icon={ShieldCheck}
-          sub={settings?.model}
+          sub={
+            settings?.capabilities
+              ? (settings.capabilities.protocol === 'chat' ? 'Chat Completions' : 'Responses') +
+                ' · ' +
+                settings.model
+              : settings?.model
+          }
           onClose={() => {
             setValue(pending.goal)
             setPending(undefined)
@@ -570,6 +577,17 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
           }
         >
           <div className="form-stack">
+            <div data-testid="grant-destination">
+              <div className="destination">
+                <span>{loopback ? '回环服务' : '网络服务'}</span>
+                <code>{settings?.baseUrl}</code>
+              </div>
+              <small>
+                {loopback
+                  ? '本机服务仍可能向外转发数据，请先核实服务配置。'
+                  : '服务端可能保留提交的内容，请先核实接收方。'}
+              </small>
+            </div>
             <Note>
               授权仅覆盖
               {(pending.scope ?? scope) === 'all' ? '当前全案样本' : scopeLabel(pending.scope ?? scope)}
