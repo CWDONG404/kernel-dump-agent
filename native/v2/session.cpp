@@ -322,8 +322,14 @@ void Session::Dispatch(const std::string& op, const Fields& fields, Result& resu
     else if (op == "lookup") Lookup(fields, result);
     else if (op == "stack") Stack(fields, result);
     else if (op == "threads") Threads(fields, result);
-    else if (op == "fault") { Validate(fields); Fault(result); }
-    else if (op == "power") { Validate(fields); Power(result); }
+    else if (op == "fault" || op == "power") {
+        Validate(fields, {"detail"});
+        const bool detailed = fields.contains("detail");
+        if (detailed && Get(fields, "detail") != "operation")
+            throw std::runtime_error("仅支持从已核验的现场追加操作信息。");
+        if (op == "fault") Fault(result, detailed);
+        else Power(result, detailed);
+    }
     else throw std::runtime_error("未知操作。仅接受协议中列出的只读调查动作。");
 }
 

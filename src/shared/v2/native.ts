@@ -88,6 +88,11 @@ export interface NativeFault extends NativeLocation {
   access?: 'read' | 'write' | 'execute'
   accessAddress?: string
   mnemonic?: string
+  detailed?: boolean
+  targetClass?: 'zero' | 'low' | 'kernel' | 'other'
+  targetMapping?: NativeLocation['mapping']
+  targetModuleId?: string
+  targetPage?: 'captured' | 'unavailable' | 'not_checked' // 仅查询目标处一个字节，不能推断整页或运行时权限
 }
 
 export interface NativeFrame extends NativeLocation {
@@ -131,10 +136,20 @@ export interface NativePowerLayer {
   moduleId?: string
   module?: string
   reason?: string
+  powerStateType?: 'device' | 'system'
+  targetState?: number
+  shutdownType?: number
+  completionRoutine?: string
+  completionMapping?: NativeLocation['mapping']
+  completionModuleId?: string
+  completionControl?: number
 }
 
 export interface NativePower {
   subtype: number
+  detailed?: boolean
+  threadState?: number
+  threadWaitReason?: number
   irp?: string
   pdo?: string
   triage?: string
@@ -182,7 +197,8 @@ export type NativeOp = keyof NativeData
 export type NativeRequest = { id: string } & (
   | { op: 'open', dumpPath: string, symbolPath: string }
   | { op: 'modules', moduleId?: string, offset?: string, limit?: string }
-  | { op: 'fault' | 'power' | 'close' }
+  | { op: 'fault' | 'power', detail?: 'operation' }
+  | { op: 'close' }
   | { op: 'stack', threadId?: string, limit?: string }
   | { op: 'threads', offset?: string, limit?: string }
   | { op: 'reload', moduleId: string, symbolPath?: string }

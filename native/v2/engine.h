@@ -119,12 +119,12 @@ class Session {
     void Lookup(const Fields& fields, Result& result);
     bool Location(Object& target, ULONG64 ip, std::unordered_map<ULONG, std::string>* states = nullptr);
     bool SavedContext(CONTEXT& context);
-    void Fault(Result& result);
+    void Fault(Result& result, bool detailed);
     void Stack(const Fields& fields, Result& result);
     void Threads(const Fields& fields, Result& result);
     void ScanThreads();
     std::string AddThread(ULONG64 address, ULONG64 process, ULONG64 nt, bool current);
-    void Power(Result& result);
+    void Power(Result& result, bool detailed);
 public:
     Session() = default;
     Session(const Session&) = delete;

@@ -2,7 +2,7 @@
 
 namespace kda::v2 {
 
-void Session::Power(Result& result) {
+void Session::Power(Result& result, bool detailed) {
     if (code_ != 0x9f || (args_[0] != 3 && args_[0] != 4))
         throw std::runtime_error("此动作仅适用于 DRIVER_POWER_STATE_FAILURE 的子类型 3 与 4。");
     auto& data = result.data;
@@ -25,9 +25,11 @@ void Session::Power(Result& result) {
     };
     const auto* kernel = TypedKernel();
     if (!kernel) {
+        if (detailed) throw std::runtime_error("追加电源操作信息需要已核验的内核 PDB。");
         result.Partial("缺少已核验的内核 PDB。只列出参数，不按猜测偏移读取线程、IRP 或设备。");
         return finish();
     }
+    if (detailed) data.Flag("detailed", true);
     const auto nt = kernel->params.Base;
     auto* symbols = symbols_.Get();
     auto* memory = memory_.Get();
@@ -58,7 +60,23 @@ void Session::Power(Result& result) {
         const bool isCurrent = system_->GetCurrentThreadDataOffset(&current) == S_OK && current == address;
         auto id = AddThread(address, 0, nt, isCurrent);
         if (id.empty()) result.Partial("参数指向的线程对象不可读或不符合当前内核类型。");
-        else data.Text("threadId", id);
+        else {
+            data.Text("threadId", id);
+            if (!detailed) return;
+            KernelType type{symbols, nt};
+            UCHAR kind{}, state{}, reason{};
+            if (!type.Init("_ETHREAD") || !type.Read(memory, address, "Tcb.Header.Type", kind) || kind != 6 ||
+                !type.Read(memory, address, "Tcb.State", state)) {
+                result.Partial("无法核验关联线程的调度状态。");
+                return;
+            }
+            data.Number("threadState", state);
+            // WaitReason 可在退出等待后保留旧值，只在等待态下列出。
+            if (state == 5) {
+                if (type.Read(memory, address, "Tcb.WaitReason", reason)) data.Number("threadWaitReason", reason);
+                else result.Partial("关联线程处于等待态，但等待原因不可读。");
+            }
+        }
     };
     if (pnp) {
         // Arg3 是持有 PnP 锁的线程。Arg4 是 TRIAGE_9F_PNP，绝不能按 IRP 解析。
@@ -100,6 +118,41 @@ void Session::Power(Result& result) {
         layer.Text("moduleId", item->Id());
         layer.Text("module", item->name);
         return true;
+    };
+
+    auto operation = [&](Object& layer, ULONG64 slot, UCHAR minor) {
+        // Parameters 是联合体，只有 SET_POWER / QUERY_POWER 可以这样解释。
+        if (minor == 2 || minor == 3) {
+            ULONG type{}, state{}, shutdown{};
+            if (location.Read(memory, slot, "Parameters.Power.Type", type) && type <= 1 &&
+                location.Read(memory, slot, "Parameters.Power.State", state) &&
+                state >= 1 && state <= (type ? 4u : 6u)) {
+                layer.Text("powerStateType", type ? "device" : "system");
+                layer.Number("targetState", state);
+                if (minor == 2 && location.Read(memory, slot, "Parameters.Power.ShutdownType", shutdown) &&
+                    shutdown <= 8) layer.Number("shutdownType", shutdown);
+            } else result.Partial("电源目标类型或状态缺页、未指定或超出已知范围。");
+        }
+        // 槽中有完成回调只证明快照保存了该指针，不证明已调用、已完成或由该模块阻塞。
+        ULONG64 routine{};
+        UCHAR control{};
+        if (!location.Read(memory, slot, "CompletionRoutine", routine)) {
+            result.Partial("未能读取电源请求槽的完成回调字段。");
+            return;
+        }
+        layer.Address("completionRoutine", routine);
+        if (!routine) return;
+        if (location.Read(memory, slot, "Control", control)) layer.Number("completionControl", control);
+        else result.Partial("完成回调控制位不可读。");
+        if (!KernelAddress(routine)) {
+            result.Partial("完成回调地址不在可核验的内核范围内。");
+            return;
+        }
+        std::string mapping;
+        const auto* owner = Owner(routine, mapping);
+        layer.Text("completionMapping", mapping);
+        if (owner) layer.Text("completionModuleId", owner->Id());
+        else result.Partial("完成回调未唯一映射到已加载模块。");
     };
 
     const ULONG64 irp = args_[3];
@@ -149,7 +202,10 @@ void Session::Power(Result& result) {
                     result.Partial("有 IRP 栈位置无法取得设备地址。");
                 } else if (!describe(layer, address)) {
                     result.Partial("有 IRP 栈位置无法验证设备归属。");
-                } else if (index == current) activeDevice = address;
+                } else {
+                    if (index == current) activeDevice = address;
+                    if (detailed) operation(layer, slot, minor);
+                }
             }
             layers.push_back(layer.Json());
         }

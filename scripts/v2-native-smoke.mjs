@@ -9,7 +9,7 @@ import { after, test } from 'node:test'
 import { register } from 'tsx/esm/api'
 
 import { fixtureDump, windowsFixture } from './fixture-dump.mjs'
-import { buildExample, dumpWithImage, environment, powerFixture } from './v2-native-fixture.mjs'
+import { buildExample, dumpWithImage, environment, faultAccessFixture, powerFixture } from './v2-native-fixture.mjs'
 
 const publicTests = process.argv.includes('--public-cache')
 const noDia = process.argv.includes('--no-dia')
@@ -40,6 +40,8 @@ const threads = { op: 'threads' }
 const stack = { op: 'stack' }
 const exception = { op: 'stack', threadId: 'exception' }
 const power = { op: 'power' }
+const operation = { op: 'power', detail: 'operation' }
+const target = { op: 'fault', detail: 'operation' }
 const kernel = { op: 'reload', moduleId: 'm0' }
 const driver = { op: 'reload', moduleId: 'm1' }
 function lookup(moduleId, kind, name, field) {
@@ -87,6 +89,34 @@ function denied(frame) {
   assert.equal(frame.ok, false, '该操作应当被拒绝 ' + frame.op)
   assert.equal(frame.complete, false)
 }
+
+test('0x7E 追加访问目标核验，区分缺页、已保存字节、非映像地址和零地址', () => {
+  for (const [mode, category, mapping, page] of [
+    ['captured', 'kernel', 'missing', 'captured'], ['alias', 'kernel', 'missing', 'captured'],
+    ['image', 'kernel', 'unique', 'unavailable'], ['null', 'zero', 'missing', 'not_checked'],
+    ['low', 'low', 'missing', 'not_checked']
+  ]) {
+    const [, base, detail] = session(faultAccessFixture(mode), open, fault, target, close)
+    assert.equal(success(base).access, 'write')
+    assert.equal(base.data.targetClass, undefined)
+    const f = success(detail)
+    assert.equal(f.detailed, true)
+    assert.equal(f.ip, base.data.ip)
+    assert.equal(f.accessAddress, base.data.accessAddress)
+    assert.equal(f.moduleId, 'm1')
+    assert.equal(f.targetClass, category)
+    assert.equal(f.targetMapping, mapping)
+    assert.equal(f.targetModuleId, mapping === 'unique' ? 'm0' : undefined)
+    assert.equal(f.targetPage, page)
+    assert.equal(detail.complete, page !== 'unavailable')
+  }
+  for (const data of [fixtureDump(), fixtureDump({code:0x3b}), faultAccessFixture('short'), faultAccessFixture('invalid')])
+    denied(session(data, open, target, close)[1])
+  const [, wrong, pointer, third, valid] = session(faultAccessFixture(), open, { ...target, detail:'memory' },
+    { ...target, address: '0x0' }, { ...target, moduleId:'m0' }, target, close)
+  for (const result of [wrong, pointer, third]) denied(result)
+  success(valid)
+})
 
 test('单进程持续调查和模块分页，保留 64 位值以及冲突证据', () => {
   const [start, first, second, single, event, saved, end] = session(fixtureDump(),
@@ -378,6 +408,38 @@ if (publicTests) {
   const legacy = !existsSync(join(modern, 'ntoskrnl.exe', 'C90790D61047000', 'ntoskrnl.exe'))
   const symbolPath = legacy ? resolve('.tmp/public-check/cache') : modern
   const pubOpen = { ...open, symbolPath }
+  test('0x9F 追加操作独立核对电源目标、回调地址和线程等待态，拒绝外部地址', () => {
+    for (const mode of ['power', 'resume', 'wrong-operation', 'unknown-completion', 'other-request', 'pnp', 'running']) {
+      const fixture = powerFixture(mode === 'running' ? 'pnp' : mode, legacy)
+      if (mode === 'running') fixture[0x17800 + 0x184] = 2
+      const [, , base, detail, deniedPointer] = session(fixture, pubOpen, kernel, power, operation, { ...operation, threadId:'t0' }, close)
+      assert.equal(success(base).detailed, undefined)
+      const p = success(detail)
+      assert.equal(p.detailed, true)
+      assert.equal(p.threadState, mode === 'running' ? 2 : 5)
+      assert.equal(p.threadWaitReason, mode === 'running' ? undefined : 7)
+      denied(deniedPointer)
+      if (p.subtype === 4) {
+        assert.deepEqual(p.layers, [])
+        assert.equal(p.irp, undefined)
+        continue
+      }
+      const layer = p.layers[0]
+      assert.equal(base.data.layers[0].targetState, undefined)
+      assert.equal(detail.complete, ['power','resume'].includes(mode), detail.reason)
+      if (mode === 'other-request') {
+        assert.equal(layer.completionRoutine, undefined)
+        assert.equal(layer.targetState, undefined)
+        continue
+      }
+      assert.equal(layer.targetState, mode === 'wrong-operation' ? undefined : mode === 'resume' ? 1 : 4)
+      assert.equal(layer.moduleId, 'm1')
+      assert.equal(layer.completionControl, 0xe0)
+      assert.equal(layer.completionMapping, mode === 'unknown-completion' ? 'missing' : 'unique')
+      assert.equal(layer.completionModuleId, mode === 'unknown-completion' ? undefined : 'm0')
+    }
+    denied(session(powerFixture('power', legacy), open, operation, close)[1])
+  })
   test('公开 22621.382 内核，独立核验实际 PDB 与 DBI Age，交叉检查导出与符号地址', () => {
     const [, loaded, exported, symbol, field] = session(powerFixture('power', legacy), pubOpen, kernel,
       lookup('m0', 'export', 'KeBugCheckEx'), lookup('m0', 'symbol', 'KeBugCheckEx'),

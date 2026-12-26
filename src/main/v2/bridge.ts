@@ -22,15 +22,27 @@ const moduleShape = z.looseObject({
   version: text.optional(), pdbAge: count.optional(), pdbGuid: text.optional(), pdbName: text.optional(), pdbPath: text.optional()
 })
 const location = { ip: addr, mapping: z.enum(['unique','ambiguous','missing','partial']), moduleId: text.optional(), module: text.optional() }
-const layer = z.looseObject({index:count,current:z.boolean()})
+const byte = count.max(255)
+const moduleId = text.regex(/^m\d+$/)
+const layer = z.looseObject({
+  index:count,current:z.boolean(),major:byte.optional(),minor:byte.optional(),device:addr.optional(),
+  driverStart:addr.optional(),moduleId:moduleId.optional(),powerStateType:z.enum(['device','system']).optional(),
+  targetState:count.min(1).max(6).optional(),shutdownType:count.max(8).optional(),
+  completionRoutine:addr.optional(),completionMapping:location.mapping.optional(),
+  completionModuleId:moduleId.optional(),completionControl:byte.optional()
+})
 const shapes: Record<NativeOp,z.ZodType> = {
   open: z.looseObject({architecture:z.literal('x64'),dumpClass:text,code:count,args:z.array(addr).length(4),build:count,loaded:count,unloaded:count,processors:count,symbolPath:text}),
   close: z.object({ closed:z.literal(true) }),
   modules: z.looseObject({...page,modules:z.array(moduleShape).max(1024),missing:z.array(count),loaded:count,unloaded:count}),
-  fault: z.looseObject(location),
+  fault: z.looseObject({...location,detailed:z.boolean().optional(),access:z.enum(['read','write','execute']).optional(),
+    accessAddress:addr.optional(),targetClass:z.enum(['zero','low','kernel','other']).optional(),
+    targetMapping:location.mapping.optional(),targetModuleId:moduleId.optional(),
+    targetPage:z.enum(['captured','unavailable','not_checked']).optional()}),
   stack: z.looseObject({threadId:text,frames:z.array(z.looseObject({...location,index:count,stack:addr,returnAddress:addr})).max(256),truncated:z.boolean(),contextRestored:z.boolean()}),
-  threads: z.looseObject({...page,scope:z.enum(['process_list','current_only','known_only','unavailable']),threads:z.array(z.looseObject({id:text,address:addr,current:z.boolean()})).max(512)}),
-  power: z.looseObject({subtype:count,layers:z.array(layer),devices:z.array(layer)}),
+  threads: z.looseObject({...page,scope:z.enum(['process_list','current_only','known_only','unavailable']),threads:z.array(z.looseObject({id:text,address:addr,current:z.boolean(),state:byte.optional(),waitReason:byte.optional()})).max(512)}),
+  power: z.looseObject({subtype:count,layers:z.array(layer).max(64),devices:z.array(layer).max(64),
+    detailed:z.boolean().optional(),threadState:byte.optional(),threadWaitReason:byte.optional()}),
   lookup: z.looseObject({moduleId:text,kind:z.enum(['export','type','field','symbol']),name:text}),
   reload: z.looseObject({ module:moduleShape,symbolPath:text })
 }

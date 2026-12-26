@@ -97,13 +97,16 @@ bool Session::SavedContext(CONTEXT& context) {
            (context.ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL && context.Rip;
 }
 
-void Session::Fault(Result& result) {
+void Session::Fault(Result& result, bool detailed) {
     auto& data = result.data;
+    if (detailed && code_ != 0x7e && code_ != 0x1000007e)
+        throw std::runtime_error("只有 0x7E 访问违规可核对目标地址。");
     const auto ip = FaultIP(code_, args_.data());
     if (!ip) throw std::runtime_error("此停止码或参数没有可信的直接故障 IP，不能用当前调试器位置替代。");
     if (Location(data, ip)) data.Optional("mnemonic", Mnemonic(memory_.Get(), control_.Get(), ip));
     else result.Partial("故障地址不能唯一映射到已加载模块。");
     if (!IsException(code_)) return;
+    bool accessVerified = false;
     if (code_ != 0x3b) {
         EXCEPTION_RECORD64 record{};
         bool read = ReadRecord(memory_.Get(), args_[2], record) && record.ExceptionCode &&
@@ -120,9 +123,32 @@ void Session::Fault(Result& result) {
             if (access == 0 || access == 1 || access == 8) {
                 data.Text("access", access == 8 ? "execute" : access == 1 ? "write" : "read");
                 data.Address("accessAddress", record.ExceptionInformation[1]);
+                accessVerified = true;
+                if (detailed) {
+                    // 唯一的来源为已经核验的异常记录。不接收地址，也不输出读取的内容。
+                    const auto address = record.ExceptionInformation[1];
+                    const bool kernel = KernelAddress(address);
+                    data.Flag("detailed", true);
+                    data.Text("targetClass", !address ? "zero" : address < 0x10000 ? "low" : kernel ? "kernel" : "other");
+                    std::string mapping;
+                    const auto* item = Owner(address, mapping);
+                    data.Text("targetMapping", mapping);
+                    if (item) data.Text("targetModuleId", item->Id());
+                    if (mapping == "partial" || mapping == "ambiguous")
+                        result.Partial("访问目标的模块映射不完整或不唯一。");
+                    BYTE byte{};
+                    if (!kernel) data.Text("targetPage", "not_checked");
+                    else if (ReadRecord(memory_.Get(), address, byte)) data.Text("targetPage", "captured");
+                    else {
+                        data.Text("targetPage", "unavailable");
+                        result.Partial("调试器无法从转储读取目标处一个字节，不能据此判断运行时页权限。");
+                    }
+                }
             }
         }
     }
+    if (detailed && !accessVerified)
+        throw std::runtime_error("异常记录未能核验访问类型与目标地址。");
     CONTEXT saved{};
     const bool read = SavedContext(saved);
     const bool match = read && saved.Rip == ip;

@@ -76,6 +76,21 @@ export function dumpWithImage(sample) {
   return data
 }
 
+// 合成 0x7E 访问违规。目标可以位于保存的栈、缺页的内核映像或零地址附近。
+export function faultAccessFixture(mode = 'captured') {
+  const data = fixtureDump({ code: mode === 'alias' ? 0x1000007e : 0x7e, conflict: mode === 'conflict' })
+  data.writeBigUInt64LE(0xffffffffc0000005n, 0x40)
+  const target = mode === 'image' ? 0xfffff80110012000n : mode === 'null' ? 0n :
+    mode === 'low' ? 0x18n : 0xffff840000002200n
+  for (const offset of [0xf00, 0x17100]) {
+    data.writeUInt32LE(0xc0000005, offset)
+    data.writeUInt32LE(mode === 'short' ? 1 : 2, offset + 0x18)
+    data.writeBigUInt64LE(mode === 'invalid' ? 3n : 1n, offset + 0x20)
+    data.writeBigUInt64LE(target, offset + 0x28)
+  }
+  return data
+}
+
 // 仅用于 10.0.22621.382 的离线公共符号回归。所有地址、线程和链表均为此处构造。
 // 布局用该构建公开的内核 PDB 和 lookup.field 核对，产品代码不使用这些固定偏移。
 export function powerFixture(mode = 'power', legacyName = false) {
@@ -129,6 +144,11 @@ export function powerFixture(mode = 'power', legacyName = false) {
     data.writeBigUInt64LE(pointer(triage), 0x50)
     q(triage + 24, 0x760)
     q(0x200 + 0x98, thread)
+    const slot = 0x172d0
+    data[slot + 3] = 0xe0
+    data.writeUInt32LE(mode === 'wrong-operation' ? 4 : 1, slot + 0x10)
+    data.writeUInt32LE(mode === 'resume' ? 1 : 4, slot + 0x18)
+    data.writeBigUInt64LE(mode === 'unknown-completion' ? pointer(0x930) : 0xfffff80110012000n, slot + 0x38)
     // 一条独立 PDO → 附加设备链，与 IRP 的活动位置进行交叉核对。
     data.writeUInt16LE(3, memory + 0x100)
     q(0x108, 0x500)
