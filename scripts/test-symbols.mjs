@@ -10,8 +10,10 @@ const symbolCache = resolve(dir,'cache')
 await mkdir(symbolCache,{recursive:true})
 const executable = process.argv.includes('--archive')
   ? resolve(process.env.KDA_PACKAGE_PATH || 'release/win-unpacked','resources/native/dump-engine.exe') : resolve('resources/native/dump-engine.exe')
-const env=Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-  /^(SystemRoot|TEMP|TMP|WINDIR|Path|USERPROFILE|PUBLIC|PROGRAMFILES|HOMEPATH|LOCALAPPDATA|APPDATA)$/i.test(name)))
+const env = { TEMP: dir, TMP: dir, USERPROFILE: dir, LOCALAPPDATA: dir, APPDATA: dir }
+for (const name of ['SystemRoot', 'WINDIR', 'SystemDrive', 'ComSpec']) {
+  if (process.env[name]) env[name] = process.env[name]
+}
 
 async function run(mode,online=false) {
   if (online && mode!=='symbols') throw Error('只允许对不带测试驱动的公开样例联网')

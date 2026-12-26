@@ -10,8 +10,10 @@ const executable = resolve('resources/native/dump-engine.exe')
 const dir = await mkdtemp(join(tmpdir(), 'kda-engine-'))
 const file = join(dir, '合成样本 invalid.dmp')
 const request = { type: 'analyze.start', dumpPath: file, symbolCache: dir, symbolServer: '' }
-const env = Object.fromEntries(Object.entries(process.env).filter(([name]) =>
-  !/^(_NT_|DBGHELP_|.*(SECRET|TOKEN|API_KEY|PASSWORD)$)/i.test(name)))
+const env = { TEMP: dir, TMP: dir, USERPROFILE: dir, LOCALAPPDATA: dir, APPDATA: dir }
+for (const name of ['SystemRoot', 'WINDIR', 'SystemDrive', 'ComSpec']) {
+  if (process.env[name]) env[name] = process.env[name]
+}
 
 function run(input, status) {
   const result = spawnSync(executable, [], {

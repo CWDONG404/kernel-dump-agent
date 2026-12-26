@@ -4,12 +4,10 @@ import { AppSettingsSchema, type Evidence } from '../src/shared/contracts'
 import { KimiClient } from '../src/main/kimi-client'
 import { buildLocalReport } from '../src/main/report'
 import { JointStopped, runJoint } from '../src/main/joint-diagnosis'
+import { paidConsent } from './v2-paid-consent'
 
-const key=process.env.KIMI_API_KEY?.trim()
-const mode=process.argv[2]
-if(!key?.startsWith('sk-kimi-')|| !['service','watchdog'].includes(mode??'') || process.argv.length!==3) {
-  throw new Error('需要 Kimi Code 环境变量和 service 或 watchdog 合成场景')
-}
+const { scenario: mode, key } = paidConsent('joint', process.argv.slice(2))
+console.error('已授权向 Kimi Code 发送合成案例，可能产生费用。')
 const settings=AppSettingsSchema.parse({selectedProviderId:'kimi-code'})
 const preset={id:'kimi-code',name:'Kimi Code',baseUrl:'https://api.kimi.com/coding/v1',defaultModel:'k3.1-pro'} as const
 const items: Evidence[]=[]

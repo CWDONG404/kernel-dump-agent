@@ -27,6 +27,7 @@ coverage/
 *.log
 *.tmp
 *.pdb
+*.sys
 *.dll
 *.exe
 *.obj
@@ -45,6 +46,8 @@ resources/native/*
 *.etl
 kernel-report-*.html
 kernel-report-*.json
+KDA-*-report*.html
+model-profile-v2.json*
 sessions/
 symbols/
 exports/

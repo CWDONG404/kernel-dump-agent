@@ -5,6 +5,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { extractFile, listPackage, statFile } from '@electron/asar'
 import { getCurrentFuseWire } from '@electron/fuses'
+import { comparisonKey } from './check-privacy.mjs'
 
 const project = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const pkg = JSON.parse(readFileSync(join(project, 'package.json'), 'utf8'))
@@ -34,7 +35,7 @@ function identical(path, source) {
   return content
 }
 
-function inspectApplication(folder, legacy) {
+function inspectApplication(folder, legacy, knownKey) {
   const archive = join(folder, 'app.asar')
   assert.ok(lstatSync(archive).isFile(), '应用归档不能为链接')
   const names = listPackage(archive).map(name => name.replaceAll('\\', '/').replace(/^\//, ''))
@@ -45,8 +46,6 @@ function inspectApplication(folder, legacy) {
   const expected = ['out/main/index.js', 'out/preload/index.cjs', 'out/renderer/index.html', 'package.json']
   for (const name of expected) assert.ok(names.includes(name), '缺少 ' + name)
   assert.equal(new Set(names.map(name => name.toLowerCase())).size, names.length, '应用归档含大小写冲突')
-  // 保留历史包的本机凭据精确比对。V2 只检查静态内容，不需要读取模型凭据。
-  const legacyKey = legacy ? process.env.KIMI_API_KEY?.trim() : undefined
   const files = new Map()
   for (const name of names) {
     const v1 = /^out(?:\/(?:main|preload|renderer(?:\/assets(?:\/index-[\w-]+\.(?:css|js))?)?))?$/
@@ -62,7 +61,7 @@ function inspectApplication(folder, legacy) {
     const bytes = extractFile(archive, local, false)
     assert.ok(bytes.length, '应用文件为空 ' + name)
     const file = bytes.toString('utf8')
-    if (legacyKey && legacyKey.length >= 8) assert.ok(!file.includes(legacyKey), '归档含本地模型凭据 ' + name)
+    if (knownKey) assert.ok(!file.includes(knownKey), '归档含本地模型凭据')
     assert.ok(!/[a-z]:[\\/]+users[\\/]+|-----BEGIN [^\n-]*PRIVATE KEY-----|\b(?:ghp_|github_pat_|sk-)[a-z\d_-]{22,}/i.test(file),
       '归档需核查本地标识或密钥 ' + name)
     if (legacy) continue
@@ -137,7 +136,7 @@ async function inspectElectron(root, entry) {
     'Electron fuses 与上游运行时不一致')
 }
 
-export async function checkPackage(root, legacy = false) {
+export async function checkPackage(root, legacy = false, knownKey) {
   if (!legacy) {
     assert.equal(pkg.build.appId, appId)
     assert.equal(pkg.build.productName, product)
@@ -148,7 +147,7 @@ export async function checkPackage(root, legacy = false) {
   const exe = lstatSync(join(root, entry))
   assert.ok(exe.isFile() && exe.size > 0)
   sameFiles(folder, [notice, 'app.asar', 'licenses', 'native'])
-  inspectApplication(folder, legacy)
+  inspectApplication(folder, legacy, knownKey)
   inspectRuntime(folder, legacy)
   const licenses = join(folder, 'licenses')
   if (!legacy) {
@@ -165,6 +164,11 @@ export async function checkPackage(root, legacy = false) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const legacy = process.argv.includes('--v1') || pkg.version === '0.5.0'
-  await checkPackage(resolve(process.env.KDA_PACKAGE_PATH || join(project, 'release', 'win-unpacked')), legacy)
+  const args = process.argv.slice(2)
+  if (new Set(args).size !== args.length || args.some(arg => !['--v1', '--compare-kimi-key'].includes(arg))) {
+    throw Error('只支持可选的 --v1 和 --compare-kimi-key，后者授权读取本机 Kimi 凭据，仅用于归档比对。')
+  }
+  const legacy = args.includes('--v1') || pkg.version === '0.5.0'
+  const key = comparisonKey(args.includes('--compare-kimi-key'))
+  await checkPackage(resolve(process.env.KDA_PACKAGE_PATH || join(project, 'release', 'win-unpacked')), legacy, key)
 }

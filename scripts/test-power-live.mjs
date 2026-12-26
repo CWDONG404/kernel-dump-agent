@@ -11,9 +11,10 @@ import { SessionStore } from '../src/main/session-store.ts'
 import { NativeRunner } from '../src/main/native-runner.ts'
 import { KimiClient } from '../src/main/kimi-client.ts'
 import { renderReportHtml } from '../src/main/html-report.ts'
+import { paidConsent } from './v2-paid-consent.ts'
 
-const key=process.env.KIMI_API_KEY?.trim()
-if(!key?.startsWith('sk-kimi-') || process.argv.length!==2) throw Error('需要 Kimi Code 环境变量，禁止传入其他参数')
+const { key } = paidConsent('power', process.argv.slice(2))
+console.error('已授权向 Kimi Code 发送合成案例，可能产生费用。')
 const root=await mkdtemp(join(tmpdir(),'kda-power-live-'))
 const cache=resolve('.tmp/public-check/cache')
 const preset={id:'kimi-code',name:'Kimi Code',baseUrl:'https://api.kimi.com/coding/v1',defaultModel:'k3.1-pro'}

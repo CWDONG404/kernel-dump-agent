@@ -8,11 +8,11 @@ import { fixtureDump, legacyFixture, windowsFixture } from './fixture-dump.mjs'
 const output = resolve('release/verification')
 await mkdir(output, { recursive: true })
 const temp = await mkdtemp(join(tmpdir(), 'kda-ui-'))
-const env = { ...process.env, APPDATA: temp, LOCALAPPDATA: temp, KDA_FIXTURE: temp }
+const env = { APPDATA: temp, LOCALAPPDATA: temp, USERPROFILE: temp, HOME: temp, TEMP: temp, TMP: temp, KDA_FIXTURE: temp }
+for (const name of ['SystemRoot', 'WINDIR', 'SystemDrive', 'ComSpec', 'KDA_PACKAGE_PATH', 'KDA_TEST_ROUNDS']) {
+  if (process.env[name]) env[name] = process.env[name]
+}
 env.KDA_ARCHIVE = process.argv.includes('--archive') ? '1' : '0'
-delete env.KIMI_API_KEY
-delete env.ELECTRON_RUN_AS_NODE
-delete env.ELECTRON_RENDERER_URL
 try {
   for (const [name,flags] of [['matched',{}],['conflict',{conflict:true}],['missing',{noOwner:true}]]) {
     await writeFile(join(temp,name+'.dmp'),fixtureDump(flags))

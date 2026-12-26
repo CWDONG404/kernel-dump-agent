@@ -6,13 +6,10 @@ import { buildLocalReport, mergeKimiAnalysis, redactReportForExport } from '../s
 import { redactText } from '../src/main/redaction'
 import { KimiClient } from '../src/main/kimi-client'
 import { AppSettingsSchema } from '../src/shared/contracts'
+import { paidConsent } from './v2-paid-consent'
 
-const [scenario, ...flags] = process.argv.slice(2)
-if (!scenario || !['power', 'watchdog'].includes(scenario) || flags.some(f => f !== '--summary')) {
-  throw new Error('请明确指定 power 或 watchdog，仅支持可选参数 --summary。联调会产生模型请求。')
-}
-const key = process.env.KIMI_API_KEY?.trim()
-if (!key?.startsWith('sk-kimi-')) throw new Error('需要通过环境变量提供 Kimi Code 凭据')
+const { scenario, summary, key } = paidConsent('review', process.argv.slice(2))
+console.error('已授权向 Kimi Code 发送合成案例，可能产生费用。')
 const preset = { id: 'kimi-code', name: 'Kimi Code', baseUrl: 'https://api.kimi.com/coding/v1', defaultModel: 'k3.1-pro' } as const
 const settings = AppSettingsSchema.parse({ selectedProviderId: 'kimi-code', reasoningEffort: 'high', maxCompletionTokens: 8192 })
 const power: AgentScope['items'] = [
@@ -77,7 +74,7 @@ try {
   console.log(JSON.stringify({ scenario, rounds: calls.length,
     stop: trace.stop, references: analysis.rootCause.evidenceIds, confidence: analysis.rootCause.confidence,
     checkedConfidence: report.rootCause.confidence, checks, model: usage.model, tokens: usage.totalTokens, seconds: Math.round((performance.now() - started) / 1000) }))
-  if (flags.includes('--summary')) {
+  if (summary) {
     console.log(redactText(text.replaceAll(key, '[hidden]')).replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 720))
   }
   if (Object.values(checks).some(ok => !ok)) process.exitCode = 2
