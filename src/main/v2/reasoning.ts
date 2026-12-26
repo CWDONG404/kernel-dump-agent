@@ -4,6 +4,7 @@ import {
 } from '../../shared/v2/case'
 import { actionKey } from './collector'
 import { activeSite, compareHandoff, compareTargets, handoff } from '../../shared/v2/handoff'
+import { diagnostic } from '../../shared/v2/live'
 import { failedPageAttempt, ioLimit, pageCheck, pageFailure } from '../../shared/v2/inpage'
 import { accessModule, isInPage, canFaultDetails, canPowerDetails, linkedThread, powerThreadVerified, threadLabel } from '../../shared/v2/operation'
 import { compareFaultSites,exceptionFamily,folded,isSystemPath,moduleKey,otherThreadHit,resolveModule,subtype } from './judgment'
@@ -30,7 +31,7 @@ export function intent(text:string):Goal {
     [/交接|复现|还缺|提交|缺陷单|研发|下一轮|复测方案|工单|报告|handoff/i,'handoff'],
     [/其他驱动|别的驱动|还有谁|哪些模块|上下游|哪些驱动|参与|other driver/i,'participants'],
     [/继续|补查|深挖|深入|调查|再查|检查|队列|交接记录|电源目标|目标状态|完成回调|访问目标|目标地址|调入|分页|下层状态|I\/O\s*(?:状态|错误)|in[ -]?page|investigate|dig|deeper|follow.up|power state|completion routine|access target/i,'deeper'],
-    [/为什么|怎么|哪|嫌疑|分析|原因|结论|依据|解释|什么|why|what|explain/i,'explain']
+    [/实时转储|是否蓝屏|能证明发生蓝屏|live[ -]?dump|为什么|怎么|哪|嫌疑|分析|原因|结论|依据|解释|什么|why|what|explain/i,'explain']
   ]
   return patterns.find(([pat])=>pat.test(text))?.[1]??'other'
 }
@@ -164,7 +165,7 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
   if(file.replay&&goal==='disprove'&&selected.every(s=>s.waits)){
     if(turn.steps.some(st=>st.action?.op==='wait'))return
   }
-  if(goal==='compare'&&selected.length<2)return
+  if(goal==='compare'&&(selected.length<2||selected.some(s=>diagnostic(s.open?.value.code))))return
   if(goal==='compare'&&selected.length>1&&selected.every(s=>s.file.sha256&&s.file.sha256===selected[0]!.file.sha256))return
   if(first('操作'))return first('操作')
   if(goal==='compare'&&selected.length===2) {
@@ -194,6 +195,12 @@ export function hypotheses(file:CaseFile,scope:AskScope,query='',start?:number):
   for(const pair of pairsInScope(file,scope)) {
     if(pair.kind==='duplicate')continue
     const a=samples.find(s=>s.id===pair.left)!,b=samples.find(s=>s.id===pair.right)!
+    if(diagnostic(a.open?.value.code)||diagnostic(b.open?.value.code)){
+      result.push({id:'L'+a.id+b.id,title:a.id+' 与 '+b.id+' 都有独立的系统停止记录',
+        prediction:'分别核对同机事件、采集时间和重启记录。实时转储本身不能证明蓝屏。',
+        verdict:'blocked', support:[],against:[],next:pair.next})
+      continue
+    }
     if(isInPage(a)&&isInPage(b)){
       const x=pageFailure(a), y=pageFailure(b)
       const evidence=unique([a.open?.ref,b.open?.ref,a.fault?.ref,b.fault?.ref])
@@ -552,7 +559,9 @@ export function interpret(file:CaseFile,turn:Turn) {
       const lead=f.candidates[0]
       refs.push(...f.refs)
       const s=samples.find(t=>t.id===f.target)!
-      if(goal==='participants'){
+      if(diagnostic(s.open?.value.code)&&goal!=='participants'){
+        text.push(f.target+' · '+f.name+'。'+f.summary+' '+f.next)
+      }else if(goal==='participants'){
         const more=f.candidates.filter(c=>c.role!=='observer').slice(0,5)
         for(const c of more)refs.push(...c.refs)
         text.push(f.target+' · '+(more.map(c=>c.name+' '+c.reason).join(' ')||'缺少可点名的额外参与模块。'))

@@ -1,5 +1,6 @@
 import { BUGCHECK_NAMES } from '../../shared/bugcheck'
 import { ioLimit, pageCheck, pageFailure } from '../../shared/v2/inpage'
+import { diagnostic } from '../../shared/v2/live'
 import { stopException } from '../../shared/v2/scene'
 import {
   current, displayAddress, pairNames, stopCode, unique,
@@ -31,8 +32,14 @@ export function compareFaultSites(a:Sample,b:Sample) {
     (!m.checksum||!n.checksum||m.checksum===n.checksum)&&(!m.pdbKey||!n.pdbKey||m.pdbKey===n.pdbKey)
   const rva=!!x.rva&&!!y.rva&&BigInt(x.rva)===BigInt(y.rva)&&
     BigInt(x.ip)-BigInt(m.base)===BigInt(x.rva)&&BigInt(y.ip)-BigInt(n.base)===BigInt(y.rva)
-  const status=contextFamily(a.open.value.code)&&contextFamily(b.open.value.code)?
-    (BigInt(a.open.value.args[0]!)&0xffffffffn)===(BigInt(b.open.value.args[0]!)&0xffffffffn):undefined
+  const statusCode=(s:Sample)=>{
+    const open=s.open?.value
+    if(!open||!(contextFamily(open.code)||open.code===0x1e)||!/^0x[0-9a-f]{1,16}$/i.test(open.args[0]??''))return
+    const value=BigInt(open.args[0]!), low=BigInt.asUintN(32,value)
+    if(value===low||value===BigInt.asUintN(64,BigInt.asIntN(32,low)))return low
+  }
+  const first=statusCode(a),second=statusCode(b)
+  const status=first!==undefined&&second!==undefined?first===second:undefined
   const targets=[accessModule(a),accessModule(b)] as const
   const operations=canFaultDetails(a)&&canFaultDetails(b)
   const ioA=pageFailure(a),ioB=pageFailure(b)
@@ -76,6 +83,7 @@ function explanation(s:Sample) {
     const kind=stopException(s)
     return kind?'系统线程未能处理'+kind.title:'系统线程遇到未处理的异常'
   }
+  if(code===0x1e && stopException(s))return '内核未能处理'+stopException(s)!.title
   if(code===0x9f) {
     if(subtype(s)===3) return '电源状态切换时，设备请求长时间没有完成'
     if(subtype(s)===4) return '电源切换等待即插即用同步时超时'
@@ -100,7 +108,8 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
     summary:s.error??'等待本机调试引擎返回结果。',location:'',level:'limited',
     candidates:[],gaps:[s.error??'尚未取得停止码'],next:'检查文件来源和调试组件后重试。',refs:[]
   }
-  const code=base.value.code, id=stopCode(code), name=BUGCHECK_NAMES[id.toLowerCase()]??'UNKNOWN_BUGCHECK'
+  const code=base.value.code, id=stopCode(code), diag=diagnostic(code)
+  const name=diag?.name??BUGCHECK_NAMES[id.toLowerCase()]??'UNKNOWN_BUGCHECK'
   const gaps:string[]=[], refs=[base.ref]
   const candidates:Candidate[]=[]
   let level:Strength='limited',location='',summary='当前只能确认停止条件。',next='核对当前栈、相关模块和停止参数，再选择专业调查路径。'
@@ -262,6 +271,11 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
     summary=Number(base.value.args[0])===0?'单次 DPC 或 ISR 执行超过允许时间。':'需要区分累计高 IRQL 停留和单次超时。'
     next='结合各处理器调用栈和下一轮时序跟踪，避免仅凭超时采样点归责。'
   }
+  if(diag){
+    summary=(code===0x124?summary+' ':'')+diag.summary
+    next=(code===0x124?next+' ':'')+diag.next
+    gaps.push('缺少同机的采集来源、事件及重启时间线')
+  }
   const linkedId=powerThreadVerified(s)?s.power?.value.threadId:undefined
   const preferred=s.power?.value.threadId??'exception'
   const stacks=[...s.stacks].sort((a,b)=>Number(b.value.threadId===preferred)-Number(a.value.threadId===preferred))
@@ -282,6 +296,7 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
       gaps.push('当前 CPU 的停机栈不能替代受阻请求或关联线程的路径')
       refs.push(stack.ref)
     }
+    if(diag)continue
     if((subtype(s)===3||subtype(s)===4)&&thread!==linkedId||thread===s.power?.value.threadId&&thread!==linkedId||
       exceptionFamily(code)&&BigInt(base.value.args[1]!)===0n)continue
     for(const frame of stack.value.frames){
@@ -305,10 +320,10 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
     const limit=uncertainty(resolveModule(s,lead.moduleId))
     if(limit)gaps.push(limit)
     refs.push(...lead.refs)
-  } else gaps.push('当前没有可指名的模块证据')
+  } else if(!diag)gaps.push('当前没有可指名的模块证据')
   if(s.moduleCoverage!=='complete') gaps.push('模块清单覆盖不全')
   if(s.error)gaps.unshift(s.error)
-  return {target:s.id,code:id,name,headline:explanation(s),summary,location,level,candidates,gaps:unique(gaps),next,refs:unique(refs)}
+  return {target:s.id,code:id,name,headline:diag?.headline??explanation(s),summary,location,level,candidates,gaps:unique(gaps),next,refs:unique(refs)}
 }
 
 export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
@@ -322,6 +337,13 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
   }
   if(!a.open||!b.open){pair.missing.push('至少一个样本没有可读的停止参数');return pair}
   const code=a.open.value.code
+  const diagnosticA=diagnostic(code),diagnosticB=diagnostic(b.open.value.code)
+  if(diagnosticA||diagnosticB){
+    const same=code===b.open.value.code
+    if(same)pair.common.push('诊断码相同')
+    pair.missing.push('需要逐机核实采集方式和时间线')
+    return {...pair,reason:'包含实时转储或双用途诊断码，不能仅凭快照认定重复蓝屏。',next:'分别核对采集来源、设备事件和重启记录。'}
+  }
   const sameCode=code===b.open.value.code||exceptionFamily(code)&&exceptionFamily(b.open.value.code)
   if(sameCode) pair.common.push(left.code===right.code?left.code:'系统线程异常系列')
   else pair.conflicts.push(left.code+' 与 '+right.code+' 的停止机制不同，仍可能有共同上游')
@@ -428,7 +450,17 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
       else pair.missing.push('下层 I/O 状态尚未核齐')
     }
     if(match?.accessAligned===false)pair.conflicts.push('访问类型不同')
-    if(match?.statusAligned===false)pair.conflicts.push('异常状态码不同')
+    if(match?.statusAligned===false){
+      pair.conflicts.push('异常状态码不同')
+      if(match.imageCompatible&&match.rvaAligned){
+        pair.common.push('模块映像标识相近，故障 RVA 一致')
+        return {...pair,reason:'故障位置相符，但异常状态码不同。暂不能归为同一缺陷。',next:'分别核对异常类型与触发条件，比较是否存在共同上游。'}
+      }
+    }
+    if(match&&match.statusAligned===undefined&&(contextFamily(code)||code===0x1e)){
+      pair.missing.push('异常码非规范或不完整')
+      return {...pair,reason:'异常类型尚不能比对，暂缓归并。'}
+    }
     if(match?.targetClassAligned===false)pair.conflicts.push('访问目标所在地址类别不同')
     if(match?.targetNameAligned!==undefined){
       pair.refs=unique([...pair.refs,a.moduleRefs[x.targetModuleId!],b.moduleRefs[y.targetModuleId!]])

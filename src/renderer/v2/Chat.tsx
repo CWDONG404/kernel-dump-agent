@@ -33,6 +33,7 @@ import {
 } from '../../shared/v2/case'
 import { cn, Button, Dot, Field, Hint, hour, Note, Refs, Surface, Switch, useCase, when } from './common'
 import { useGrantWindow } from './Settings'
+import { diagnostic } from '../../shared/v2/live'
 import { isInPage } from '../../shared/v2/operation'
 import { peerPrompt, pagePrompt, peerLab } from '../../shared/v2/lab'
 export interface Prompt {
@@ -319,6 +320,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
     ?.candidates.find((c) => c.role !== 'observer')
   const peers = peerLab(file.lab)
   const pageIO = selectedSamples.some(isInPage)
+  const hasLive = selectedSamples.some((s) => diagnostic(s.open?.value.code))
   const questions = group
     ? [
         peers
@@ -327,13 +329,21 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
             ? pagePrompt
             : file.lab
               ? '请补查这两份转储的访问目标'
-              : '这几次蓝屏是同一个问题吗？',
+              : hasLive
+                ? '比较这些转储的采集方式和现场证据'
+                : '这几次蓝屏是同一个问题吗？',
         '请寻找能够推翻共同缺陷的证据',
         '哪份样本最值得进一步分析？',
         '目前交给研发还缺什么证据？'
       ]
     : [
-        pageIO ? pagePrompt : candidate ? '为什么优先检查这个驱动？' : '现在能确认哪些现场信息？',
+        hasLive
+          ? '这份转储能证明发生蓝屏吗？'
+          : pageIO
+            ? pagePrompt
+            : candidate
+              ? '为什么优先检查这个驱动？'
+              : '现在能确认哪些现场信息？',
         candidate ? '尝试推翻当前判断，它可能只是受害者吗？' : '目前交给研发还缺什么证据？',
         '继续检查其他线程',
         '当前符号能支持这个判断吗？'

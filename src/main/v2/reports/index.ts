@@ -144,7 +144,7 @@ export function buildReport(file: CaseFile, options?: ReportOptions): string {
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="format-detection" content="telephone=no,address=no,email=no">
-<title>${view.lab ? '实读演练 · 合成转储 · ' : view.replay ? '合成回放 · ' : ''}内核崩溃调查报告</title>
+<title>${view.lab ? '实读演练 · 合成转储 · ' : view.replay ? '合成回放 · ' : ''}${view.subject}报告</title>
 <style>${style}</style>
 </head>
 <body>
@@ -152,7 +152,7 @@ export function buildReport(file: CaseFile, options?: ReportOptions): string {
   <header><div class="brand"><span class="mark" aria-hidden="true"></span>Kernel Dump Agent</div>
     <span class="small">离线报告 · ${view.version === '—' ? '尚无判断' : '判断 v' + view.version}${view.handoffId
       ? ' · 交接号 <span class="mono">' + escape(view.handoffId) + '</span>' : ''}</span></header>
-  <h1>内核崩溃调查报告</h1>
+  <h1>${view.subject}报告</h1>
   <p class="muted">${visibility(view)}</p>
   ${alerts}
   <div class="callout"><strong>${escape(view.headline)}</strong><p>${detail}</p></div>
@@ -176,7 +176,7 @@ export function bugSummary(file: CaseFile, options?: ReportOptions): string {
   const header = [
     view.lab ? '【实读演练】本机生成的合成转储，模块和故障均为虚构，不可用于真实故障归因。' : '',
     view.replay ? '【合成回放】' + synthetic : '',
-    '内核崩溃调查' + (view.version === '—' ? '' : ' v' + view.version) + ' · ' + view.headline,
+    view.subject + (view.version === '—' ? '' : ' v' + view.version) + ' · ' + view.headline,
     view.handoffId ? '交接号 ' + view.handoffId : '',
     visibility(view), view.expose.notes ? noteRisk : ''
   ]

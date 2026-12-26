@@ -7,6 +7,7 @@ import type { NativeModule } from '../../../shared/v2/native'
 import { activeSite, compareHandoff, handoff } from '../../../shared/v2/handoff'
 import { accessModule, callbackModule, canFaultDetails, nullExecution, powerThreadVerified, targetLabel, threadLabel } from '../../../shared/v2/operation'
 import { accessText, pdoText, threadText, stopException } from '../../../shared/v2/scene'
+import { diagnostic } from '../../../shared/v2/live'
 import { ioLimit, pageCheck } from '../../../shared/v2/inpage'
 import { hasObservation, hasModuleRecord, retainedScope, stackCoverage } from './coverage'
 import { faultComparison, observedThread, powerComparison } from './comparison'
@@ -128,7 +129,8 @@ function nextFor(s: Sample) {
   if (io) return io.next
   if (canFaultDetails(s) && !s.fault?.value.detailed) return '补查访问目标与保存范围，再追溯对象来源。'
   if (s.fault) return '核对异常上下文、对象来源与生命周期，排查更早的内存破坏。'
-  if (s.open.value.code === 0x124) return '结合硬件错误记录和同机事件日志核实错误源。'
+  const diag = diagnostic(s.open.value.code)
+  if (diag) return (s.open.value.code === 0x124 ? '结合硬件错误记录和同机事件日志核实错误源。' : '') + diag.next
   if (s.open.value.code === 0x133) return '区分单次超时与累计耗时，结合处理器调用栈和时序跟踪复核。'
   return '补齐停止参数、相关栈和模块记录，再按故障类型复核。'
 }
@@ -154,6 +156,7 @@ function candidateBasis(s: Sample, c: Candidate) {
 function sampleView(file: CaseFile, s: Sample, f: Finding | undefined, options: Flags, moduleLabel: ModuleLabel, index: Index) {
   const { refs, lookup } = index
   const code = s.open?.value.code
+  const diag = diagnostic(code)
   const stop = typeof code === 'number' && Number.isInteger(code) && code >= 0 && code <= 0xffffffff
     ? stopCode(code) : '未取得停止码'
   const sub = powerType(s)
@@ -164,6 +167,7 @@ function sampleView(file: CaseFile, s: Sample, f: Finding | undefined, options: 
   const facts: string[] = []
   const gaps: string[] = []
   if (!s.open) gaps.push('缺少可读的停止参数。')
+  if (diag) facts.push(diag.summary)
   const exception = stopException(s)
   if (exception) facts.push('停止参数记录了' + exception.title + '。')
   if (sub === 3) {
@@ -224,7 +228,7 @@ function sampleView(file: CaseFile, s: Sample, f: Finding | undefined, options: 
   }
   gaps.push(...stacks.gaps)
   if (s.moduleCoverage !== 'complete') gaps.push('模块清单覆盖不全。')
-  const candidates = (f?.candidates ?? []).map(c => {
+  const candidates = (diag ? [] : f?.candidates ?? []).map(c => {
     const m = s.modules.find(x => x.id === c.moduleId)
     return {
       module: moduleLabel(s, c.moduleId, c.name), role: label(roleNames, c.role),
@@ -233,7 +237,7 @@ function sampleView(file: CaseFile, s: Sample, f: Finding | undefined, options: 
       basis: candidateBasis(s, c), refs: refs(...c.refs)
     }
   })
-  const lead = s.modules.find(m => m.id === f?.candidates[0]?.moduleId)
+  const lead = diag ? undefined : s.modules.find(m => m.id === f?.candidates[0]?.moduleId)
   if (lead && lead.symbolState !== 'matched') gaps.push('首个候选的 PDB 未匹配，函数与类型仍需核验。')
   if (lead?.symbolState === 'matched' && !lead.hasTypes) gaps.push('尚未确认首个候选有可用的类型信息。')
   const loaded = s.modules.filter(m => m.loaded)
@@ -243,7 +247,7 @@ function sampleView(file: CaseFile, s: Sample, f: Finding | undefined, options: 
   }))
   return {
     id: scope(s.id), status: label({ opening: '读取中', ready: '已读取', partial: '部分可读', failed: '读取失败', cancelled: '已中断' }, s.status),
-    stop, name: label(BUGCHECK_NAMES, stop.toLowerCase(), ''),
+    stop, name: diag?.name ?? label(BUGCHECK_NAMES, stop.toLowerCase(), ''),
     build: options.versions && s.open ? numberText(s.open.value.build) : '',
     level: label(strengthNames, f?.level, '尚无判断'), tone: strengthTone(f?.level),
     facts: facts.join(''), gaps: gaps.join(''), next: nextFor(s), limits,
@@ -279,7 +283,9 @@ function pairView(pair: Pair, file: CaseFile, index: Index) {
   const comparison = !observation && a?.open && b?.open && pair.kind !== 'duplicate'
     ? powerComparison(a, b, index.lookup) ?? faultComparison(a, b, index.lookup) : undefined
   if (!observation && a?.open && b?.open && pair.kind !== 'duplicate')
-    observation = comparison?.observation ?? (a.open.value.code === b.open.value.code ? '停止码一致。' : '停止码不同。')
+    observation = diagnostic(a.open.value.code) || diagnostic(b.open.value.code)
+      ? '存在实时转储或双用途代码，需独立核实采集来源和重启事件。'
+      : comparison?.observation ?? (a.open.value.code === b.open.value.code ? '停止码一致。' : '停止码不同。')
   const extra = comparison && a && b ? positionObservation(file, a, b) : undefined
   const position = extra && extra.refs.every(id => index.lookup(id)) ? extra : undefined
   if (position) observation += position.text + position.limit
@@ -334,7 +340,13 @@ export function project(file: CaseFile, options: ReportOptions = {}) {
   const lab = !!file.lab || file.samples.some(s => !!s.file.lab)
   const replay = !!file.replay || file.evidence.some(e => e.source === 'replay')
     || file.samples.some(s => s.waits?.value.origin === 'replay')
+  const capture = file.samples.map(s=>diagnostic(s.open?.value.code))
+  const hasLive = capture.some(Boolean)
+  const onlyLive = capture.length > 0 && capture.every(v=>v?.kind==='live')
+  const subject = hasLive ? onlyLive ? '内核实时转储调查' : '内核转储调查' : '内核崩溃调查'
   const headline = !latest ? '尚未形成调查判断'
+    : onlyLive ? '实时转储，需单独核实是否发生过蓝屏'
+    : hasLive ? '存在实时转储或双用途代码，逐机核实采集来源'
     : latest.pairs.some(p => p.kind === 'separate') ? '发现反例，建议分开复现'
     : latest.findings.some(f => f.level === 'conflict') ? '现场记录冲突，暂缓归属判断'
     : latest.pairs.some(p => p.kind === 'joint') ? '存在共同机制线索，仍需分别验证'
@@ -345,7 +357,7 @@ export function project(file: CaseFile, options: ReportOptions = {}) {
     : latest.findings.some(f => f.level === 'linked') ? '已有现场线索，责任归属待查'
     : '现场证据有限，暂缓归属判断'
   return {
-    expose, replay, lab, handoffId: handoffId(file.id), headline, samples, pairs, versions, turns, experiments, evidence: rows,
+    subject, expose, replay, lab, handoffId: handoffId(file.id), headline, samples, pairs, versions, turns, experiments, evidence: rows,
     version: numberText(latest?.version), incomplete: rows.filter(e => e.tone !== 'ok').length
   }
 }

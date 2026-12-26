@@ -30,6 +30,7 @@ import {
   powerThreadVerified,
   threadLabel
 } from '../../shared/v2/operation'
+import { diagnostic } from '../../shared/v2/live'
 import { pageCheck, failedPageAttempt } from '../../shared/v2/inpage'
 import { peerPrompt, pagePrompt, peerLab } from '../../shared/v2/lab'
 import { accessText, exceptionName, pdoText, pnpTimeout, threadText } from '../../shared/v2/scene'
@@ -146,6 +147,7 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
   const sameStop = new Set(file.samples.map((s) => s.open?.value.code)).size === 1
   const lead = sameStop ? judgment?.findings[0] : undefined
   const peers = peerLab(file.lab)
+  const hasLive = file.samples.some((s) => diagnostic(s.open?.value.code))
   const pendingIO = file.samples.some(
     (s) => isInPage(s) && canFaultDetails(s) && !s.fault?.value.detailed && !failedPageAttempt(file, s)
   )
@@ -201,7 +203,9 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
                     ? pagePrompt
                     : targets
                       ? '请补查这两份转储的访问目标'
-                      : '请寻找能推翻这几次蓝屏属于同一缺陷的证据',
+                      : hasLive
+                        ? '比较这些转储的采集方式与现场证据'
+                        : '请寻找能推翻这几次蓝屏属于同一缺陷的证据',
                 'all'
               )
             }
@@ -412,6 +416,12 @@ function ChangeLog() {
 function CandidateTable({ row }: { row: Finding }) {
   const { modal, question, busy, sample } = useCase()
   const [selected, choose] = useState(0)
+  if (diagnostic(sample?.open?.value.code))
+    return (
+      <Note tone="info">
+        这份快照保留了采集时的线程和模块。请对照事件与设备时间线，再从下方调用栈追查相关路径。
+      </Note>
+    )
   if (!row.candidates.length)
     return <Note tone="attention">现有证据不足以点名具体模块。缺页或映像边界不清都可能导致这一结果。</Note>
   return (
@@ -781,7 +791,7 @@ function SingleOverview({ row, s }: { row: Finding; s: Sample }) {
       <div className="finding-header">
         <div className="inline wrap">
           <span className="stop-pill mono">{row.code}</span>
-          <span className="stop-name mono">{row.name}</span>
+          <span className="stop-name mono">{diagnostic(s.open.value.code)?.name ?? row.name}</span>
           <div className="grow" />
           {s.status === 'partial' && (
             <button
@@ -834,7 +844,11 @@ function SingleOverview({ row, s }: { row: Finding; s: Sample }) {
           </button>
         </Note>
       )}
-      <Block title="驱动核查顺序" icon={TargetIcon} tail={<small>按现场证据排序，责任待查</small>}>
+      <Block
+        title={diagnostic(s.open.value.code) ? '采集边界' : '驱动核查顺序'}
+        icon={TargetIcon}
+        tail={<small>{diagnostic(s.open.value.code) ? '先核实系统事件时间线' : '按现场证据排序，责任待查'}</small>}
+      >
         <CandidateTable key={s.id} row={row} />
       </Block>
       <NextStep text={row.next} refs={row.refs} />
@@ -927,7 +941,7 @@ export function Compare() {
     const normalized = fault?.module && fault?.rva ? fault.module + ' + ' + displayAddress(fault.rva) : undefined
     const image = lead?.moduleId ? s.modules.find((m) => m.id === lead.moduleId) : undefined
     const rows: [string, string | number | undefined, string | undefined][] = [
-      ['停止码', f?.code, s.open?.ref],
+      [subjects.some((v) => diagnostic(v.open?.value.code)) ? '诊断码' : '停止码', f?.code, s.open?.ref],
       ['电源子型', power?.subtype, s.power?.ref],
       ['电源操作', facts.operation, s.power?.ref],
       ['目标状态', facts.state, s.power?.ref],
@@ -938,7 +952,13 @@ export function Compare() {
       ['请求交接', power?.subtype === 3 ? outcome(s) : undefined, s.waits?.ref ?? s.power?.ref],
       ['交接阶段', handoff(s).wait?.phase, s.waits?.ref],
       ['标注模块', handoff(s).wait?.owner, s.waits?.ref],
-      ['异常代码', fault?.exceptionCode, s.fault?.ref],
+      [
+        '异常代码',
+        s.open?.value.code === 0x1e || s.open?.value.code === 0x3b
+          ? (exceptionName(s.open.value.args[0])?.name ?? s.open.value.args[0])
+          : fault?.exceptionCode,
+        s.open?.value.code === 0x1e || s.open?.value.code === 0x3b ? s.open?.ref : s.fault?.ref
+      ],
       ['异常位置', nullExecution(s) ? '零地址执行' : normalized, s.fault?.ref],
       [
         '访问类型',
@@ -1076,7 +1096,9 @@ export function Compare() {
               disabled={busy}
               onClick={() =>
                 question(
-                  '请尝试推翻这两次蓝屏属于同一问题的判断',
+                  pairSamples.some((v) => diagnostic(v.open?.value.code))
+                    ? '比较这些转储的采集方式和现场证据'
+                    : '请尝试推翻这两次蓝屏属于同一问题的判断',
                   file.samples.length > 2 ? onlyPair(currentPair) : 'all'
                 )
               }

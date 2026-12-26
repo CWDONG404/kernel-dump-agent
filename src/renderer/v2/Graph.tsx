@@ -45,7 +45,7 @@ import { locatePoint, revealNode } from './graph-camera'
 import { Button, cn, Empty, Hint, Refs, useCase, type Tone } from './common'
 
 const types: Record<NodeKind, [string, LucideIcon, string]> = {
-  bugcheck: ['停止码', Bug, 'coral'],
+  bugcheck: ['诊断码', Bug, 'coral'],
   exception: ['异常现场', Zap, 'amber'],
   thread: ['线程', Workflow, 'blue'],
   frame: ['栈帧', Layers, 'blue'],

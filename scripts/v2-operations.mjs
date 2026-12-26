@@ -9,6 +9,7 @@ import { after, test } from 'node:test'
 import { register } from 'tsx/esm/api'
 import { faultAccessFixture, powerFixture } from './v2-native-fixture.mjs'
 
+import { fixtureDump } from '../src/main/v2/lab-fixture.mjs'
 import { inPageFixture } from './v2-inpage-fixture.mjs'
 
 const unregister = register()
@@ -18,6 +19,7 @@ const { Collector, allowed } = await import('../src/main/v2/collector.ts')
 const { inspect } = await import('../src/main/v2/files.ts')
 const { newCase, addSample, Journal } = await import('../src/main/v2/journal.ts')
 const { ModelGateway } = await import('../src/main/v2/models/index.ts')
+const { buildReport, bugSummary } = await import('../src/main/v2/reports/index.ts')
 const { project } = await import('../src/main/v2/reports/projection.ts')
 const { current } = await import('../src/shared/v2/case.ts')
 const { pageFailure } = await import('../src/shared/v2/inpage.ts')
@@ -299,6 +301,70 @@ test('历史调入记录需保持原始状态、类别和现场一致，脱敏�
   const other = structuredClone(s)
   other.open.value.args[0]='0x12345678c0000006'
   assert.equal(pageFailure(other),undefined)
+})
+
+function diagnosticFixture(code, status) {
+  const data = fixtureDump({ code })
+  if (status) {
+    data.writeBigUInt64LE(status, 0x40)
+    data.fill(0, 0x50, 0x60)
+  } else data.fill(0, 0x40, 0x60)
+  return data
+}
+
+test('Live 专用码不可断言系统停止或从采样 CPU 栈提名驱动，保留原始现场和核对入口', async t => {
+  const { file, collector } = await scene(t, [0x141, 0x117, 0x161].map(c => diagnosticFixture(c)))
+  const j = current(file)
+  for (const s of file.samples) {
+    assert(s.stacks.some(st=>st.value.frames.some(f=>f.moduleId==='m1')))
+    const finding = j.findings.find(row=>row.target===s.id)
+    assert.match(finding.headline, /实时转储/)
+    assert.equal(finding.candidates.length, 0)
+    assert.doesNotMatch(finding.summary, /无法继续运行/)
+    const root = buildGraph(file,s.id,'detail').nodes.find(n=>n.kind==='bugcheck')
+    assert.match(root.subtitle, /实时转储/)
+    assert(root.refs.includes(s.open.ref))
+  }
+  for (const p of j.pairs) {
+    assert.equal(p.kind,'unknown')
+    assert.match(p.reason,/实时转储/)
+  }
+  const view=project(file)
+  assert.match(view.headline,/实时转储/)
+  assert.match(buildReport(file),/<h1>内核实时转储调查报告<\/h1>/)
+  assert.doesNotMatch(bugSummary(file), /内核崩溃调查|无法继续运行/)
+  assert.equal(view.samples[0].name,'VIDEO_ENGINE_TIMEOUT_DETECTED')
+  assert(view.samples.every(s=>s.facts.includes('实时转储') && !s.candidates.length))
+  const answer=await new Investigator(collector).ask({goal:'为什么蓝屏？',scope:'A',method:'local',strategy:'D3'},fresh())
+  assert.match(answer.answer,/实时转储/)
+  assert.equal(answer.actions,0)
+})
+
+test('存在双用途的诊断码不排除真实蓝屏，也不单凭采集栈归责',async t=>{
+  const {file} = await scene(t,[0x124,0x144,0x164].map(c=>diagnosticFixture(c)))
+  for(const finding of current(file).findings) {
+    assert.match(finding.summary,/实时转储/)
+    assert.doesNotMatch(finding.headline,/无法继续运行/)
+    assert.equal(finding.candidates.length,0)
+  }
+  assert.match(current(file).findings[0].summary,/WHEA/)
+})
+
+test('0x1E 的第一个参数是异常码，相同位置但不同异常不可忽略，零扩展与符号扩展可对齐', async t => {
+  const {file}=await scene(t,[0xffffffffc0000005n,0xffffffffc0000096n,0xc0000005n].map(v=>diagnosticFixture(0x1e,v)))
+  const [a,b,c]=file.samples
+  const j=current(file)
+  assert.equal(a.fault.value.ip,b.fault.value.ip)
+  assert.equal(b.fault.value.ip,c.fault.value.ip)
+  const diff=j.pairs.find(p=>p.left==='A'&&p.right==='B')
+  assert.equal(diff.kind,'unknown')
+  assert(diff.conflicts.includes('异常状态码不同'))
+  assert(diff.common.some(text=>text.includes('RVA')))
+  assert([a,b].every(s=>diff.refs.includes(s.open.ref)))
+  const same=j.pairs.find(p=>p.left==='A'&&p.right==='C')
+  assert.equal(same.kind,'similar')
+  assert(!same.conflicts.includes('异常状态码不同'))
+  assert.match(JSON.stringify(project(file)),/异常状态码不同/)
 })
 
 if (process.argv.includes('--public-cache')) {

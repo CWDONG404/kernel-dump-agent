@@ -47,7 +47,8 @@ const trials = [
   ['合成 · PnP 持锁.dmp', powerFixture('pnp')],
   ['合成 · 分块核验.dmp', Buffer.concat([native], 96 * 1024 * 1024)],
   ['合成 · 访问参数缺失.dmp', faultAccessFixture('short')],
-  ['合成 · 零地址执行.dmp', executeZeroFixture()]
+  ['合成 · 零地址执行.dmp', executeZeroFixture()],
+  ['合成 · 设备超时快照.dmp', fixtureDump({ code: 0x141 }).fill(0, 0x40, 0x60)]
 ].map(([name, data]) => {
   const path = join(root, name)
   writeFileSync(path, data, { flag: 'wx' })
@@ -927,6 +928,18 @@ async function check(d, scale) {
   assert.match(await page.locator('body').innerText(), /零地址执行/)
   await screen('graph-execute-zero')
   result('异常核验 · 有效的零地址执行和访问参数缺失分别呈现，均未推测调用方')
+  await key('Control+n')
+  await test('home').waitFor()
+  await drag([trials[10].path])
+  await d.waitForState((s) => s.file?.samples[0]?.open?.value.code === 0x141 && !s.task)
+  assert.match(await page.locator('.finding-header').innerText(), /实时转储/)
+  assert.equal(await page.locator('.candidate-title').count(), 0)
+  await screen('live-snapshot')
+  await test('report').click()
+  assert.match(await test('summary').innerText(), /内核实时转储调查/)
+  assert.doesNotMatch(await test('summary').innerText(), /内核崩溃调查|无法继续运行/)
+  await close()
+  result('实时转储专用码 · 0x141 未按蓝屏归责，缺陷摘要保留采集边界')
   await key('Control+n')
   await test('start-lab').click()
   const lab = await d.waitForState((s) => s.file?.lab === 'access-v1' && !s.task)

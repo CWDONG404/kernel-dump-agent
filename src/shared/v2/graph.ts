@@ -6,6 +6,7 @@ import {
 import type { NativeLocation, NativeModule, NativePowerLayer } from './native'
 import { activeSite, handoff, requestSites } from './handoff'
 import { accessModule, callbackModule, linkedThread, nullExecution, powerThreadVerified, targetLabel, threadLabel } from './operation'
+import { diagnostic } from './live'
 import { ioLimit, pageCheck } from './inpage'
 import { accessText, pdoText, threadText } from './scene'
 
@@ -110,11 +111,12 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
       return
     }
     const code = stopCode(open.code)
+    const diag = diagnostic(open.code)
     const startId = start.id
     const subtype = open.code === 0x9f ? Number(open.args[0]) : undefined
     const root = node(a, 'stop', 'bugcheck', 0, 0, a + ' · ' + code,
-      subtype === 3 ? '电源请求超时' : subtype === 4 ? 'PnP 同步超时' : BUGCHECK_NAMES[code.toLowerCase()] ?? '内核停止',
-      sourceNames[start.source] + ' 记录停止码 ' + code + '。停止条件不能单独用于责任归属。', 'fact', [start.id])
+      diag ? diag.kind==='live'?'实时转储':'实时或停止待核' : subtype === 3 ? '电源请求超时' : subtype === 4 ? 'PnP 同步超时' : BUGCHECK_NAMES[code.toLowerCase()] ?? '内核停止',
+      diag ? diag.name + '。' + diag.summary : sourceNames[start.source] + ' 记录停止码 ' + code + '。停止条件不能单独用于责任归属。', 'fact', [start.id])
     roots.set(a, root)
     const finding = judgment?.findings.find(f => f.target === a)
     const modules = new Map<string, NativeModule>()
