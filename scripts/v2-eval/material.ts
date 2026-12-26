@@ -149,6 +149,7 @@ export async function versions(native: boolean) {
       'vault',
       'planning',
       'reasoning',
+      'access-peer',
       'replay',
       'symbol-source/identity',
       'models/index',

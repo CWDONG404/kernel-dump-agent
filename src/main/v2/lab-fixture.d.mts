@@ -7,3 +7,4 @@ export function fixtureDump(options?: {
 }): Buffer
 
 export function faultAccessFixture(mode?: 'image' | 'null' | 'low' | 'alias' | 'conflict' | 'captured' | 'invalid' | 'short'): Buffer
+export function peerFixture(role: 'image' | 'null' | 'captured' | 'same-site' | 'relocated'): Buffer

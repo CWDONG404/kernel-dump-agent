@@ -68,3 +68,23 @@ export function faultAccessFixture(mode = 'captured') {
   }
   return data
 }
+
+// 三个选择题共用相同的两个对照，唯一区别是 A 的异常参数。B 中的内核特意重定位，
+// 使 A 的访问地址与 B 的指令地址数值不同。C 与 A 保留相同故障指令但时间不同。
+export function peerFixture(role) {
+  if (role === 'image' || role === 'null' || role === 'captured') return faultAccessFixture(role)
+  const data = faultAccessFixture('null')
+  function shift(offset, delta) {
+    data.writeBigUInt64LE(data.readBigUInt64LE(offset) + delta, offset)
+  }
+  if (role === 'same-site') {
+    shift(0xfa8, 10_000_000n)
+  } else if (role === 'relocated') {
+    shift(0xfa8, 20_000_000n)
+    for (const offset of [0x18, 0x20, 0x28, 0x80, 0x19038, 0x19040]) shift(offset, 0x300000000n)
+    for (const offset of [0x48, 0xf10, 0x17110, 0x348 + 0xf8, 0x17200 + 0xf8])
+      data.writeBigUInt64LE(0xfffff80410012000n, offset)
+    for (const offset of [0xf28, 0x17128]) data.writeBigUInt64LE(0xfffff80220403420n, offset)
+  } else throw new Error('未知的合成对照角色')
+  return data
+}

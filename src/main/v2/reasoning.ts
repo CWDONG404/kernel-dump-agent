@@ -7,16 +7,18 @@ import { activeSite, compareHandoff, compareTargets, handoff } from '../../share
 import { accessModule, canFaultDetails, canPowerDetails, linkedThread, powerThreadVerified, threadLabel } from '../../shared/v2/operation'
 import { compareFaultSites,exceptionFamily,folded,isSystemPath,moduleKey,otherThreadHit,resolveModule,subtype } from './judgment'
 import { driverQuestion, localFocus, namedReview, nextNamed } from './named'
+import { findPeer, peerQuestion } from './access-peer'
 
-export type Goal='compare'|'disprove'|'deeper'|'threads'|'symbols'|'release'|'handoff'|'explain'|'choose'|'participants'|'other'
+export type Goal='compare'|'disprove'|'deeper'|'threads'|'symbols'|'release'|'handoff'|'explain'|'choose'|'participants'|'peer'|'other'
 export const goals:Record<Goal,string>={
   compare:'比较共同故障机制',disprove:'寻找反例',deeper:'追加调查',threads:'复查相关线程',symbols:'评估符号与证据覆盖',
-  release:'核对新版本和复测',handoff:'评估研发交接缺口',explain:'解释现有判断',choose:'选择最有信息量的样本',
+  release:'核对新版本和复测',handoff:'评估研发交接缺口',explain:'解释现有判断',choose:'选择最有信息量的样本',peer:'按异常访问位置选择对照',
   participants:'梳理其他参与路径',other:'分析用户问题'
 }
 export function intent(text:string):Goal {
   // 文件名中的 Thread、Symbol 等不属于提问意图，也不能通过意图标签外发。
   text=driverQuestion(text)?.clean??text
+  if(peerQuestion(text))return 'peer'
   const patterns:[RegExp,Goal][]=[
     [/其他线程|线程|thread|并发|锁主|持锁|锁等待|工作队列/i,'threads'],
     [/反例|反证|推翻|排除|受害|质疑|提前破坏|反驳|证伪|相反|disprove|refut|victim|counterexam/i,'disprove'],
@@ -120,17 +122,23 @@ export function options(file:CaseFile,scope:AskScope,query:string,includeQuestio
 export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
   const goal=intent(turn.goal)
   const named=localFocus(file,turn.scope,turn.goal,turn.startVersion)
+  const peer=peerQuestion(turn.goal)
   const targetOnly=targetQuestion(goal,named?.clean??turn.goal)
-  if(!targetOnly&&!['disprove','threads','deeper','compare','symbols','participants'].includes(goal))return
+  if(!peer&&!targetOnly&&!['disprove','threads','deeper','compare','symbols','participants'].includes(goal))return
   const selected=inScope(file,turn.scope)
   const attempted=new Set(turn.steps.flatMap(st=>st.action?[actionKey(st.action)+'@'+st.action.sample]:[]))
   const candidates=options(file,turn.scope,turn.goal).filter(o=>{
     if(attempted.has(actionKey(o.action)+'@'+o.action.sample))return false
     const s=selected.find(s=>s.id===o.action.sample)!
     // 本地规则对完全重复的文件只补查一次，显式指定单个样本时仍可查询。
-    return !selected.some(t=>t.file.sha256&&s.file.sha256===t.file.sha256&&t.id<s.id)
+    return !!peer&&!named||!selected.some(t=>t.file.sha256&&s.file.sha256===t.file.sha256&&t.id<s.id)
   })
   if(named)return nextNamed(file,selected,named,goal,candidates,targetOnly)
+  if(peer){
+    const {next,purpose}=findPeer(file,selected,peer.id)
+    const choice=candidates.find(o=>o.action.op==='faultDetails'&&o.action.sample===next)
+    return choice&&purpose?{...choice,purpose}:undefined
+  }
   if(targetOnly)return candidates.find(o=>o.action.op==='faultDetails')
   const first=(group:Option['group'])=>candidates.find(o=>o.group===group)
   if(goal==='symbols'){
@@ -173,6 +181,11 @@ export function hypotheses(file:CaseFile,scope:AskScope,query='',start?:number):
   const samples=inScope(file,scope)
   const named=localFocus(file,scope,query,start)
   if(named)return namedReview(file,samples,named).hypotheses
+  const peer=peerQuestion(query)
+  if(peer){
+    const h=findPeer(file,samples,peer.id).hypothesis
+    if(h)result.push(h)
+  }
   for(const pair of pairsInScope(file,scope)) {
     if(pair.kind==='duplicate')continue
     const a=samples.find(s=>s.id===pair.left)!,b=samples.find(s=>s.id===pair.right)!
@@ -428,6 +441,7 @@ export function interpret(file:CaseFile,turn:Turn) {
   const text:string[]=[]
   const linked=goal==='compare'||goal==='disprove'||goal==='deeper'
   const named=localFocus(file,turn.scope,turn.goal,turn.startVersion)
+  const peer=peerQuestion(turn.goal)
   if(named){
     const review=namedReview(file,samples,named)
     text.push(...review.lines)
@@ -441,6 +455,12 @@ export function interpret(file:CaseFile,turn:Turn) {
       for(const s of samples)if(!s.symbolSnapshot)text.push(symbolChanges(file,s,refs,named.keys))
     }
     if(named.keys.length&&goal==='release')text.push('以下是样本范围内的复测，仍需单独核对点名模块的构建。',...releaseAnswer(file,turn,refs))
+  }else if(peer){
+    const result=findPeer(file,samples,peer.id)
+    text.push(...result.lines)
+    refs.push(...result.refs)
+    if(turn.method==='model'&&turn.calls&&file.grant?.fields.question===false)
+      text.push('对照建议由本机按指定起点核验。模型仅获问题类型，未收到问题原文和指定起点。')
   }else if(targetQuestion(goal,turn.goal)){
     for(const s of samples)text.push(s.id+' · '+targetAnswer(file,s,refs))
     text.push('访问目标与执行指令的位置要分开看。地址落入某一映像不能证明对象来源或损坏责任。')
