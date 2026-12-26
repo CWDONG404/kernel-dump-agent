@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 936 338" width="936" height="338" role="img" aria-labelledby="title desc">
+  <title id="title">调查范围、规划与追加取证</title>
+  <desc id="desc">案件先限定范围。主进程校验动作，调试工作进程读取现场。新证据可继续用于下一次规划，并用于复核判断。</desc>
+  <rect width="936" height="338" rx="15" fill="#191b24"/>
+  <g fill="none" stroke="#aaa3f0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M287 79h42m-7-6 7 6-7 6M599 79h42m-7-6 7 6-7 6M780 130v78m-6-7 6 7 6-7"/>
+    <path d="M649 259h-42m7-6-7 6 7 6M337 259h-42m7-6-7 6 7 6"/>
+    <path d="M468 208v-72m-6 7 6-7 6 7" stroke="#65d2bd"/>
+  </g>
+  <g font-family="Segoe UI,Microsoft YaHei UI,PingFang SC,Noto Sans CJK SC,sans-serif">
+    <text x="484" y="176" font-size="17" fill="#82e0cd">带着新增证据继续调查</text>
+    <g transform="translate(25 28)">
+      <rect x=".5" y=".5" width="261" height="101" fill="#232631" stroke="#474b61" rx="10"/>
+      <text x="18" y="41" font-size="17" font-family="Consolas,monospace" fill="#bcb2ff">01</text>
+      <text x="54" y="41" font-size="21" font-weight="600" fill="#f3f3fb">调查范围</text>
+      <text x="18" y="75" font-size="16" fill="#c3c6d6">问题、样本与发送授权</text>
+    </g>
+    <g transform="translate(337 28)">
+      <rect x=".5" y=".5" width="261" height="101" fill="#232631" stroke="#998af5" rx="10"/>
+      <text x="18" y="41" font-size="17" font-family="Consolas,monospace" fill="#bcb2ff">02</text>
+      <text x="54" y="41" font-size="21" font-weight="600" fill="#f3f3fb">选择下一步</text>
+      <text x="18" y="75" font-size="16" fill="#c3c6d6">本地规则或已授权的模型</text>
+    </g>
+    <g transform="translate(649 28)">
+      <rect x=".5" y=".5" width="261" height="101" fill="#232631" stroke="#474b61" rx="10"/>
+      <text x="18" y="41" font-size="17" font-family="Consolas,monospace" fill="#bcb2ff">03</text>
+      <text x="54" y="41" font-size="21" font-weight="600" fill="#f3f3fb">校验动作</text>
+      <text x="18" y="75" font-size="16" fill="#c3c6d6">只读工具、对象与剩余额度</text>
+    </g>
+    <g transform="translate(649 208)">
+      <rect x=".5" y=".5" width="261" height="101" fill="#232631" stroke="#474b61" rx="10"/>
+      <text x="18" y="41" font-size="17" font-family="Consolas,monospace" fill="#82e0cd">04</text>
+      <text x="54" y="41" font-size="21" font-weight="600" fill="#f3f3fb">读取故障现场</text>
+      <text x="18" y="75" font-size="16" fill="#c3c6d6">每份转储单独运行 DbgEng</text>
+    </g>
+    <g transform="translate(337 208)">
+      <rect x=".5" y=".5" width="261" height="101" fill="#232631" stroke="#489f95" rx="10"/>
+      <text x="18" y="41" font-size="17" font-family="Consolas,monospace" fill="#82e0cd">05</text>
+      <text x="54" y="41" font-size="21" font-weight="600" fill="#f3f3fb">记录证据</text>
+      <text x="18" y="75" font-size="16" fill="#c3c6d6">核对来源，编号并分块保存</text>
+    </g>
+    <g transform="translate(25 208)">
+      <rect x=".5" y=".5" width="261" height="101" fill="#232631" stroke="#474b61" rx="10"/>
+      <text x="18" y="41" font-size="17" font-family="Consolas,monospace" fill="#82e0cd">06</text>
+      <text x="54" y="41" font-size="21" font-weight="600" fill="#f3f3fb">复核判断</text>
+      <text x="18" y="75" font-size="16" fill="#c3c6d6">版本差异、图谱与交接报告</text>
+    </g>
+  </g>
+</svg>

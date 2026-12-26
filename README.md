@@ -3,7 +3,7 @@
   <h1>Kernel Dump Agent V2</h1>
   <p><strong>Windows 内核崩溃调查工作台</strong></p>
   <p>从一份转储定位现场，拿第二份验证假设，把能复核的证据交给研发。</p>
-  <p><code>Windows x64</code>　<code>DbgEng</code>　<code>本机优先</code>　<code>2.0.0-beta.1</code></p>
+  <p><code>Windows x64</code>　<code>DbgEng</code>　<code>Beta 1</code></p>
   <p><a href="docs/v2/usage.md">十分钟上手</a>　·　<a href="docs/v2/architecture.md">架构与源码</a>　·　<a href="docs/v2/verification.md">验收记录</a>　·　<a href="docs/v2/contributing.md">参与开发</a>　·　<a href="https://github.com/CWDONG404/kernel-dump-agent/tree/legacy/v1">V1 归档</a></p>
 </div>
 
@@ -15,7 +15,7 @@
 
 ## 先试一次，不需要 API Key
 
-已有验收包时，将 ZIP **完整解压到本机固定磁盘**，运行 `Kernel Dump Agent V2.exe`。也可在系统策略允许时使用按用户安装的 x64 安装器。当前为未签名测试版，安装包暂未在 GitHub 发布。遇到应用控制拦截请遵守组织策略。
+已有验收包时，将 ZIP **完整解压到本机固定磁盘**，运行 `Kernel Dump Agent V2.exe`。也可在系统策略允许时使用按用户安装的 x64 安装器。当前版本 `2.0.0-beta.1` 为未签名测试版，安装包暂未在 GitHub 发布。遇到应用控制拦截请遵守组织策略。
 
 1. 在开始页选 **两份对比 → 开始实读**。两份 `0x7E` 的故障指令都落在 `ExampleIO.sys` 同一偏移。
 2. 点 **补查访问目标**，再打开 **样本对比 → 仅显示差异**。A 写入内核映像范围，B 写入零地址。
@@ -83,16 +83,7 @@ npm.cmd run dev
 
 工作台先完成本机初查。随后可以在 **本地规则** 和授权模型之间选择。前者按已实现的调查规则取证，后者从主进程列出的可用动作中选择下一步。用户可限定全案、一对或单个样本，随时查看实际动作、返回内容、证据引用与停止原因。
 
-```mermaid
-flowchart LR
-  UI["调查工作台"] --> Case["案件与授权"]
-  Case --> Agent["本地规则 / 模型规划"]
-  Agent --> Guard["只读动作校验"]
-  Guard --> Engine["每份转储的 DbgEng 进程"]
-  Engine --> Log["分块证据与判断版本"]
-  Log -->|新证据| Agent
-  Log --> View["对比 · 图谱 · 报告"]
-```
+![从案件授权到只读补查。调试记录按样本持久化，新证据回到规划环节，满足条件时输出可复核的判断。](docs/images/v2-investigation.svg)
 
 - **有新问题时才补查。** 例如检查相关线程、对比电源操作或核对异常的下层 I/O 状态。已有记录也可按编号追问，例如「E008 第 2/3 帧是否在同一模块？」请以当前案件的编号为准。
 - **模型没有命令行入口。** 它提出假设、预期、动作编号与引用。主进程验证范围、目标、额度和编号后才执行。单次问题最多 3 次模型请求、8 项工具操作、90 秒，可能提前停止。
