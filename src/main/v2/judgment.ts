@@ -6,6 +6,7 @@ import {
 import type { NativeModule } from '../../shared/v2/native'
 
 export const folded=(n:string)=>n.toLowerCase().replace(/\.(sys|exe|dll)$/,'')
+export const moduleKey=(name:string)=>name.toLowerCase().split(/[\\/]/).at(-1)??''
 export const isSystemPath=(n:string)=>/^(nt|ntkrnlmp|ntoskrnl|hal|wdf01000|fltmgr|ndis|storport|pci|acpi|dxgkrnl|win32kfull|win32kbase|ntfs|tcpip|classpnp|usbhub3|ksecdd|verifier|kernelbase)$/.test(folded(n))
 export const exceptionFamily=(code:number)=>code===0x7e||code===0x1000007e
 export const faultFamily=(code:number)=>exceptionFamily(code)||[0xa,0xd1,0x3b,0x1e,0x50].includes(code)
@@ -82,12 +83,12 @@ export function describe(s:Sample):Finding {
         const m=resolveModule(s,layer.moduleId)
         if(!m) continue
         const isInIRP=rows.includes(layer)
-        const held=w?.state==='queued'&&w.owner&&folded(w.owner)===folded(m.name)
+        const held=w?.state==='queued'&&w.owner&&moduleKey(w.owner)===moduleKey(m.name)
         const why=held?'发送前队列记录与本机受阻请求相符。':isInIRP&&layer.current?'当前 IRP 栈位置关联该模块的设备。':
           isInIRP?'该设备出现在此请求的栈位置。':'设备栈包含该模块，请求是否经过该层仍待核实。'
         add(m,{role:isSystemPath(m.name)?'observer':isInIRP?'request':'participant',
           level:held||isInIRP&&layer.current?'linked':'limited',reason:why,
-          against:w?.state==='forwarded'&&w.owner&&folded(m.name)===folded(w.owner)?'交接记录反驳了请求留在本层的解释。':'栈位置不能说明谁应完成请求，调用方也可能正在等待下层。',
+          against:w?.state==='forwarded'&&w.owner&&moduleKey(m.name)===moduleKey(w.owner)?'交接记录反驳了请求留在本层的解释。':'栈位置不能说明谁应完成请求，调用方也可能正在等待下层。',
           next,refs:unique([s.power?.ref,held||w?.state==='forwarded'?s.waits?.ref:null])})
       }
     } else if(sub===4) {
@@ -138,9 +139,9 @@ export function describe(s:Sample):Finding {
       if(frame.mapping!=='unique'||candidates.length>=10) continue
       const m=resolveModule(s,frame.moduleId)
       add(m,{role:m&&isSystemPath(m.name)?'observer':'participant',level:'limited',
-        reason:(thread==='exception'?'异常现场':thread==='current'?'当前线程':'持锁线程')+'栈的第 '+frame.index+' 帧在此模块内。',
+        reason:(thread==='exception'?'异常现场':thread==='current'?'当前线程':subtype(s)===3?'请求关联线程':'持锁线程')+'栈的第 '+frame.index+' 帧在此模块内。',
         against:'栈帧仅表示调用路径的一部分，不能单独作为责任证据。',
-        next:'查清该帧与故障对象、请求或等待条件之间是否有直接联系。',refs:[stack.ref]})
+        next:'查清该帧与故障对象、请求或等待条件之间是否有直接联系。',refs:unique([stack.ref,s.threadRefs?.[thread],thread===s.power?.value.threadId?s.power.ref:undefined])})
     }
   }
   const ranks={direct:0,linked:1,conflict:2,limited:3}
@@ -170,9 +171,9 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
   const sameCode=code===b.open.value.code||exceptionFamily(code)&&exceptionFamily(b.open.value.code)
   if(sameCode) pair.common.push(left.code===right.code?left.code:'系统线程异常系列')
   else pair.conflicts.push(left.code+' 与 '+right.code+' 的停止机制不同，仍可能有共同上游')
-  const overlap=left.candidates.filter(c=>c.role!=='observer'&&right.candidates.some(r=>folded(r.name)===folded(c.name)))
+  const overlap=left.candidates.filter(c=>c.role!=='observer'&&right.candidates.some(r=>moduleKey(r.name)===moduleKey(c.name)))
   for(const c of overlap.slice(0,3)) {
-    const other=right.candidates.find(r=>folded(r.name)===folded(c.name))!
+    const other=right.candidates.find(r=>moduleKey(r.name)===moduleKey(c.name))!
     pair.common.push('路径中均有 '+c.name)
     pair.refs=unique([...pair.refs,...c.refs,...other.refs])
     if(c.version&&other.version&&c.version!==other.version) pair.conflicts.push(c.name+' 版本不同，不足以判断修复成败')
@@ -204,7 +205,7 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
         return {...pair,kind:'separate',reason:prefix+'同一阶段观察到不同的交接状态，反驳“都停在发送前”的解释。',
           next:'分开复现两条等待路径，仍需排查共同的上游时序。'}
       }
-      if(x.state==='queued'&&y.state==='queued'&&x.owner&&y.owner&&folded(x.owner)===folded(y.owner)&&overlap.some(c=>folded(c.name)===folded(x.owner!))){
+      if(x.state==='queued'&&y.state==='queued'&&x.owner&&y.owner&&moduleKey(x.owner)===moduleKey(y.owner)&&overlap.some(c=>moduleKey(c.name)===moduleKey(x.owner!))){
         pair.common.push('同一操作阶段的发送前队列依赖')
         return {...pair,kind:'joint',reason:prefix+'各自的请求都关联到相同过滤层的发送前队列，等待条件相符。',
           next:'优先合查，分别验证队列唤醒条件和修复后表现，暂不合并缺陷。'}
@@ -219,7 +220,7 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
     const m=resolveModule(a,x?.moduleId), n=resolveModule(b,y?.moduleId)
     if(!x||!y||!m||!n||x.mapping!=='unique'||y.mapping!=='unique') { pair.missing.push('存在未唯一映射的指令地址'); return pair }
     const sameBin=!!m.timestamp&&m.timestamp===n.timestamp&&m.size===n.size&&(!m.checksum||!n.checksum||m.checksum===n.checksum)&&(!m.pdbKey||!n.pdbKey||m.pdbKey===n.pdbKey)
-    const sameSite=!!x.rva&&x.rva===y.rva&&sameBin&&folded(m.name)===folded(n.name)
+    const sameSite=!!x.rva&&x.rva===y.rva&&sameBin&&moduleKey(m.name)===moduleKey(n.name)
     if(sameSite&&(!x.access||!y.access||x.access===y.access)&&(!exceptionFamily(code)||Number(BigInt(a.open.value.args[0]!)&0xffffffffn)===Number(BigInt(b.open.value.args[0]!)&0xffffffffn))){
       pair.common.push('模块映像标识相近，故障 RVA 一致')
       return {...pair,kind:'similar',reason:'故障位置相符。相同的访问点可能接收多种来源的异常对象。',next:'比较异常对象来源和上一层调用者，按相同复现条件交叉验证。'}
