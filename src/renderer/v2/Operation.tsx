@@ -1,5 +1,6 @@
 import { ScanSearch, ChevronRight, ArrowUpRight } from 'lucide-react'
 import { displayAddress, type Sample } from '../../shared/v2/case'
+import { failedPageAttempt, ioLimit, pageCheck } from '../../shared/v2/inpage'
 import { activeSite, requestSites } from '../../shared/v2/handoff'
 import type { NativePowerLayer } from '../../shared/v2/native'
 import {
@@ -52,15 +53,28 @@ function Check({ s, power = false }: { s: Sample; power?: boolean }) {
       </div>
     ) : null
   const pnp = s.power?.value.subtype === 4
+  const io = !power && pageCheck(s)
+  const attempt = io && failedPageAttempt(file, s)
   const action = power ? 'powerDetails' : 'faultDetails'
   return (
     <div className="check-more">
       <span>
-        {power
-          ? pnp
-            ? '读取持锁线程的调度状态。'
-            : '核实目标电源状态、完成例程与关联线程。'
-          : '检查访问目标的映像范围和保存情况。'}
+        {power ? (
+          pnp ? (
+            '读取持锁线程的调度状态。'
+          ) : (
+            '核实目标电源状态、完成例程与关联线程。'
+          )
+        ) : attempt ? (
+          <>
+            上次补查未能读全记录。
+            <Refs ids={[attempt.id]} />
+          </>
+        ) : io ? (
+          '读取第三个异常参数，核实调入失败的下层状态。'
+        ) : (
+          '检查访问目标的映像范围和保存情况。'
+        )}
       </span>
       <Button
         size="sm"
@@ -70,7 +84,15 @@ function Check({ s, power = false }: { s: Sample; power?: boolean }) {
         data-testid={'scene-' + action}
         onClick={() => send({ op: 'tool', action: { sample: s.id, op: action } })}
       >
-        {power ? (pnp ? '检查持锁线程' : '补查电源操作') : '核对访问目标'}
+        {power
+          ? pnp
+            ? '检查持锁线程'
+            : '补查电源操作'
+          : io
+            ? attempt
+              ? '重试核对下层状态'
+              : '核对下层 I/O 状态'
+            : '核对访问目标'}
       </Button>
     </div>
   )
@@ -202,6 +224,7 @@ export function AccessFacts({ s }: { s: Sample }) {
   const { modal } = useCase()
   const { range, access, page } = operationFacts(s)
   const check = accessText(s)
+  const io = pageCheck(s)
   if (check?.state === 'missing')
     return (
       <div data-testid="access-missing" className="inline wrap scene-check">
@@ -212,6 +235,22 @@ export function AccessFacts({ s }: { s: Sample }) {
     )
   return s.fault?.value.detailed ? (
     <div className="access-result" data-testid="access-result">
+      {io && (
+        <div className="inline wrap" data-testid="page-io-result">
+          <strong>下层 I/O</strong>
+          {io.result ? (
+            <>
+              <Hint tone="attention">{io.result.label}</Hint>
+              <span className="mono">
+                {io.result.name} · {io.result.code}
+              </span>
+            </>
+          ) : (
+            <Hint tone="attention">{io.text}</Hint>
+          )}
+          <Refs ids={[s.fault.ref]} />
+        </div>
+      )}
       <div className="inline wrap">
         <strong>访问目标</strong>
         {range && <Hint tone="info">{range}</Hint>}
@@ -225,7 +264,9 @@ export function AccessFacts({ s }: { s: Sample }) {
         <Refs ids={[s.fault.ref, access && s.moduleRefs[access.id]]} />
       </div>
       <p>
-        访问位置与执行指令的位置分开判断。目标落入某映像范围不能确定对象来源，转储中的可读性也不能证明崩溃时的访问权限。
+        {io
+          ? ioLimit + io.next
+          : '访问位置与执行指令的位置分开判断。目标落入某映像范围不能确定对象来源，转储中的可读性也不能证明崩溃时的访问权限。'}
       </p>
     </div>
   ) : (

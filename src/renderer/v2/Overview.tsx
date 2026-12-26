@@ -23,8 +23,15 @@ import {
 } from 'lucide-react'
 import { compareHandoff, handoff } from '../../shared/v2/handoff'
 import { framePosition, idDisplay, stackChoice, threadMatches } from '../../shared/v2/stack'
-import { canFaultDetails, nullExecution, powerThreadVerified, threadLabel } from '../../shared/v2/operation'
-import { peerPrompt } from '../../shared/v2/lab'
+import {
+  canFaultDetails,
+  isInPage,
+  nullExecution,
+  powerThreadVerified,
+  threadLabel
+} from '../../shared/v2/operation'
+import { pageCheck, failedPageAttempt } from '../../shared/v2/inpage'
+import { peerPrompt, pagePrompt, peerLab } from '../../shared/v2/lab'
 import { accessText, exceptionName, pdoText, pnpTimeout, threadText } from '../../shared/v2/scene'
 import { RequestLayer, AccessFacts, PowerFacts, operationFacts } from './Operation'
 import { argumentLabels } from '../../shared/bugcheck'
@@ -139,7 +146,10 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
           : 'attention'
   const sameStop = new Set(file.samples.map((s) => s.open?.value.code)).size === 1
   const lead = sameStop ? judgment?.findings[0] : undefined
-  const peers = file.lab && file.lab !== 'access-v1'
+  const peers = peerLab(file.lab)
+  const pendingIO = file.samples.some(
+    (s) => isInPage(s) && canFaultDetails(s) && !s.fault?.value.detailed && !failedPageAttempt(file, s)
+  )
   const directed = file.turns
     .findLast((t) => t.endVersion === judgment?.version && t.hypotheses.some((h) => h.position))
     ?.hypotheses.find((h) => h.position)?.position
@@ -183,25 +193,29 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
             size="sm"
             icon={ScanSearch}
             disabled={busy}
-            data-testid={peers ? 'peer-from-a' : undefined}
+            data-testid={peers ? 'peer-from-a' : pendingIO ? 'io-review' : undefined}
             onClick={() =>
               question(
                 peers
                   ? peerPrompt('A')
-                  : targets
-                    ? '请补查这两份转储的访问目标'
-                    : '请寻找能推翻这几次蓝屏属于同一缺陷的证据',
+                  : pendingIO
+                    ? pagePrompt
+                    : targets
+                      ? '请补查这两份转储的访问目标'
+                      : '请寻找能推翻这几次蓝屏属于同一缺陷的证据',
                 'all'
               )
             }
           >
             {peers
               ? '从 A 找对照'
-              : targets
-                ? '补查访问目标'
-                : file.samples.length > 2
-                  ? '全案寻找反例'
-                  : '寻找反例'}
+              : pendingIO
+                ? '核对下层 I/O 状态'
+                : targets
+                  ? '补查访问目标'
+                  : file.samples.length > 2
+                    ? '全案寻找反例'
+                    : '寻找反例'}
           </Button>
         )}
         <div className="grow" />
@@ -793,7 +807,8 @@ function SingleOverview({ row, s }: { row: Finding; s: Sample }) {
           {!file.replay &&
             file.samples.length >= 2 &&
             canFaultDetails(s) &&
-            file.samples.some((t) => t !== s && canFaultDetails(t)) && (
+            !isInPage(s) &&
+            file.samples.some((t) => t !== s && canFaultDetails(t) && !isInPage(t)) && (
               <Button
                 size="sm"
                 icon={ScanSearch}
@@ -909,6 +924,7 @@ export function Compare() {
     const fault = s.fault?.value
     const power = s.power?.value
     const facts = operationFacts(s)
+    const io = pageCheck(s)
     const normalized = fault?.module && fault?.rva ? fault.module + ' + ' + displayAddress(fault.rva) : undefined
     const image = lead?.moduleId ? s.modules.find((m) => m.id === lead.moduleId) : undefined
     const rows: [string, string | number | undefined, string | undefined][] = [
@@ -934,6 +950,8 @@ export function Compare() {
             : undefined,
         s.fault?.ref
       ],
+      ['下层 I/O 状态', io?.result?.label ?? (io ? '未核实' : undefined), s.fault?.ref],
+      ['下层状态码', io?.result?.code, s.fault?.ref],
       ['访问目标范围', facts.range, s.fault?.ref],
       ['目标映像', facts.access?.name, s.fault?.ref],
       ['目标字节', facts.page, s.fault?.ref],
@@ -1269,13 +1287,19 @@ export function Lab() {
                   <div className="inline">
                     <Badge id={e.target} />
                     <strong>{e.title}</strong>
-                    {newer ? <Hint>历史标注 · 后续见 {newer}</Hint> : mark && s ? (
+                    {newer ? (
+                      <Hint>历史标注 · 后续见 {newer}</Hint>
+                    ) : mark && s ? (
                       <Hint tone="attention">{s.symbolSnapshot ? '仅历史可见' : outcome(s)}</Hint>
                     ) : null}
                     <div className="grow" />
                     {mark && s && !newer && (
-                      <Button size="sm" disabled={busy} onClick={() => modal('manual', undefined, s.id)}
-                        data-testid={'review-handoff-' + s.id}>
+                      <Button
+                        size="sm"
+                        disabled={busy}
+                        onClick={() => modal('manual', undefined, s.id)}
+                        data-testid={'review-handoff-' + s.id}
+                      >
                         核对或撤回
                       </Button>
                     )}

@@ -14,7 +14,7 @@ import { Investigator, investigationInput, type Consent } from './agent'
 import { EnginePool } from './bridge'
 import { bindHandoff } from '../../shared/v2/handoff'
 import { canFaultDetails } from '../../shared/v2/operation'
-import { labIds, type LabId } from '../../shared/v2/lab'
+import { labIds, peerLab, type LabId } from '../../shared/v2/lab'
 import { createExercise } from './replay'
 import { createLab, rejectLabPath, removeLab, verifyLab } from './lab'
 import { hashFile, inspect, verifyStamp } from './files'
@@ -227,7 +227,7 @@ export class Workspace {
   private async startLab(signal:AbortSignal,scenario:LabId='access-v1'){
     if(!this.runtime)throw new Error('实读演练需要本机 DbgEng。'+(this.engineIssue??'调试引擎不可用。'))
     if(this.vault.temporary)throw new Error('实读演练需要本地历史可用，请先恢复安全存储或使用合成回放。')
-    this.progress({target:'all',label:'在本机生成'+(scenario==='access-v1'?'两':'三')+'份合成转储'})
+    this.progress({target:'all',label:'在本机生成'+(peerLab(scenario)?'三':'两')+'份合成转储'})
     const file=await createLab(this.dataDir,signal,scenario)
     try{
       signal.throwIfAborted()

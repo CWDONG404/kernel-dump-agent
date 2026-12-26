@@ -1,9 +1,9 @@
 // 仅在本仓自有合成 0x7E 上变更异常参数，不读取本机转储、内存或符号。
-import { faultAccessFixture } from '../src/main/v2/lab-fixture.mjs'
+import { faultAccessFixture, pageFixture } from '../src/main/v2/lab-fixture.mjs'
 
 export function inPageFixture(mode = 'timeout') {
+  if (mode === 'timeout' || mode === 'device') return pageFixture(mode)
   const status = new Map([
-    ['timeout', 0xc00000b5n], ['device', 0xffffffffc0000185n],
     ['disconnected', 0xc000009dn], ['absent', 0xc000000en],
     ['resources', 0xc000009an], ['other', 0xc0000001n],
     ['noncanonical', 0x12345678c00000b5n], ['success', 0n], ['warning', 0x80000001n]

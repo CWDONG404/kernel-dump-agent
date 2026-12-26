@@ -7,10 +7,12 @@ import { z } from 'zod'
 import type { CaseFile, FileInfo } from '../../shared/v2/case'
 import { hashFile, inspect, localTarget, verifyStamp } from './files'
 import { addSample, newCase } from './journal'
-import { peerFixture } from './lab-fixture.mjs'
+import { peerFixture, pageFixture } from './lab-fixture.mjs'
 import { labLabels, labSpecs, type LabId } from '../../shared/v2/lab'
 
 type Spec = ReturnType<typeof labSpecs>[number]
+const fixture = ({ mode }: Spec) =>
+  mode === 'timeout' || mode === 'device' ? pageFixture(mode) : peerFixture(mode)
 const changed = '实读演练的合成文件已变化或无法核验。已停止读取，请保留历史并重新开始演练。'
 const root = (dataDir: string) => resolve(dataDir, 'lab-samples')
 const folder = (dataDir: string, file: CaseFile) => join(root(dataDir), z.uuid().parse(file.id))
@@ -38,7 +40,7 @@ async function ensureDirectory(path: string, fresh: boolean) {
 
 async function generate(dir: string, spec: Spec): Promise<FileInfo> {
   const path = await localTarget(join(dir, spec.name), 'file-or-new')
-  const bytes = peerFixture(spec.mode)
+  const bytes = fixture(spec)
   const output = await open(path, 'wx', 0o600)
   let original: BigIntStats
   try {
@@ -56,7 +58,7 @@ async function generate(dir: string, spec: Spec): Promise<FileInfo> {
 // 不接受来自渲染层或历史记录的自定义路径、目标、内容或摘要。删除也必须通过同一套检查。
 async function verifyOwned(dir: string, spec: Spec, info: FileInfo, signal: AbortSignal) {
   const path = join(dir, spec.name)
-  const expected = peerFixture(spec.mode)
+  const expected = fixture(spec)
   if (
     info.lab !== spec.mode ||
     info.path !== path ||
@@ -94,7 +96,11 @@ export async function createLab(
   const samples = labSpecs(scenario)
   if (!samples.length) throw new Error(changed)
   const file = newCase(
-    scenario === 'access-v1' ? '实读演练 · 同一位置的两次访问异常' : '实读演练 · 三份转储' + labLabels[scenario]
+    scenario === 'access-v1'
+      ? '实读演练 · 同一位置的两次访问异常'
+      : scenario === 'page-io-v1'
+        ? '实读演练 · 同一位置的两次调入失败'
+        : '实读演练 · 三份转储' + labLabels[scenario]
   )
   file.lab = scenario
   const dir = folder(dataDir, file)

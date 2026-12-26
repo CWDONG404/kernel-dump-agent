@@ -69,6 +69,20 @@ export function faultAccessFixture(mode = 'captured') {
   return data
 }
 
+// 与故障指令、目标和上下文均相同的另一文件对照，只有第三槽不同。未使用实际转储。
+export function pageFixture(role) {
+  if (role !== 'timeout' && role !== 'device') throw new Error('未知的合成调入角色')
+  const data = faultAccessFixture('captured')
+  data.writeBigUInt64LE(0xffffffffc0000006n, 0x40)
+  for (const offset of [0xf00, 0x17100]) {
+    data.writeUInt32LE(0xc0000006, offset)
+    data.writeUInt32LE(3, offset + 0x18)
+    data.writeBigUInt64LE(0n, offset + 0x20)
+    data.writeBigUInt64LE(role === 'timeout' ? 0xc00000b5n : 0xffffffffc0000185n, offset + 0x30)
+  }
+  return data
+}
+
 // 三个选择题共用相同的两个对照，唯一区别是 A 的异常参数。B 中的内核特意重定位，
 // 使 A 的访问地址与 B 的指令地址数值不同。C 与 A 保留相同故障指令但时间不同。
 export function peerFixture(role) {

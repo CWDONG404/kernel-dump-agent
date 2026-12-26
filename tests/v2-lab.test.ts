@@ -29,6 +29,18 @@ async function temp(t: TestContext) {
   return dir
 }
 
+test('调入失败合成对照固定字节，文件与历史身份只能绑定当前演练', async t => {
+  const dir = await temp(t)
+  const file = await createLab(dir, fresh(), 'page-io-v1')
+  assert.deepEqual(file.samples.map(s=>s.file.sha256),[
+    '4aae7f2457214ed9ab8c76bab5fa251525a499a202cf5b5356273efb7301348a',
+    '32b1e26d3a9e1d605f65354a2ad85c0bf8e836272f62a49b9e80766e1cd7d3c2'
+  ])
+  await verifyLab(dir,file,fresh())
+  await assert.rejects(verifyLab(dir,{...file,lab:'access-v1'},fresh()),/停止/)
+  assert.equal(await removeLab(dir, file),true)
+})
+
 test('实读演练与旧版回归共用同一生成器，固定历史样本字节与顺序', async t => {
   const dir = await temp(t)
   assert.equal(digest(fixtureDump()), '486ade84496d5a3764bf5197ba97d2bc07a50b1729142594d8c278165de5dd0c')

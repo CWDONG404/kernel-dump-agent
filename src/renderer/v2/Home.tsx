@@ -17,7 +17,7 @@ import {
   Trash2
 } from 'lucide-react'
 import { handoffId, type IndexRow, type Replay } from '../../shared/v2/case'
-import { labIds, labLabels, type LabId } from '../../shared/v2/lab'
+import { labIds, labLabels, peerLab, type LabId } from '../../shared/v2/lab'
 import { Button, cn, DemoLabel, Hint, Note, stamp, useUI } from './common'
 
 // 切片示意只出现在导入页。单文件标记与分层视图共用相同的几何构造。
@@ -96,7 +96,8 @@ export function DemoLauncher({ compact = false }: { compact?: boolean }) {
   const { send, state } = useUI()
   const [branch, setBranch] = useState<Replay>('counterexample')
   const [scenario, setScenario] = useState<LabId>('access-v1')
-  const peers = scenario !== 'access-v1'
+  const peers = peerLab(scenario)
+  const pageIO = scenario === 'page-io-v1'
   return (
     <div className="exercises">
       <section className={cn('demo-launch', compact && 'compact')}>
@@ -120,7 +121,13 @@ export function DemoLauncher({ compact = false }: { compact?: boolean }) {
         </div>
         <div className="grow">
           <div className="inline wrap">
-            <h3>{peers ? '先查 A，下一份该查谁？' : '同一处崩溃，访问了什么？'}</h3>
+            <h3>
+              {pageIO
+                ? '同一条指令，为什么调入失败？'
+                : peers
+                  ? '先查 A，下一份该查谁？'
+                  : '同一处崩溃，访问了什么？'}
+            </h3>
             <Hint tone="ok">合成实读</Hint>
           </div>
           <p>
@@ -128,9 +135,11 @@ export function DemoLauncher({ compact = false }: { compact?: boolean }) {
               ? '需恢复本机调试引擎。'
               : state.temporary
                 ? '需恢复安全存储，临时会话可使用下方回放。'
-                : peers
-                  ? '本机生成三份 0x7E 转储。甲、乙、丙只改变 A 的访问目标。'
-                  : '本机生成两份 0x7E 转储，用 DbgEng 核对访问目标。'}
+                : pageIO
+                  ? '两份 0x7E 转储的访问目标也相同。用 DbgEng 复核下层状态。'
+                  : peers
+                    ? '本机生成三份 0x7E 转储。甲、乙、丙只改变 A 的访问目标。'
+                    : '本机生成两份 0x7E 转储，用 DbgEng 核对访问目标。'}
           </p>
         </div>
         <div className="inline demo-controls">

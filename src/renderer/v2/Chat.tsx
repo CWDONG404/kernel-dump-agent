@@ -33,7 +33,8 @@ import {
 } from '../../shared/v2/case'
 import { cn, Button, Dot, Field, Hint, hour, Note, Refs, Surface, Switch, useCase, when } from './common'
 import { useGrantWindow } from './Settings'
-import { peerPrompt } from '../../shared/v2/lab'
+import { isInPage } from '../../shared/v2/operation'
+import { peerPrompt, pagePrompt, peerLab } from '../../shared/v2/lab'
 export interface Prompt {
   goal: string
   scope?: AskScope
@@ -316,20 +317,23 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
   const candidate = current(file)
     ?.findings.find((f) => f.target === selectedSamples[0]?.id)
     ?.candidates.find((c) => c.role !== 'observer')
-  const peers = file.lab && file.lab !== 'access-v1'
+  const peers = peerLab(file.lab)
+  const pageIO = selectedSamples.some(isInPage)
   const questions = group
     ? [
         peers
           ? peerPrompt(selectedSamples[0]!.id)
-          : file.lab
-            ? '请补查这两份转储的访问目标'
-            : '这几次蓝屏是同一个问题吗？',
+          : pageIO
+            ? pagePrompt
+            : file.lab
+              ? '请补查这两份转储的访问目标'
+              : '这几次蓝屏是同一个问题吗？',
         '请寻找能够推翻共同缺陷的证据',
         '哪份样本最值得进一步分析？',
         '目前交给研发还缺什么证据？'
       ]
     : [
-        candidate ? '为什么优先检查这个驱动？' : '现在能确认哪些现场信息？',
+        pageIO ? pagePrompt : candidate ? '为什么优先检查这个驱动？' : '现在能确认哪些现场信息？',
         candidate ? '尝试推翻当前判断，它可能只是受害者吗？' : '目前交给研发还缺什么证据？',
         '继续检查其他线程',
         '当前符号能支持这个判断吗？'
@@ -444,7 +448,9 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
                   : group
                     ? peers
                       ? '本机合成实读。先核实一个访问目标，再从其余样本中寻找可以验证或反驳的位置。'
-                      : '已用本机 DbgEng 读取两份合成转储。选择下方问题，核对相同故障位置背后的访问差异。'
+                      : pageIO
+                        ? '本机合成实读。两份转储的指令和访问目标相同。检查异常记录的第三个参数，复核共同假设。'
+                        : '已用本机 DbgEng 读取两份合成转储。选择下方问题，核对相同故障位置背后的访问差异。'
                     : '当前只查样本 ' + selectedSamples[0]?.id + '。切换到全案可比较访问目标。'
                 : file.replay
                   ? '这是合成练习。试着追问交接状态，观察新证据如何改变判断。'
