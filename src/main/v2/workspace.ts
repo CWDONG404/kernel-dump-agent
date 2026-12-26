@@ -13,7 +13,9 @@ import { Collector, actionShape, errorText } from './collector'
 import { Investigator, investigationInput, type Consent } from './agent'
 import { EnginePool } from './bridge'
 import { bindHandoff } from '../../shared/v2/handoff'
+import { canFaultDetails } from '../../shared/v2/operation'
 import { createExercise } from './replay'
+import { createLab, rejectLabPath, removeLab, verifyLab } from './lab'
 import { hashFile, inspect, verifyStamp } from './files'
 import { describe, revise, subtype } from './judgment'
 import { importantModules, SymbolManagement } from './symbol-management'
@@ -25,6 +27,7 @@ const text=(max:number)=>z.string().trim().min(1).max(max)
 export const reportShape=z.strictObject({names:z.boolean().optional(),versions:z.boolean().optional(),notes:z.boolean().optional()})
 export const requestShape=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('demo'),branch:z.enum(['counterexample','similar','partial'])}),
+  z.strictObject({op:z.literal('labSample')}),
   z.strictObject({op:z.literal('pick'),append:z.boolean()}),
   z.strictObject({op:z.enum(['open','remove']),id}),
   z.strictObject({op:z.literal('rename'),title:text(80)}),
@@ -203,12 +206,30 @@ export class Workspace {
        bugSummary(file,ticket.options)!==ticket.summary)throw new Error('报告内容已变化，请重新预览')
     return ticket
   }
+  private async startLab(signal:AbortSignal){
+    if(!this.runtime)throw new Error('实读演练需要本机 DbgEng。'+(this.engineIssue??'调试引擎不可用。'))
+    if(this.vault.temporary)throw new Error('实读演练需要本地历史可用，请先恢复安全存储或使用合成回放。')
+    this.progress({target:'all',label:'在本机生成两份合成转储'})
+    const file=await createLab(this.dataDir,signal)
+    try{
+      signal.throwIfAborted()
+      this.create(file)
+    }catch(error){
+      await removeLab(this.dataDir,file)
+      throw error
+    }
+    await this.collector().initial(file.samples,signal)
+    const failed=file.samples.find(s=>s.status==='failed'||!canFaultDetails(s))
+    if(failed)throw new Error('实读演练未完成，样本 '+failed.id+' 未能通过 DbgEng 核实现场。'+(failed.error??'请检查本机引擎后重试。'))
+  }
   private async importFiles(paths:string[],append:boolean,signal:AbortSignal){
     const list=z.array(z.string().min(1).max(32767)).min(1).max(3).parse(paths)
     if(!this.runtime)throw new Error(this.engineIssue??'调试引擎不可用')
     const existing=append?this.active.file:null
     if(existing?.replay)throw new Error('教学材料与本机案件必须分开。请新建案件。')
+    if(existing?.lab)throw new Error('不能向实读演练追加其他转储，请新建案件。')
     if((existing?.samples.length??0)+list.length>3)throw new Error('当前案件不能超过三份样本')
+    for(const path of list)rejectLabPath(this.dataDir,path)
     const infos=await Promise.all(list.map(inspect))
     signal.throwIfAborted()
     if(!existing)this.create(newCase(infos[0]!.name.replace(/\.dmp$/i,'').slice(0,64)+(list.length>1?' · '+list.length+' 份转储':'')))
@@ -260,6 +281,7 @@ export class Workspace {
       return {ok:true,detail:'模型授权已撤销。已发送的请求无法撤回。'}
     }
     return this.busy('处理操作',async signal=>{
+      if(r.op==='labSample')return this.startLab(signal)
       if(r.op==='demo'){
         const file=createExercise(r.branch)
         this.create(file)
@@ -267,6 +289,7 @@ export class Workspace {
         return
       }
       if(r.op==='pick'){
+        if(r.append&&this.active.file.lab)throw new Error('不能向实读演练追加其他转储，请新建案件。')
         const paths=await this.host.choose('dump')
         if(paths.length)await this.importFiles(paths,r.append,signal)
         return
@@ -283,8 +306,11 @@ export class Workspace {
         return
       }
       if(r.op==='remove'){
+        const lab=this.history.items.some(row=>row.id===r.id&&row.lab)?this.vault.load(r.id):undefined
         if(this.journal?.file.id===r.id)this.switchTo()
         this.vault.remove(r.id)
+        if(lab)return {detail:await removeLab(this.dataDir,lab)?
+          '已移除实读演练及其两份合成转储。':'已移除演练历史。未能完整清理演练目录，变化或无法核验的文件会保留。'}
         return {detail:'已移除本地案件。原始文件、公共缓存和已导出的副本保持不变。'}
       }
       if(r.op==='enhance'){
@@ -330,6 +356,12 @@ export class Workspace {
         return {ref:entry.id,detail:'复测记录已保存'}
       }
       if(r.op==='manual')return {ref:this.manual(r.entry),detail:'已单独标记为人工补证'}
+      if(file.lab){
+        if(!['ask','tool','retry','reload','locate'].includes(r.op))
+          throw new Error('实读演练仅使用两份合成转储，不支持重新关联、添加外部符号或下载缓存。')
+        if(!this.runtime)throw new Error('实读演练需要本机 DbgEng，当前仅可查看历史。')
+        await verifyLab(this.dataDir,file,signal)
+      }
       const collector=this.collector()
       if(r.op==='ask'){
         await new Investigator(collector,{model:this.gateway,consent:this.consent,update:(turn,label)=>{
@@ -354,6 +386,7 @@ export class Workspace {
           if(!s.file.sha256)throw new Error('原件未保留完整指纹，请新建案件以避免错误关联')
           const [path]=await this.host.choose('relink')
           if(!path)return
+          rejectLabPath(this.dataDir,path)
           const data=await inspect(path)
           data.sha256=s.file.sha256
           await hashFile(data,signal,(done)=>this.progress({target:s.id,label:'核对新位置的文件内容',done,total:data.bytes}))

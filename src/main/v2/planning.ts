@@ -179,7 +179,7 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
     sample:st.sample,op:st.action!.op,refs:st.refs.filter(id=>refs.has(id)),source:st.source
   }))
   const input={
-    goal:goals[intent(turn.goal)],question:fields.question?turn.goal:undefined,source:file.replay?'synthetic':'local',
+    goal:goals[intent(turn.goal)],question:fields.question?turn.goal:undefined,source:file.replay||file.lab?'synthetic':'local',
     samples:facts,pairs:pairRows,history,recent,
     limits:{requestsIncludingThis:3-turn.calls,actions:remaining,choose:turn.strategy==='B+'?1:remaining},choices
   }

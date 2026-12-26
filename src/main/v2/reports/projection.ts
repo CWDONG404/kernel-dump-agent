@@ -277,6 +277,7 @@ export function project(file: CaseFile, options: ReportOptions = {}) {
     actions: numberText(turn.actions), challenged: turn.hypotheses.filter(x => x.verdict === 'challenged').length,
     refs: refs(...turn.refs, ...turn.hypotheses.flatMap(x => x.against))
   }))
+  const lab = !!file.lab || file.samples.some(s => !!s.file.lab)
   const replay = !!file.replay || file.evidence.some(e => e.source === 'replay')
     || file.samples.some(s => s.waits?.value.origin === 'replay')
   const headline = !latest ? '尚未形成调查判断'
@@ -290,7 +291,7 @@ export function project(file: CaseFile, options: ReportOptions = {}) {
     : latest.findings.some(f => f.level === 'linked') ? '已有现场线索，责任归属待查'
     : '现场证据有限，暂缓归属判断'
   return {
-    expose, replay, headline, samples, pairs, versions, turns, experiments, evidence: rows,
+    expose, replay, lab, headline, samples, pairs, versions, turns, experiments, evidence: rows,
     version: numberText(latest?.version), incomplete: rows.filter(e => e.tone !== 'ok').length
   }
 }

@@ -11,6 +11,7 @@ const tag = (value: string, tone: Tone = 'neutral') => '<span class="tag ' + ton
 const small = (value: string) => value ? '<small>' + escape(value) + '</small>' : ''
 const caveat = '候选只表示调查优先级和现场角色。故障位置、请求经过或模块共现，均不足以单独确认根因。'
 const synthetic = '含合成回放材料，仅供演示和流程验证，不得作为真实故障结论。'
+const labNotice = '实读演练 · 合成转储由本机生成，供 DbgEng 读取。模块和故障均为虚构，不可用于真实故障归因。'
 const reproduction = '未到达目标路径或结果缺失不能计作通过。单次未复现不足以证明修复有效。'
 const noteRisk = '包含人工填写的复测版本、场景及备注，可能带有敏感信息。请在转发前逐项核对。'
 
@@ -123,7 +124,7 @@ export function buildReport(file: CaseFile, options?: ReportOptions): string {
   const metrics = [['样本', view.samples.length], ['证据记录', view.evidence.length],
     ['覆盖不完整', view.incomplete], ['复测组', view.experiments.length]]
     .map(([name, n]) => '<div><dt>' + name + '</dt><dd><b>' + n + '</b></dd></div>').join('')
-  const alerts = [view.replay ? synthetic : '', view.expose.notes ? noteRisk : ''].filter(Boolean)
+  const alerts = [view.lab ? labNotice : '', view.replay ? synthetic : '', view.expose.notes ? noteRisk : ''].filter(Boolean)
     .map(s => '<p class="callout warning">' + s + '</p>').join('')
   const lead = view.pairs[0]
   const detail = lead?.observation && lead.observationRefs.ids.length
@@ -138,7 +139,7 @@ export function buildReport(file: CaseFile, options?: ReportOptions): string {
 <meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="format-detection" content="telephone=no,address=no,email=no">
-<title>${view.replay ? '合成回放 · ' : ''}内核崩溃调查报告</title>
+<title>${view.lab ? '实读演练 · 合成转储 · ' : view.replay ? '合成回放 · ' : ''}内核崩溃调查报告</title>
 <style>${style}</style>
 </head>
 <body>
@@ -167,6 +168,7 @@ function cite(refs: References) {
 export function bugSummary(file: CaseFile, options?: ReportOptions): string {
   const view = project(file, options)
   const lines = [
+    view.lab ? '【实读演练】本机生成的合成转储，模块和故障均为虚构，不可用于真实故障归因。' : '',
     view.replay ? '【合成回放】' + synthetic : '',
     '内核崩溃调查' + (view.version === '—' ? '' : ' v' + view.version) + ' · ' + view.headline,
     visibility(view), view.expose.notes ? noteRisk : ''

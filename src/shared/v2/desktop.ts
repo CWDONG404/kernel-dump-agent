@@ -7,6 +7,7 @@ export type InvestigationInput={scope:AskScope;goal:string;method:'local'|'model
 export type TrialInput=Omit<Experiment,'id'|'ref'|'at'>
 export type Request =
   | {op:'demo';branch:Replay}
+  | {op:'labSample'}
   | {op:'pick';append:boolean}
   | {op:'open'|'remove';id:string}
   | {op:'rename';title:string}

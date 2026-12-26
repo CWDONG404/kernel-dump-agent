@@ -39,6 +39,7 @@ export interface Evidence {
   replaces?:string
 }
 export interface FileInfo {
+  lab?:'image'|'null'
   path:string
   name:string
   bytes:number
@@ -257,6 +258,7 @@ export interface CaseFile {
   turns:Turn[]
   experiments:Experiment[]
   replay?:Replay
+  lab?:'access-v1'
   grant?:Grant
   sends:SendRecord[]
   notices:string[]
@@ -266,6 +268,7 @@ export interface IndexRow {
   title:string
   updated:string
   replay?:Replay
+  lab?:'access-v1'
   codes:string[]
   count:number
   version:number

@@ -9,13 +9,15 @@ export function newCase(title:string,replay?:Replay):CaseFile {
 
 export function summary(file:CaseFile):IndexRow {
   const judgment=current(file)
-  return {id:file.id,title:file.title,updated:file.updated,replay:file.replay,codes:file.samples.map(s=>s.open?stopCode(s.open.value.code):'—'),
-    count:file.samples.length,version:judgment?.version??0,summary:judgment?.findings[0]?.headline??'尚未完成初查'}
+  return {id:file.id,title:file.title,updated:file.updated,replay:file.replay,lab:file.lab,codes:file.samples.map(s=>s.open?stopCode(s.open.value.code):'—'),
+    count:file.samples.length,version:judgment?.version??0,summary:(file.lab?'实读演练 · 合成转储 · ':'')+(judgment?.findings[0]?.headline??'尚未完成初查')}
 }
 
 export function addSample(file:CaseFile,info:FileInfo) {
   const id=targets.find(x=>!file.samples.some(s=>s.id===x))
   if(!id)throw new Error('每案最多调查三份样本')
+  if(file.lab ? file.replay||id==='C'||info.lab!==(id==='A'?'image':'null') : info.lab)
+    throw new Error('实读演练只允许本机生成的两份合成转储，不能混入其他样本。')
   const sample:Sample={id,file:info,epoch:1,status:'opening',modules:[],moduleRefs:{},stacks:[],symbols:[],lookups:[],roots:[],publicSymbols:false,actions:{}}
   file.samples.push(sample)
   // 新样本无论是否位于已有 scope 都不得静默继承案件外发授权。
