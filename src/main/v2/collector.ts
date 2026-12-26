@@ -7,7 +7,8 @@ import { Journal, requireSample } from './journal'
 import { contextFamily, faultFamily, revise, subtype } from './judgment'
 import { exerciseOpen, exerciseRead, exerciseWait } from './replay'
 import { bindHandoff, requestSites } from '../../shared/v2/handoff'
-import { canFaultDetails, canPowerDetails, mappedModule, targetLabel, threadLabel } from '../../shared/v2/operation'
+import { accessStatus, canFaultDetails, canPowerDetails, mappedModule, nullExecution, pdoCheck,
+  powerThreadVerified, targetLabel, threadLabel } from '../../shared/v2/operation'
 
 export type Progress = (state:Omit<Activity,'at'>,save?:boolean)=>void
 const moduleId=z.string().regex(/^m\d{1,6}$/)
@@ -72,12 +73,17 @@ function outline<R extends NativeOp>(reply:NativeResult<R>) {
     case 'power':{
       const o=d as NativeData['power'],layer=o.layers.find(l=>l.current)
       const label=layer&&targetLabel(layer),state=threadLabel(o.threadState,o.threadWaitReason)
-      return [o.subtype===3?'IRP '+displayAddress(o.irp)+' · '+o.layers.length+' 个请求栈位置 · '+o.devices.length+' 个设备':'持锁线程 '+displayAddress(o.blockedThread),
+      const chain=o.pdoCheck&&({matched:'PDO 链可见活动设备',not_seen:'PDO 链末端前未见活动设备',
+        incomplete:'PDO 链未能完整遍历',unknown:'未核实 PDO 关联'} as const)[o.pdoCheck]
+      return [o.subtype===3?'IRP '+displayAddress(o.irp)+' · '+o.layers.length+' 个请求栈位置 · '+o.devices.length+' 条设备记录':
+        (o.threadObject==='verified'?'已核验持锁线程 ':'第 3 参数 ')+displayAddress(o.blockedThread),chain,
         label&&'请求目标 '+label,layer?.completionModuleId&&'完成回调映射 '+layer.completionModuleId,state].filter(Boolean).join(' · ')
     }
     case 'fault':{
       const o=d as NativeData['fault']
       return displayAddress(o.ip)+' · '+(o.mapping==='unique'&&o.module?o.module:'未唯一映射')+
+        (o.nullExecution?' · 零地址执行':o.accessStatus==='missing_parameters'?' · 访问参数不足':
+          o.accessStatus==='unknown_operation'?' · 操作类型未知':'')+
         (o.contextIP==='mismatch'||o.exceptionRecord==='mismatch'?' · 现场冲突':'')+
         (o.detailed?' · 访问目标 '+displayAddress(o.accessAddress)+' · '+(o.targetModuleId??'没有唯一模块映射')+
           (o.targetPage==='captured'?' · 目标处一字节可读':o.targetPage==='unavailable'?' · 目标字节不可读':' · 未读目标字节'):'')
@@ -159,6 +165,33 @@ function checkSchedule(p:NativeData['power'],rows:NativeThreads['threads']) {
   if(p.threadState!==row.state||row.state===5&&p.threadWaitReason!==undefined&&
     row.waitReason!==undefined&&p.threadWaitReason!==row.waitReason)
     throw new ThreadBindingError('同一线程对象的调度状态或等待原因与既有记录冲突，未采纳')
+}
+
+function checkPowerScene(s:Sample,value:NativeData['power'],item:Evidence) {
+  if(value.subtype!==subtype(s))throw new ThreadBindingError('电源现场的子类型与停止参数不一致')
+  if(value.threadObject!==undefined){
+    if((value.threadObject==='verified')!==!!value.threadId||
+      value.threadId&&!powerThreadVerified(s,value)||
+      !value.threadId&&(value.threadState!==undefined||value.threadWaitReason!==undefined)||
+      value.subtype===4&&(!value.blockedThread||BigInt(value.blockedThread)!==BigInt(s.open!.value.args[2]!)))
+      throw new ThreadBindingError('线程对象核验与停止参数、线程编号或状态不一致，未采纳')
+    if(value.threadObject==='unavailable'||value.subtype===4&&value.threadObject!=='verified')item.coverage='partial'
+  }
+  if(value.pdoCheck!==undefined) {
+    if(value.subtype!==3||pdoCheck(s,value)!==value.pdoCheck)
+      throw new ModuleBindingError('PDO 核验与停止参数、活动 IRP 设备或附加链不一致，未采纳')
+    if(value.pdoCheck!=='matched')item.coverage='partial'
+  }
+}
+
+function checkFaultScene(s:Sample,value:NativeData['fault'],item:Evidence) {
+  if((value.nullExecution||BigInt(value.ip)===0n)&&!nullExecution(s,value))
+    throw new ModuleBindingError('零地址执行与停止参数、异常记录或保存的控制上下文不一致，未采纳')
+  const status=accessStatus(s,value)
+  if(value.accessStatus!==undefined&&(value.accessStatus!==status||status!=='verified'&&
+    (value.access!==undefined||value.accessAddress!==undefined||value.detailed)))
+    throw new ModuleBindingError('访问类型或目标与已核验的异常记录不一致，未采纳')
+  if(value.nullExecution||status&&status!=='verified')item.coverage='partial'
 }
 
 function checkPowerDetails(s:Sample,value:NativeData['power']) {
@@ -271,7 +304,13 @@ function putThreads(s:Sample,o:NativeThreads,item:Evidence,query?:Query) {
   for(const t of rows)(s.threadRefs??={})[t.id]=item.id
   s.threadInstance=item.instance
   s.threads={ref:item.id,value:{...o,offset:0,threads}}
-  if(s.power&&p&&rebound&&!p.threadId)s.power={ref:s.power.ref,value:{...p,threadId:rebound}}
+  if(s.power&&p&&rebound&&!p.threadId) {
+    const candidate={...p,threadId:rebound}
+    // 旧版 /3 从已读 IRP 的请求关联地址恢复临时 ID，仅供点查；不会继承类型核验或持锁职责。
+    const legacyRequest=p.subtype===3&&p.threadObject===undefined&&!!addressKey(p.irp)&&
+      addressKey(p.irp)===addressKey(s.open?.value.args[3])
+    if(legacyRequest||powerThreadVerified(s,candidate))s.power={ref:s.power.ref,value:candidate}
+  }
 }
 function assign(s:Sample,d:NativeResult,item:Evidence,command?:Query) {
   if(!d.ok)return
@@ -286,7 +325,6 @@ function assign(s:Sample,d:NativeResult,item:Evidence,command?:Query) {
     }
     case 'power':{
       const value={...d.data as NativeData['power']}
-      if(command?.op==='power'&&command.detail==='operation')checkPowerDetails(s,value)
       if(value.threadId) {
         const address=powerAddress(value)
         const id=qualify(s,value.threadId)
@@ -295,13 +333,16 @@ function assign(s:Sample,d:NativeResult,item:Evidence,command?:Query) {
           throw new ThreadBindingError('电源请求的线程编号与对象地址不一致')
         }
         value.threadId=id
-        s.threadInstance=item.instance
       }
+      checkPowerScene(s,value,item)
+      if(command?.op==='power'&&command.detail==='operation')checkPowerDetails(s,value)
+      if(value.threadId)s.threadInstance=item.instance
       s.power={ref,value}
       break
     }
     case 'fault':{
       const value=d.data as NativeData['fault']
+      checkFaultScene(s,value,item)
       if(command?.op==='fault'&&command.detail==='operation')checkFaultDetails(s,value)
       s.fault={ref,value}
       break

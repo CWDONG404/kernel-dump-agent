@@ -19,7 +19,11 @@ void Session::Power(Result& result, bool detailed) {
         data.Address("pdo", args_[1]);
         data.Address("irp", args_[3]);
     }
+    const char* threadObject = "not_checked";
+    const char* pdoCheck = "unknown";
     auto finish = [&] {
+        data.Text("threadObject", threadObject);
+        if (!pnp) data.Text("pdoCheck", pdoCheck);
         data.Raw("layers", Array(layers));
         data.Raw("devices", Array(devices));
     };
@@ -80,7 +84,8 @@ void Session::Power(Result& result, bool detailed) {
         ULONG64 current{};
         const bool isCurrent = system_->GetCurrentThreadDataOffset(&current) == S_OK && current == address;
         auto id = AddThread(address, 0, nt, isCurrent);
-        if (id.empty()) result.Partial("参数指向的线程对象不可读或不符合当前内核类型。");
+        threadObject = id.empty() ? "unavailable" : "verified";
+        if (id.empty()) result.Partial("未能核验并登记参数所指的线程对象，不能借用当前线程。");
         else {
             data.Text("threadId", id);
             if (!detailed) return;
@@ -236,6 +241,7 @@ void Session::Power(Result& result, bool detailed) {
     // 设备的附加顺序和请求经过的槽是两套独立事实，不能跨链补齐。
     ULONG64 address = args_[1];
     std::set<ULONG64> visited;
+    bool corroborated = false;
     if (!address) result.Partial("未提供 PDO 指针。");
     while (address) {
         if (devices.size() >= 64 || !visited.insert(address).second) {
@@ -244,8 +250,10 @@ void Session::Power(Result& result, bool detailed) {
         }
         Object layer;
         layer.Number("index", devices.size());
-        layer.Flag("current", address == activeDevice);
-        bool mapped = describe(layer, address);
+        const bool mapped = describe(layer, address);
+        const bool match = mapped && address == activeDevice;
+        if (match) corroborated = true;
+        layer.Flag("current", match);
         devices.push_back(layer.Json());
         if (!mapped) {
             result.Partial("PDO 或附加设备链无法完整核验。");
@@ -258,7 +266,16 @@ void Session::Power(Result& result, bool detailed) {
         }
         address = next;
     }
-    if (activeDevice && !visited.contains(activeDevice)) result.Partial("未能从 PDO 附加链交叉核对当前 IRP 设备。");
+    if (activeDevice) {
+        if (corroborated) pdoCheck = "matched";
+        else if (args_[1] && !address) {
+            pdoCheck = "not_seen";
+            result.Partial("PDO 附加链已遍历至末端，未见当前 IRP 槽的设备对象。");
+        } else {
+            pdoCheck = "incomplete";
+            result.Partial("PDO 附加链未能完整遍历，无法交叉核对当前 IRP 设备。");
+        }
+    }
     finish();
 }
 

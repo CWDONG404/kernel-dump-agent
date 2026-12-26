@@ -9,7 +9,7 @@ import { after, test } from 'node:test'
 import { register } from 'tsx/esm/api'
 
 import { fixtureDump, windowsFixture } from './fixture-dump.mjs'
-import { buildExample, dumpWithImage, environment, faultAccessFixture, powerFixture } from './v2-native-fixture.mjs'
+import { buildExample, dumpWithImage, environment, executeZeroFixture, faultAccessFixture, powerFixture } from './v2-native-fixture.mjs'
 
 const publicTests = process.argv.includes('--public-cache')
 const noDia = process.argv.includes('--no-dia')
@@ -141,6 +141,46 @@ test('0x7E 追加访问目标核验，区分缺页、已保存字节、非映像
   success(valid)
 })
 
+test('0x7E 异常位置匹配时仍要标记 AV 参数缺失或操作码异常', () => {
+  for (const [mode, expected] of [['short', 'missing_parameters'], ['invalid', 'unknown_operation']]) {
+    const [, base, detail] = session(faultAccessFixture(mode), open, fault, target, close)
+    const f = success(base)
+    assert.equal(f.moduleId, 'm1')
+    assert.equal(f.exceptionRecord, 'match')
+    assert.equal(f.contextIP, 'match')
+    assert.equal(base.complete, false, JSON.stringify(f))
+    assert.equal(f.accessStatus, expected)
+    assert.equal(f.access, undefined)
+    assert.equal(f.accessAddress, undefined)
+    denied(detail)
+  }
+})
+
+test('0x7E 零地址执行必须有控制上下文和异常记录双重印证，不能借用当前线程', () => {
+  for (const mode of ['zero', 'alias']) {
+    const [, base, detail, saved, current] = session(executeZeroFixture(mode), open, fault, target, exception, stack, close)
+    for (const item of [base, detail]) {
+      const f = success(item)
+      assert.equal(item.complete, false)
+      assert.equal(f.nullExecution, true)
+      assert.equal(f.accessStatus, 'verified')
+      assert.equal(f.access, 'execute')
+      assert.deepEqual([f.ip, f.accessAddress, f.exceptionAddress, f.savedIP].map(BigInt), Array(4).fill(0n))
+      assert.equal(f.mapping, 'missing')
+      assert.equal(f.moduleId, undefined)
+    }
+    assert.equal(detail.data.targetClass, 'zero')
+    assert.equal(detail.data.targetPage, 'not_checked')
+    denied(saved)
+    assert.equal(success(current).frames[0].moduleId, 'm1')
+  }
+  for (const mode of ['write', 'address', 'target', 'short', 'rip', 'flags', 'rsp', 'record', 'status']) {
+    const [, base, detail] = session(executeZeroFixture(mode), open, fault, target, close)
+    denied(base)
+    denied(detail)
+  }
+})
+
 test('单进程持续调查和模块分页，保留 64 位值以及冲突证据', () => {
   const [start, first, second, single, event, saved, end] = session(fixtureDump(),
     open, { ...modules, limit: '1' }, { ...modules, offset: '1' }, { ...modules, moduleId: 'm1' }, fault, exception, close)
@@ -234,6 +274,9 @@ test('缺少内核 PDB 时只核验 9F 参数的起始字节，不据此解析�
     assert.match(base.reason, /起始字节/)
     assert.equal(base.data.triageVerified, undefined)
     assert.equal(base.data.threadState, undefined)
+    assert.equal(base.data.threadObject, 'not_checked')
+    assert.equal(base.data.threadId, undefined)
+    if (mode === 'power') assert.equal(base.data.pdoCheck, 'unknown')
     assert.deepEqual(base.data.layers, [])
     assert.deepEqual(base.data.devices, [])
     denied(deniedOperation)
@@ -399,7 +442,7 @@ test('自有 PE/PDB 的未命中、错误身份、符号重载、导出、类型
   }
 })
 
-test('真实 DbgEng 与采集器联动，复核延迟加载、重开后按需恢复、动作与维护分账', async () => {
+test('真实 DbgEng 与采集器联动，复核延迟加载、重开后按需恢复、动作与维护分账', async t => {
   const unregister = register()
   const { EnginePool } = await import('../src/main/v2/bridge.ts')
   const { Collector } = await import('../src/main/v2/collector.ts')
@@ -411,6 +454,75 @@ test('真实 DbgEng 与采集器联动，复核延迟加载、重开后按需恢
   try {
     assert.deepEqual(await Promise.all([gate.check(dir, 'directory'), gate.check(dir, 'file'),
       gate.check(workspace, 'directory')]), [true, false, true])
+    const { describe } = await import('../src/main/v2/judgment.ts')
+    const { powerThreadAddressMatch, powerThreadVerified } = await import('../src/shared/v2/operation.ts')
+    async function examine(scenes, symbols) {
+      const record = newCase('现场证据核验')
+      const collector = new Collector(new Journal(record), { pool })
+      const signal = new AbortController().signal
+      for (const [name, bytes] of Object.entries(scenes)) {
+        const path = join(dir, name + '.dmp')
+        writeFileSync(path, bytes)
+        const added = addSample(record, await inspect(path))
+        if (symbols) added.roots = [symbols]
+      }
+      await collector.initial(record.samples, signal)
+      for (const s of record.samples) {
+        assert.ok(s.open, s.error)
+        assert.equal(s.moduleCoverage, 'complete', s.error)
+        if (symbols) await collector.resymbol(s, ['m0'], signal, '核验 22621.382 公开类型')
+      }
+      return { record, collector, signal }
+    }
+    await t.test('无 PDB 的 PnP 同址只算同址，访问违规缺参和零执行均保留部分证据', async () => {
+      const { record, collector, signal } = await examine({
+        'no-types': powerFixture('pnp'), 'short-av': faultAccessFixture('short'), 'execute-zero': executeZeroFixture()
+      })
+      const [holder, malformed, zero] = record.samples
+      await collector.run({ sample: holder.id, op: 'threads' }, '比对调试器线程与参数', signal)
+      const match = powerThreadAddressMatch(holder)
+      assert.ok(match?.row.current)
+      assert.equal(holder.power.value.threadObject, 'not_checked')
+      assert.equal(holder.power.value.threadId, undefined)
+      assert.equal(powerThreadVerified(holder), false)
+      assert.equal(describe(holder).level, 'limited')
+      assert.ok(match.refs.every(ref => describe(holder).refs.includes(ref)))
+      assert.deepEqual(describe(holder).candidates, [])
+      assert.match(describe(malformed).gaps.join(' '), /访问违规.*缺少/)
+      assert.equal(malformed.fault.value.accessStatus, 'missing_parameters')
+      assert.match(describe(zero).summary, /零地址执行/)
+      assert.deepEqual(describe(zero).candidates, [])
+      for (const s of [malformed, zero]) {
+        assert.equal(record.evidence.find(e => e.id === s.fault.ref).coverage, 'partial')
+      }
+      await collector.run({ sample: zero.id, op: 'faultDetails' }, '核对零执行目标', signal)
+      assert.equal(zero.fault.value.targetClass, 'zero')
+      assert.equal(zero.fault.value.targetPage, 'not_checked')
+      pool.close()
+    })
+    if (publicTests) await t.test('已核验 PDB 后仍拒绝错误类型的持锁线程，正常线程和链末端未见可区分', async () => {
+      const wrong = powerFixture('pnp', legacy)
+      wrong[0x17800] = 3
+      const absent = powerFixture('power', legacy)
+      absent.writeBigUInt64LE(0n, 0x17118)
+      const { record, collector, signal } = await examine({
+        'typed': powerFixture('pnp', legacy), 'other-kind': wrong, 'absent-device': absent
+      }, symbolPath)
+      const [holder, malformed, request] = record.samples
+      assert.ok(powerThreadVerified(holder))
+      assert.equal(describe(holder).level, 'linked')
+      assert.ok(describe(holder).candidates.some(c => c.name === 'ExampleIO.sys' && c.reason.includes('持锁线程')))
+      await collector.run({ sample: malformed.id, op: 'threads' }, '不能把当前线程编号补回持锁位置', signal)
+      assert.ok(powerThreadAddressMatch(malformed)?.row.current)
+      assert.equal(malformed.power.value.threadObject, 'unavailable')
+      assert.equal(malformed.power.value.threadId, undefined)
+      assert.equal(powerThreadVerified(malformed), false)
+      assert.deepEqual(describe(malformed).candidates, [])
+      assert.equal(request.power.value.pdoCheck, 'not_seen')
+      assert.match(describe(request).gaps.join(' '), /PDO.*未见/)
+      assert.ok(describe(request).candidates.some(c => c.name === 'ExampleIO.sys' && c.role === 'request'))
+      pool.close()
+    })
     const file = newCase('生成的驱动和长列表')
     const journal = new Journal(file)
     const collector = new Collector(journal, { pool })
@@ -479,11 +591,47 @@ test('真实 DbgEng 与采集器联动，复核延迟加载、重开后按需恢
   }
 })
 
+const modern = resolve('.tmp/v2-public-22621')
+const legacy = publicTests && !existsSync(join(modern, 'ntoskrnl.exe', 'C90790D61047000', 'ntoskrnl.exe'))
+const symbolPath = legacy ? resolve('.tmp/public-check/cache') : modern
 if (publicTests) {
-  const modern = resolve('.tmp/v2-public-22621')
-  const legacy = !existsSync(join(modern, 'ntoskrnl.exe', 'C90790D61047000', 'ntoskrnl.exe'))
-  const symbolPath = legacy ? resolve('.tmp/public-check/cache') : modern
   const pubOpen = { ...open, symbolPath }
+  test('0x9F/4 PnP 持锁线程要求已核验 ETHREAD，拒绝零指针、缺页或错误类型', () => {
+    for (const mode of ['type', 'zero', 'missing', 'ok']) {
+      const fixture = powerFixture('pnp', legacy)
+      if (mode === 'type') fixture[0x17800] = 3
+      if (mode === 'zero') fixture.writeBigUInt64LE(0n, 0x50)
+      if (mode === 'missing') fixture.writeBigUInt64LE(0xffff840000a00000n, 0x50)
+      const [, , base, detail] = session(fixture, pubOpen, kernel, power, operation, close)
+      for (const item of [base, detail]) {
+        const p = success(item)
+        assert.equal(p.triageVerified, true)
+        assert.equal(p.threadObject, mode === 'ok' ? 'verified' : 'unavailable', JSON.stringify(p))
+        assert.equal(!!p.threadId, mode === 'ok')
+        if (mode !== 'ok') {
+          assert.equal(item.complete, false)
+          assert.equal(p.threadState, undefined)
+        }
+      }
+    }
+  })
+  test('0x9F/3 活动 IRP 设备与 PDO 链分别核验，截断、成环和完整未见分别标注', () => {
+    for (const [mode, expected] of [['absent','not_seen'], ['hole','incomplete'], ['cycle','incomplete'],
+      ['match','matched'], ['partial-match','matched'], ['invalid-slot','unknown']]) {
+      const fixture = powerFixture(mode === 'invalid-slot' ? mode : 'power', legacy)
+      if (mode === 'absent') fixture.writeBigUInt64LE(0n, 0x17118)
+      if (mode === 'hole') fixture.writeBigUInt64LE(0xffff840000a00000n, 0x17118)
+      if (mode === 'cycle') fixture.writeBigUInt64LE(0xffff840000002100n, 0x17118)
+      if (mode === 'partial-match') fixture.writeBigUInt64LE(0xffff840000a00000n, 0x17418)
+      const [, , base, detail] = session(fixture, pubOpen, kernel, power, operation, close)
+      for (const item of [base, detail]) {
+        const p = success(item)
+        if (mode !== 'invalid-slot') assert.equal(p.layers[0].module, 'ExampleIO.sys')
+        assert.equal(item.complete, mode === 'match', item.reason)
+        assert.equal(p.pdoCheck, expected, JSON.stringify(p))
+      }
+    }
+  })
   test('复用已核验字段布局，67 个线程跨页可见，逐项检查进程、对象类型与等待态', () => {
     // 复用 22621 专用的合成模板，以转储尾部的新数据区容纳 67 个互不重叠的线程对象。
     const dump = powerFixture('pnp', legacy)

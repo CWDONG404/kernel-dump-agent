@@ -85,6 +85,10 @@ export interface NativeFault extends NativeLocation {
   savedIP?: string
   exceptionCode?: string
   exceptionAddress?: string
+  /** 异常记录匹配位置和状态码，不一定能解释访问参数。 */
+  accessStatus?: 'verified' | 'missing_parameters' | 'unknown_operation'
+  /** 仅 0x7E 系列，保存的控制上下文、异常记录、执行目标及停止参数均为零地址。 */
+  nullExecution?: true
   access?: 'read' | 'write' | 'execute'
   accessAddress?: string
   mnemonic?: string
@@ -150,6 +154,10 @@ export type ParameterReadability = 'captured' | 'unavailable' | 'not_checked'
 
 export interface NativePower {
   subtype: number
+  /** 起始字节可读或与当前 CPU 线程同址均不能单独通过此核验。 */
+  threadObject?: 'verified' | 'unavailable' | 'not_checked'
+  /** 只描述活动 IRP 设备在 PDO 附加链上的交叉核验。matched 不保证后续各层完整。 */
+  pdoCheck?: 'matched' | 'not_seen' | 'incomplete' | 'unknown'
   parameterPages?: {
     triage: ParameterReadability
     pdo?: ParameterReadability

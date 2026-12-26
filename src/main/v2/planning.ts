@@ -2,7 +2,8 @@ import { z } from 'zod'
 import { stopCode, unique, type CaseFile, type GrantFields, type Sample, type Turn } from '../../shared/v2/case'
 import { compareFaultSites, moduleKey, otherThreadHit, subtype } from './judgment'
 import { compareHandoff, handoff, requestSites } from '../../shared/v2/handoff'
-import { accessModule, callbackModule, linkedThread, targetLabel } from '../../shared/v2/operation'
+import { accessModule, accessStatus, callbackModule, linkedThread, nullExecution, pdoCheck,
+  powerThreadAddressMatch, powerThreadVerified, targetLabel } from '../../shared/v2/operation'
 import { actionKey } from './collector'
 import { evidenceInScope, goals, inScope, intent, options, pairsInScope, type Option } from './reasoning'
 import { mentionsDriver } from './named'
@@ -95,13 +96,16 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
     if(id==='current'||id==='exception')return id
     const index=s.threads?.value.threads.findIndex(t=>t.id===id)??-1
     if(index>=0)return 'T'+(index+1)
-    if(id===s.power?.value.threadId)return 'linked'
+    if(id===s.power?.value.threadId&&powerThreadVerified(s))return 'linked'
     return id===s.waits?.value.thread?'queue_thread':undefined
   }
   function project(s:Sample) {
     const f=s.fault?.value,p=s.power?.value,observation=handoff(s),w=observation.wait
     const op=s.open?.value
     const linked=linkedThread(s),hit=otherThreadHit(s),target=accessModule(s)
+    const threadChecked=powerThreadVerified(s), access=accessStatus(s)
+    const sameAddress=threadChecked?undefined:powerThreadAddressMatch(s)
+    const targetChecked=access==='verified'&&f?.contextIP!=='mismatch'&&f?.detailed
     const selectedSites=new Set(requestSites(s).map(x=>x.layer))
     const visibleLayers=p?.layers.slice(0,10)
     const callbacks=new Map(visibleLayers?.flatMap(layer=>{
@@ -123,7 +127,7 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
     const stacks=s.stacks.slice(-6).map(st=>({ref:ref(st.ref),thread:threadAlias(s,st.value.threadId),
       coverage:coverage.get(st.ref),truncated:st.value.truncated||st.value.frames.length>8,
       paths:st.value.frames.slice(0,8).map(u=>u.mapping==='unique'?moduleAlias(s,u.moduleId):null)}))
-    const threadIds=unique([p?.threadId,hit?.row.id,
+    const threadIds=unique([threadChecked?p?.threadId:undefined,sameAddress?.row.id,hit?.row.id,
       ...menu.flatMap(k=>k.items.filter(o=>o.action.sample===s.id).map(o=>o.action.threadId)),
       ...s.stacks.slice(-6).map(st=>st.value.threadId)])
     const rows=s.threads?.value.threads??[]
@@ -140,10 +144,15 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
       omitted:{modules:Math.max(0,s.modules.length-important.filter(id=>s.moduleRefs[id]).length),
         stacks:Math.max(0,s.stacks.length-stacks.length),checks:Math.max(0,s.lookups.length-4),
         attempts:Math.max(0,attempts.length-10),threads:rows.length-threadRows.length},
-      fault:f&&{ref:ref(s.fault?.ref),module:moduleAlias(s,f.moduleId),mapping:f.mapping,context:f.contextIP,record:f.exceptionRecord,access:f.access,
-        targetClass:f.targetClass,targetMapping:f.targetMapping,targetModule:moduleAlias(s,target?.id),targetByte:f.targetPage},
-      power:p&&{ref:ref(s.power?.ref),hasIrp:!!p.irp,verified:p.triageVerified,layers,more:p.layers.length>10,
-        thread:threadAlias(s,p.threadId),role:p.subtype===4?'pnp_lock_holder':p.requestThread?'request_thread':undefined,
+      fault:f&&{ref:ref(s.fault?.ref),module:moduleAlias(s,f.moduleId),mapping:f.mapping,context:f.contextIP,record:f.exceptionRecord,
+        accessStatus:access,access:access==='verified'?f.access:undefined,nullExecution:nullExecution(s)||undefined,
+        targetClass:targetChecked?f.targetClass:undefined,targetMapping:targetChecked?f.targetMapping:undefined,
+        targetModule:moduleAlias(s,target?.id),targetByte:targetChecked?f.targetPage:undefined},
+      power:p&&{ref:ref(s.power?.ref),hasIrp:!!p.irp&&!/^0x0+$/i.test(p.irp),triageVerified:p.triageVerified,layers,more:p.layers.length>10,
+        pdoCheck:p.subtype===3?pdoCheck(s):undefined,threadObject:threadChecked?'verified':
+          p.threadObject==='unavailable'?'unavailable':'not_checked',
+        thread:threadChecked?threadAlias(s,p.threadId):undefined,role:threadChecked?(p.subtype===4?'pnp_lock_holder':'request_thread'):undefined,
+        sameAddressOnly:sameAddress&&{thread:threadAlias(s,sameAddress.row.id),refs:sameAddress.refs.map(ref)},
         state:linked?.state,waitReason:linked?.waitReason,stateRefs:linked?.refs.map(ref)},
       queue:s.waits&&{ref:ref(s.waits.ref),state:w?.state??'unknown',source:s.waits.value.origin,binding:observation.status,
         owner:moduleAlias(s,observation.binding?.moduleId),slot:observation.binding?.slot,thread:threadAlias(s,w?.thread)},
@@ -194,7 +203,9 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
     'MOD_ 表示同名模块别名，并不保证同一构建。模块出现、现场位置、队列等待、损坏来源和责任是不同命题。未知不可作为反证。',
     '只有 handoff.comparable 为真才能对比两份交接方向。manual 是人工标注，尚未独立核实。跨机不可按槽号关联，不根据队列地址推断入队或交接。',
     'powerDetails 可查电源目标、完成回调指针归属及线程状态。指针不证明回调已执行。线程别名仅在本样本内有效，等待态和同模块栈帧均不能证明共享依赖。',
+    'triageVerified 仅核对诊断结构。sameAddressOnly 仅说明地址一致，当前 CPU 栈不能代替持锁线程栈。pdoCheck 的 matched 仅印证设备，not_seen 是遍历至末端未见，incomplete 是未遍历完。',
     'faultDetails 可区分故障位置和访问目标。targetByte 只表示调试器是否读取到一个字节，不推断运行时权限、对象归属或责任。',
+    '只有 accessStatus 为 verified 才能解释访问操作。nullExecution 表示执行目标和保存的指令地址均为零，不能借当前栈指认原调用方。',
     '比较假设，优先选择能改变判断的样本与动作。核对每台自己的请求。只有出现区分性事实才建议合查或分查。不可虚构已执行步骤。',
     'select 只可使用当前 choices 的 id。一个目录可能包含多项计费动作。上限见 limits。证据充分、没有合适动作或用户只要解释时留空并说明依据。',
     '用 refs 列出真实使用的 E 编号，不得给出确定根因、概率或编造驱动名。interpretation 要简短，区分已知、假设和下一步。',

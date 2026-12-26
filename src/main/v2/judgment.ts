@@ -4,8 +4,9 @@ import {
   type Candidate, type CaseFile, type Finding, type Judgment, type Pair, type Sample, type Strength
 } from '../../shared/v2/case'
 import type { NativeModule } from '../../shared/v2/native'
-import { activeSite, compareHandoff, handoff, requestSites } from '../../shared/v2/handoff'
-import { accessModule, callbackModule, canFaultDetails, linkedThread, mappedModule, targetLabel, threadLabel } from '../../shared/v2/operation'
+import { activeSite, compareHandoff, deviceCorroborated, handoff, requestSites } from '../../shared/v2/handoff'
+import { accessModule, accessStatus, callbackModule, canFaultDetails, linkedThread, mappedModule,
+  nullExecution, pdoCheck, powerThreadAddressMatch, powerThreadVerified, targetLabel, threadLabel } from '../../shared/v2/operation'
 
 export const folded=(n:string)=>n.toLowerCase().replace(/\.(sys|exe|dll)$/,'')
 export const moduleKey=(name:string)=>name.toLowerCase().split(/[\\/]/).at(-1)??''
@@ -30,9 +31,10 @@ export function compareFaultSites(a:Sample,b:Sample) {
   const status=contextFamily(a.open.value.code)&&contextFamily(b.open.value.code)?
     (BigInt(a.open.value.args[0]!)&0xffffffffn)===(BigInt(b.open.value.args[0]!)&0xffffffffn):undefined
   const targets=[accessModule(a),accessModule(b)] as const
+  const operations=canFaultDetails(a)&&canFaultDetails(b)
   return {imageCompatible:image,rvaAligned:rva,statusAligned:status,
-    accessAligned:x.access&&y.access?x.access===y.access:undefined,
-    targetClassAligned:x.detailed&&y.detailed&&x.targetClass&&y.targetClass?x.targetClass===y.targetClass:undefined,
+    accessAligned:operations?x.access===y.access:undefined,
+    targetClassAligned:operations&&x.detailed&&y.detailed&&x.targetClass&&y.targetClass?x.targetClass===y.targetClass:undefined,
     targetNameAligned:targets[0]&&targets[1]?moduleKey(targets[0].name)===moduleKey(targets[1].name):undefined}
 }
 
@@ -108,7 +110,15 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
       next='核对当前请求栈位置与设备栈，再寻找交接记录、完成回调和等待线程。'
       const active=activeSite(s)
       if(!active) gaps.push('尚未定位请求的当前栈层，不能把设备栈的任一成员当作阻塞方')
-      else level='linked'
+      else {
+        level='linked'
+        const check=pdoCheck(s)
+        if(check==='not_seen')gaps.push('PDO 附加链已遍历至末端，未见当前 IRP 槽的设备对象。需复核请求路径')
+        else if(check==='incomplete')gaps.push('PDO 附加链未能完整遍历，不能据此排除当前 IRP 设备')
+        else if(!deviceCorroborated(s))gaps.push('当前 IRP 设备尚未与 PDO 附加链交叉核对')
+        if(check!=='unknown')refs.push(s.moduleRefs[active.module.id]!)
+      }
+      if(p?.threadObject==='unavailable')gaps.push('请求关联线程对象未能核验，不能据此识别等待线程')
       if(!w || w.state==='unknown') gaps.push('没有覆盖请求交接时刻的完整记录')
       if(observation.status==='unbound'&&s.waits) {
         refs.push(s.waits.ref)
@@ -160,11 +170,23 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
           next:'核对完成条件、回调执行记录以及上游处理结果。',refs:unique([s.power?.ref])})
       }
     } else if(sub===4) {
+      const checked=powerThreadVerified(s)
       location=displayAddress(base.value.args[2])
-      summary='第 3 参数指向持有 PnP 锁的线程，需检查这条线程的等待对象。'
-      if(p?.blockedThread) level='linked'
-      if(!p?.threadId||!s.stacks.some(st=>st.value.threadId===p.threadId)) gaps.push('尚未取得可核验的持锁线程栈')
-      next='检查持有 PnP 锁的线程，核对阻塞依赖，不按 IRP 超时解释。'
+      if(checked) {
+        level='linked'
+        summary='已核验第 3 参数所指的 PnP 持锁线程对象，需检查这条线程的等待依赖。'
+        next='检查持有 PnP 锁的线程，核对阻塞依赖，不按 IRP 超时解释。'
+      }else{
+        summary='电源切换等待 PnP 同步超时。第 3 参数用于定位持锁线程，目前未能核实该对象。'
+        const match=powerThreadAddressMatch(s)
+        if(match) {
+          summary+=' 枚举线程 '+match.row.id+' 与第 3 参数同址，仅能核对地址，尚未核验类型。'
+          refs.push(...match.refs)
+        }
+        gaps.push('未核验第 3 参数对应的线程对象，当前 CPU 栈不能代替持锁线程栈')
+        next='核对第 3 参数、内核符号和线程对象页，再追踪持锁线程的等待路径。'
+      }
+      if(checked&&(!p?.threadId||!s.stacks.some(st=>st.value.threadId===p.threadId))) gaps.push('尚未取得可核验的持锁线程栈')
     } else gaps.push('此电源子类型不适用阻塞 IRP 或 PnP 锁规则')
     const linked=linkedThread(s)
     if(linked) {
@@ -182,24 +204,32 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
     const uniqueIP=f?.mapping==='unique'&&!!m&&BigInt(f.ip)>=BigInt(m.base)&&BigInt(f.ip)<BigInt(m.end)
     const symbol=!!m&&m.symbolState==='matched'?f?.symbol:''
     location=uniqueIP&&m?(symbol||m.name+(f?.rva?' + '+displayAddress(f.rva):'')):displayAddress(f?.ip)
-    if(contradiction) {
+    const zero=nullExecution(s), accessKind=accessStatus(s)
+    if(zero) {
+      summary='异常记录、保存的 RIP 和停止参数共同印证零地址执行。当前 CPU 栈不能确定原调用方。'
+      gaps.push('零地址无法归属到已加载模块，缺少转移到该地址之前的调用证据')
+    } else if(contradiction) {
       level='conflict'
       summary=code===0x3b?'第 2 参数与保存上下文的指令地址冲突。暂缓归属判断。':'停止参数、异常记录或保存的指令地址互相矛盾。暂缓归属判断。'
       gaps.push('现场记录不一致，需要分别核对异常和上下文')
     } else if(uniqueIP&&m) {
       level=corroborated?'direct':'linked'
-      const access=f?.access?({read:'读',write:'写',execute:'执行'}[f.access]+'访问，'):''
+      const access=accessKind==='verified'&&f?.access?({read:'读',write:'写',execute:'执行'}[f.access]+'访问，'):''
       summary=access+'参数中的指令地址落在 '+m.name+' 的加载范围内。'+(corroborated?'上下文和异常记录均相符。':
         code===0x3b&&f?.contextIP==='match'?'保存的 RIP 与第 2 参数一致。仍需核实异常对象来源。':'仍需独立核实故障前的调用路径。')
     } else gaps.push('指令地址没有唯一、完整的模块范围匹配')
-    next=contextFamily(code)?'检查异常上下文栈、指令操作数和对象生存期，排除更早的内存破坏。':'核查访问对象的来源、上下文和此前的释放路径。'
+    if(accessKind==='missing_parameters')gaps.push('访问违规记录缺少操作或目标参数，不能判断读、写、执行及访问目标')
+    else if(accessKind==='unknown_operation')gaps.push('访问违规记录中的操作类型无法识别，不能推断访问目标')
+    else if(accessKind==='unverified'&&f?.exceptionRecord==='match')gaps.push('访问违规的操作和目标尚未核实，不能仅凭地址匹配推断')
+    next=zero?'复核故障前的控制转移、回调记录和对象生存期，记录能重现该跳转的条件。':
+      contextFamily(code)?'检查异常上下文栈、指令操作数和对象生存期，排除更早的内存破坏。':'核查访问对象的来源、上下文和此前的释放路径。'
     if(exceptionFamily(code)&&!corroborated&&!contradiction) gaps.push('异常记录和上下文尚未全部印证该地址')
     if(code===0x3b&&f?.contextIP!=='match'&&!contradiction)gaps.push('第 3 参数指向的上下文尚未印证该地址')
     if(contextFamily(code)&&!s.stacks.some(st=>st.value.threadId==='exception'))gaps.push('尚未取得保存的异常上下文栈')
     if(uniqueIP&&m) add(m,{role:contradiction?'possibleVictim':isSystemPath(m.name)?'observer':'site',level,
       reason:contradiction?'参数地址在模块范围内，但保存的现场互相冲突。':'故障指令地址唯一映射到此模块。'+(corroborated?'另有两项现场核验。':''),
       against:'发生异常的代码可能使用了上游传入的坏对象，现场位置不能证明损坏来源。',next,refs:[...refs]})
-    if(f?.detailed&&canFaultDetails(s)){
+    if(!zero&&f?.detailed&&canFaultDetails(s)){
       const target=accessModule(s)
       if(target){
         summary+=' 被访问地址位于 '+target.name+' 的加载范围，不能据此推断对象来源。'
@@ -218,6 +248,7 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
     summary=Number(base.value.args[0])===0?'单次 DPC 或 ISR 执行超过允许时间。':'需要区分累计高 IRQL 停留和单次超时。'
     next='结合各处理器调用栈和下一轮时序跟踪，避免仅凭超时采样点归责。'
   }
+  const linkedId=powerThreadVerified(s)?s.power?.value.threadId:undefined
   const preferred=s.power?.value.threadId??'exception'
   const stacks=[...s.stacks].sort((a,b)=>Number(b.value.threadId===preferred)-Number(a.value.threadId===preferred))
   for(const stack of stacks) {
@@ -232,6 +263,9 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
     if(frames.some(f=>f.mapping!=='unique'))gaps.push('有栈帧无法唯一映射到模块，调用路径仅供局部核对')
     if(incomplete?.has(stack.ref)&&gaps.length===start)gaps.push('部分调用栈未完整核实，需检查原始记录')
     if(gaps.length>start)refs.push(stack.ref)
+    // 当前 CPU 的停止路径保留在原始记录，禁止用它填补持锁线程或零地址执行前的调用方。
+    if(subtype(s)===4&&thread!==linkedId||thread===s.power?.value.threadId&&thread!==linkedId||
+      exceptionFamily(code)&&BigInt(base.value.args[1]!)===0n)continue
     for(const frame of stack.value.frames){
       if(frame.mapping!=='unique'||candidates.length>=10) continue
       const m=resolveModule(s,frame.moduleId)
@@ -327,6 +361,11 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
     }
     if(first.binding)pair.refs=unique([...pair.refs,a.moduleRefs[first.binding.moduleId]])
     if(second.binding)pair.refs=unique([...pair.refs,b.moduleRefs[second.binding.moduleId]])
+    const unchecked=[a,b].filter(s=>activeSite(s)&&!deviceCorroborated(s))
+    if(unchecked.length){
+      pair.missing.push(...unchecked.map(s=>s.id+(pdoCheck(s)==='not_seen'?' 的 PDO 附加链未见活动 IRP 设备':' 的 PDO 附加链尚未印证活动 IRP 设备')))
+      return {...pair,reason:'请求槽与设备链未能相互印证，暂不按交接记录合查或排除。',next:'核验两份转储的 PDO、附加设备链和请求路径。'}
+    }
     const compareAt='核对两台设备各自请求的发送前队列和下层交接记录。'
     if(first.status==='unbound'||second.status==='unbound') {
       pair.missing.push('至少一份交接记录未绑定当前请求栈层')

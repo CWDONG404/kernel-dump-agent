@@ -119,7 +119,38 @@ void Session::Fault(Result& result, bool detailed) {
     if (detailed && code_ != 0x7e && code_ != 0x1000007e)
         throw std::runtime_error("只有 0x7E 访问违规可核对目标地址。");
     const auto ip = FaultIP(code_, args_.data());
-    if (!ip) throw std::runtime_error("此停止码或参数没有可信的直接故障 IP，不能用当前调试器位置替代。");
+    if (!ip) {
+        // 仅在异常记录明确为执行零、保存上下文也指向零时接纳。不能放宽通用
+        // SavedContext 的可展开要求，否则 DbgEng 可能以当前线程替代未给定的 IP。
+        EXCEPTION_RECORD64 record{};
+        CONTEXT saved{};
+        if ((code_ != 0x7e && code_ != 0x1000007e) || static_cast<ULONG>(args_[0]) != EXCEPTION_ACCESS_VIOLATION ||
+            args_[1] != 0 || !KernelObject(args_[2]) || !ReadRecord(memory_.Get(), args_[2], record) ||
+            record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record.ExceptionAddress != 0 ||
+            record.NumberParameters != 2 || record.ExceptionInformation[0] != 8 || record.ExceptionInformation[1] != 0 ||
+            !KernelObject(args_[3]) || !ReadRecord(memory_.Get(), args_[3], saved) ||
+            (saved.ContextFlags & CONTEXT_CONTROL) != CONTEXT_CONTROL || saved.Rip != 0 || !KernelObject(saved.Rsp))
+            throw std::runtime_error("此停止码或参数没有可信的直接故障 IP，不能用当前调试器位置替代。");
+        data.Flag("nullExecution", true);
+        data.Address("ip", ip);
+        data.Text("mapping", "missing");
+        data.Text("exceptionRecord", "match");
+        data.Text("exceptionCode", Hex(record.ExceptionCode, 8));
+        data.Address("exceptionAddress", record.ExceptionAddress);
+        data.Text("contextIP", "match");
+        data.Address("savedIP", saved.Rip);
+        data.Text("accessStatus", "verified");
+        data.Text("access", "execute");
+        data.Address("accessAddress", record.ExceptionInformation[1]);
+        if (detailed) {
+            data.Flag("detailed", true);
+            data.Text("targetClass", "zero");
+            data.Text("targetMapping", "missing");
+            data.Text("targetPage", "not_checked");
+        }
+        result.Partial("停止参数、异常记录和保存 RIP 印证零地址执行，未取得可归属的调用方。");
+        return;
+    }
     if (Location(data, ip)) data.Optional("mnemonic", Mnemonic(memory_.Get(), control_.Get(), ip));
     else result.Partial("故障地址不能唯一映射到已加载模块。");
     if (!IsException(code_)) return;
@@ -135,9 +166,13 @@ void Session::Fault(Result& result, bool detailed) {
             data.Text("exceptionCode", Hex(record.ExceptionCode, 8));
             data.Address("exceptionAddress", record.ExceptionAddress);
         }
-        if (match && record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters >= 2) {
+        if (match && record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters < 2) {
+            data.Text("accessStatus", "missing_parameters");
+            result.Partial("异常位置相符，但访问违规记录缺少操作类型或目标地址参数。");
+        } else if (match && record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
             const auto access = record.ExceptionInformation[0];
             if (access == 0 || access == 1 || access == 8) {
+                data.Text("accessStatus", "verified");
                 data.Text("access", access == 8 ? "execute" : access == 1 ? "write" : "read");
                 data.Address("accessAddress", record.ExceptionInformation[1]);
                 accessVerified = true;
@@ -161,6 +196,9 @@ void Session::Fault(Result& result, bool detailed) {
                         result.Partial("调试器无法从转储读取目标处一个字节，不能据此判断运行时页权限。");
                     }
                 }
+            } else {
+                data.Text("accessStatus", "unknown_operation");
+                result.Partial("异常位置相符，但访问违规记录中的操作类型无法识别，未解释目标地址。");
             }
         }
     }
@@ -181,7 +219,7 @@ std::string Session::AddThread(ULONG64 address, ULONG64 process, ULONG64 nt, boo
 }
 
 std::string Session::AddThread(ULONG64 address, ULONG64 process, const ThreadLayout& fields, bool current,
-                               std::optional<ULONG64> expectedPid) {
+                               std::optional<ULONG64> expectedPid, bool allowUntypedCurrent) {
     if (!KernelObject(address)) return {};
     const auto existing = threadIds_.find(address);
     if (existing == threadIds_.end() && threads_.size() >= kMaxThreads) return {};
@@ -191,7 +229,9 @@ std::string Session::AddThread(ULONG64 address, ULONG64 process, const ThreadLay
     const bool typed = fields.kind.Read(memory, address, kind) && kind == 6;
     ULONG64 pid{};
     const bool hasPid = typed && fields.pid.Read(memory, address, pid);
-    if ((!current && !typed) || (expectedPid && (!hasPid || pid != *expectedPid))) return {};
+    // 仅 DbgEng 当前线程的基础枚举允许无类型。由停止参数或 IRP 指向同一对象
+    // 时仍须重新核实 ETHREAD 类型，不能因已持有线程 ID 而跳过。
+    if ((!typed && !(current && allowUntypedCurrent)) || (expectedPid && (!hasPid || pid != *expectedPid))) return {};
     if (existing == threadIds_.end()) thread.id = "t" + std::to_string(nextThreadId_++);
     else {
         const auto& old = threads_[existing->second];
@@ -240,7 +280,7 @@ void Session::ScanThreads() {
     const ThreadLayout fields(thread);
     ULONG64 current{};
     if (system_->GetCurrentThreadDataOffset(&current) == S_OK && KernelObject(current))
-        AddThread(current, 0, fields, true);
+        AddThread(current, 0, fields, true, std::nullopt, true);
     if (!nt || !process.Init("_EPROCESS")) process.size = 0;
     const Field<ULONG64> processId(process, "UniqueProcessId");
     const auto processLinks = Field<Links>(process, "ActiveProcessLinks").offset;

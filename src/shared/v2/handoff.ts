@@ -1,6 +1,6 @@
 import type { HandoffBinding, Sample, Waiting } from './case'
 import type { NativeModule, NativePowerLayer } from './native'
-import { targetLabel } from './operation'
+import { pdoCheck, targetLabel } from './operation'
 
 interface RequestSite {
   module: NativeModule
@@ -83,6 +83,16 @@ export function compareTargets(a: Sample, b: Sample, x = activeSite(a)?.layer, y
   return equal(targetLabel(x), targetLabel(y))
 }
 
+/** 旧版没有链终止标记。只允许复用其中对象、驱动和模块均一致的正向命中，不能推断完整遍历。 */
+export function deviceCorroborated(s: Sample) {
+  const p = s.power?.value, active = activeSite(s)?.layer
+  if (!p || !active) return false
+  if (p.pdoCheck !== undefined) return pdoCheck(s) === 'matched'
+  return aligned(p.pdo, s.open?.value.args[1]) && p.devices.some(row =>
+    !row.reason && row.current && aligned(active.device, row.device) && aligned(active.driver, row.driver) &&
+    aligned(active.driverStart, row.driverStart) && active.moduleId === row.moduleId)
+}
+
 /** 只返回相等性。phase 是未授权外发的用户自由文本，不能返回原文或其摘要。 */
 export function compareHandoff(a: Sample, b: Sample) {
   const x = handoff(a), y = handoff(b)
@@ -99,7 +109,7 @@ export function compareHandoff(a: Sample, b: Sample) {
       target === 'different' || bound === 'different' ? 'different'
     : requested && (x.binding.minor === 2 || x.binding.minor === 3) && (bound !== 'same' || target !== 'same') ? 'unknown'
     : 'same'
-  const comparable = x.status === 'linked' && y.status === 'linked' &&
+  const comparable = x.status === 'linked' && y.status === 'linked' && deviceCorroborated(a) && deviceCorroborated(b) &&
     owner === 'same' && phase === 'same' && operation === 'same'
   return { owner, phase, operation, target, comparable, manual: a.waits?.value.origin === 'manual' || b.waits?.value.origin === 'manual' }
 }

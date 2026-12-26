@@ -25,9 +25,10 @@ const location = { ip: addr, mapping: z.enum(['unique','ambiguous','missing','pa
 const byte = count.max(255)
 const readability = z.enum(['captured','unavailable','not_checked'])
 const moduleId = text.regex(/^m\d+$/)
+const matchState = z.enum(['match','mismatch','missing'])
 const layer = z.looseObject({
   index:count,current:z.boolean(),major:byte.optional(),minor:byte.optional(),device:addr.optional(),
-  driverStart:addr.optional(),moduleId:moduleId.optional(),powerStateType:z.enum(['device','system']).optional(),
+  driver:addr.optional(),driverStart:addr.optional(),moduleId:moduleId.optional(),powerStateType:z.enum(['device','system']).optional(),
   targetState:count.min(1).max(6).optional(),shutdownType:count.max(8).optional(),
   completionRoutine:addr.optional(),completionMapping:location.mapping.optional(),
   completionModuleId:moduleId.optional(),completionControl:byte.optional()
@@ -37,6 +38,9 @@ const shapes: Record<NativeOp,z.ZodType> = {
   close: z.object({ closed:z.literal(true) }),
   modules: z.looseObject({...page,modules:z.array(moduleShape).max(1024),missing:z.array(count),loaded:count,unloaded:count}),
   fault: z.looseObject({...location,detailed:z.boolean().optional(),access:z.enum(['read','write','execute']).optional(),
+    exceptionRecord:matchState.optional(),contextIP:matchState.optional(),savedIP:addr.optional(),
+    exceptionCode:addr.optional(),exceptionAddress:addr.optional(),nullExecution:z.literal(true).optional(),
+    accessStatus:z.enum(['verified','missing_parameters','unknown_operation']).optional(),
     accessAddress:addr.optional(),targetClass:z.enum(['zero','low','kernel','other']).optional(),
     targetMapping:location.mapping.optional(),targetModuleId:moduleId.optional(),
     targetPage:readability.optional()}),
@@ -44,6 +48,10 @@ const shapes: Record<NativeOp,z.ZodType> = {
   threads: z.looseObject({...page,scope:z.enum(['process_list','current_only','known_only','unavailable']),threads:z.array(z.looseObject({id:text,address:addr,current:z.boolean(),state:byte.optional(),waitReason:byte.optional()})).max(512)}),
   power: z.looseObject({subtype:count,layers:z.array(layer).max(64),devices:z.array(layer).max(64),
     detailed:z.boolean().optional(),threadState:byte.optional(),threadWaitReason:byte.optional(),
+    pdo:addr.optional(),irp:addr.optional(),blockedThread:addr.optional(),requestThread:addr.optional(),threadId:text.optional(),
+    triageVerified:z.boolean().optional(),currentLocation:byte.optional(),stackCount:byte.optional(),
+    threadObject:z.enum(['verified','unavailable','not_checked']).optional(),
+    pdoCheck:z.enum(['matched','not_seen','incomplete','unknown']).optional(),
     parameterPages:z.union([
       z.strictObject({pdo:readability,irp:readability,triage:readability}),
       z.strictObject({blockedThread:readability,triage:readability})

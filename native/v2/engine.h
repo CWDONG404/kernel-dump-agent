@@ -126,7 +126,7 @@ class Session {
     struct ThreadLayout;
     std::string AddThread(ULONG64 address, ULONG64 process, ULONG64 nt, bool current);
     std::string AddThread(ULONG64 address, ULONG64 process, const ThreadLayout& fields, bool current,
-                          std::optional<ULONG64> expectedPid = std::nullopt);
+                          std::optional<ULONG64> expectedPid = std::nullopt, bool allowUntypedCurrent = false);
     void Power(Result& result, bool detailed);
 public:
     Session() = default;

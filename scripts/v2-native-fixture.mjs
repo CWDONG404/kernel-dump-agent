@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fixtureDump, windowsFixture } from './fixture-dump.mjs'
+import { faultAccessFixture } from '../src/main/v2/lab-fixture.mjs'
 
 export function environment() {
   const env = {}
@@ -76,7 +77,27 @@ export function dumpWithImage(sample) {
   return data
 }
 
-export { faultAccessFixture } from '../src/main/v2/lab-fixture.mjs'
+export { faultAccessFixture }
+
+// 当前 CPU 仍指向 ExampleIO.sys，异常记录与保存的 RIP 单独指向零。
+// 与 faultAccessFixture('null') 的“有效 RIP 写入零”是两个不同现场。
+export function executeZeroFixture(mode = 'zero') {
+  const data = faultAccessFixture('null')
+  if (mode === 'alias') data.writeUInt32LE(0x1000007e, 0x38)
+  data.writeBigUInt64LE(0n, 0x48)
+  for (const off of [0xf00, 0x17100]) {
+    data.writeBigUInt64LE(mode === 'address' ? 0x20n : 0n, off + 0x10)
+    data.writeBigUInt64LE(mode === 'write' ? 1n : 8n, off + 0x20)
+    data.writeBigUInt64LE(mode === 'target' ? 0x10n : 0n, off + 0x28)
+    if (mode === 'short') data.writeUInt32LE(1, off + 0x18)
+  }
+  if (mode !== 'rip') data.writeBigUInt64LE(0n, 0x172f8)
+  if (mode === 'flags') data.writeUInt32LE(0, 0x17230)
+  if (mode === 'rsp') data.writeBigUInt64LE(0n, 0x17298)
+  if (mode === 'record') data.writeBigUInt64LE(0n, 0x50)
+  if (mode === 'status') data.writeBigUInt64LE(0xffffffffc0000096n, 0x40)
+  return data
+}
 
 // 仅用于 10.0.22621.382 的离线公共符号回归。所有地址、线程和链表均为此处构造。
 // 布局用该构建公开的内核 PDB 和 lookup.field 核对，产品代码不使用这些固定偏移。
