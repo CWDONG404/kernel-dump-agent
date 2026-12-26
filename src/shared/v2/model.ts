@@ -1,7 +1,7 @@
 /** 仅传输公开配置和业务正文。apiKey 只能随保存操作单向进入主进程。 */
 export const MODEL_PROVIDERS = ['openai', 'deepseek', 'kimi', 'compatible', 'ollama', 'lmstudio'] as const
 export type ModelProvider = typeof MODEL_PROVIDERS[number]
-export type ModelProtocol = 'chat' | 'responses'
+export type ModelProtocol = 'chat' | 'responses' | 'ollama'
 export type ModelMode = 'text' | 'tools' | 'structured' | 'json' | 'prompt'
 
 export const MODEL_PRESETS: Record<ModelProvider, { label: string; baseUrl: string; model: string }> = {

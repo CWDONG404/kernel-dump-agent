@@ -101,11 +101,13 @@ export function measure(body: string, synthetic: boolean) {
 export type Context = ReturnType<typeof measure>
 
 // 使用数字 IPv4 回环，绕开环境代理。只允许单一业务端点、无密钥 POST，不允许重定向。
-function direct(local: Loopback): typeof fetch {
-  const port = Number(new URL(local.endpoint).port)
+function direct(local: Loopback, nativeChat: boolean): typeof fetch {
+  const target = new URL(local.endpoint)
+  const port = Number(target.port)
+  const path = nativeChat ? '/api/chat' : '/v1/chat/completions'
   return async (url, init) => {
     if (
-      url !== local.endpoint + '/chat/completions' ||
+      url !== target.origin + path ||
       init?.method !== 'POST' ||
       typeof init.body !== 'string' ||
       init.redirect !== 'manual' ||
@@ -118,7 +120,7 @@ function direct(local: Loopback): typeof fetch {
         {
           hostname: '127.0.0.1',
           port,
-          path: '/v1/chat/completions',
+          path,
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           agent: false,
@@ -149,14 +151,14 @@ function direct(local: Loopback): typeof fetch {
   }
 }
 
-export async function service(root: string, local?: Loopback) {
+export async function service(root: string, local?: Loopback & { nativeChat?: boolean }) {
   if (!local) return simulatedGateway(choose)
-  const model = new ModelGateway({ directory: join(root, 'model'), fetch: direct(local) })
+  const model = new ModelGateway({ directory: join(root, 'model'), fetch: direct(local, !!local.nativeChat) })
   await model.saveSettings({
     provider: 'ollama',
     baseUrl: local.endpoint,
     model: local.model,
-    protocol: 'chat',
+    protocol: local.nativeChat ? 'ollama' : 'chat',
     timeoutMs: 30000
   })
   await model.testConnection()

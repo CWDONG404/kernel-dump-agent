@@ -36,7 +36,7 @@ export const requestShape=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('consent'),id,allow:z.boolean()}),
   z.strictObject({op:z.literal('configure'),profile:z.strictObject({
     provider:z.enum(['openai','deepseek','kimi','compatible','ollama','lmstudio']),baseUrl:text(512),model:text(160),
-    protocol:z.enum(['auto','chat','responses']),timeoutMs:z.int().min(1000).max(300000),
+    protocol:z.enum(['auto','chat','responses','ollama']),timeoutMs:z.int().min(1000).max(300000),
     keyMode:z.enum(['memory','encrypted','remove']).optional(),apiKey:z.string().max(8192).optional()
   })}),
   z.strictObject({op:z.literal('ask'),input:investigationInput}),

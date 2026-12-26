@@ -743,7 +743,16 @@ async function check(d, scale) {
   await screen('runtime')
   await test('setting-model').click()
   const { profile } = mock
+  await test('provider').selectOption('ollama')
+  assert.equal(await test('model-protocol').inputValue(), 'ollama')
+  assert.equal(await test('endpoint').inputValue(), 'http://127.0.0.1:11434')
+  await screen('settings-ollama')
+  await test('model-protocol').selectOption('chat')
+  assert.equal(await test('endpoint').inputValue(), 'http://127.0.0.1:11434/v1')
+  await test('model-protocol').selectOption('ollama')
+  assert.equal(await test('endpoint').inputValue(), 'http://127.0.0.1:11434')
   await test('provider').selectOption(profile.provider)
+  assert.equal(await test('model-protocol').locator('option[value=ollama]').count(), 0)
   await test('endpoint').fill(profile.baseUrl)
   await test('model-name').fill(profile.model)
   await page

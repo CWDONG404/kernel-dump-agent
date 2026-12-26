@@ -41,7 +41,7 @@ export const modelModeLabel: Record<ModelMode, string> = {
   prompt: '提示词约束',
   text: '文本'
 }
-const protocolLabel = { chat: 'Chat Completions', responses: 'Responses' }
+const protocolLabel = { chat: 'Chat Completions', responses: 'Responses', ollama: 'Ollama 原生' }
 const probeLabel = { connection: '连接', tools: '函数调用', structured: '结构化输出', json: 'JSON 模式' }
 type Probe = { configId: string; stage: 'pending' | 'failed' | 'finished' }
 
@@ -162,10 +162,30 @@ function ModelForm({
   }
   function preset(provider: ModelProvider) {
     const { model, baseUrl } = MODEL_PRESETS[provider]
-    set({ ...profile, provider, model, baseUrl, protocol: 'auto' })
+    set(
+      provider === 'ollama'
+        ? { ...profile, provider, model, baseUrl: new URL(baseUrl).origin, protocol: 'ollama' }
+        : { ...profile, provider, model, baseUrl, protocol: 'auto' }
+    )
     change('')
     keep(false)
     clear(false)
+  }
+  function selectProtocol(protocol: ModelProfile['protocol']) {
+    let baseUrl = profile.baseUrl
+    if (
+      profile.provider === 'ollama' &&
+      /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::\d+)?(?:\/v1)?\/?$/i.test(baseUrl)
+    ) {
+      const origin = baseUrl.replace(/(?:\/v1)?\/?$/i, '')
+      baseUrl = origin + (protocol === 'ollama' ? '' : '/v1')
+    }
+    if (baseUrl !== profile.baseUrl) {
+      change('')
+      keep(false)
+      clear(false)
+    }
+    set({ ...profile, baseUrl, protocol })
   }
   const changing = stored && !same
   async function save() {
@@ -234,7 +254,9 @@ function ModelForm({
             desc={
               hosted
                 ? '官方预设固定地址。更换服务地址请选自定义兼容接口。'
-                : '远程仅接受 HTTPS。HTTP 仅允许本机回环地址。请勿在地址中填写密钥。'
+                : profile.protocol === 'ollama'
+                  ? '仅填写本机服务根地址，不加 /v1。程序请求 12,288 个上下文令牌。请先确认服务不会转发到云端。'
+                  : '远程仅接受 HTTPS。HTTP 仅允许本机回环地址。请勿在地址中填写密钥。'
             }
           >
             <input
@@ -257,10 +279,12 @@ function ModelForm({
           <div className="form-pair">
             <Field label="请求协议">
               <select
+                data-testid="model-protocol"
                 value={profile.protocol}
-                onChange={(e) => set({ ...profile, protocol: e.target.value as ModelProfile['protocol'] })}
+                onChange={(e) => selectProtocol(e.target.value as ModelProfile['protocol'])}
               >
-                <option value="auto">自动探测</option>
+                {profile.provider === 'ollama' && <option value="ollama">Ollama 原生</option>}
+                <option value="auto">{profile.provider === 'ollama' ? '自动探测兼容协议' : '自动探测'}</option>
                 <option value="chat">Chat Completions</option>
                 <option value="responses">Responses</option>
               </select>
@@ -387,9 +411,7 @@ function Runtime() {
         <FileKey2 />
         <div>
           <b>调试符号解析 · DIA</b>
-          <p>
-            用于解析 PDB、查询类型和成员。没有符号、缺页或符号未收录私有类型时，增强组件也无法恢复这些信息。
-          </p>
+          <p>用于解析 PDB、查询类型和成员。没有符号、缺页或符号未收录私有类型时，增强组件也无法恢复这些信息。</p>
         </div>
         <Hint tone={dia ? 'ok' : 'attention'}>{dia ? '已就绪' : engineIssue ? '不可用' : '可选'}</Hint>
       </div>
@@ -437,9 +459,7 @@ function Runtime() {
       <div className="setting-title">
         <h3>符号来源</h3>
       </div>
-      <p>
-        每份样本分别选择本地目录、私有 PDB 和微软公共缓存。联网补证前可以逐项预览文件标识，模型授权互相独立。
-      </p>
+      <p>每份样本分别选择本地目录、私有 PDB 和微软公共缓存。联网补证前可以逐项预览文件标识，模型授权互相独立。</p>
     </div>
   )
 }
@@ -464,8 +484,7 @@ function Privacy() {
         严格离线时，请使用本机固定磁盘上的非同步目录，避开网络映射、按需下载与云备份。
       </p>
       <p className="body-desc">
-        从历史案件移除记录不会删除转储、已导出的
-        HTML、公共缓存或已发送的副本。无法保证存储设备上的痕迹被彻底擦除。
+        从历史案件移除记录不会删除转储、已导出的 HTML、公共缓存或已发送的副本。无法保证存储设备上的痕迹被彻底擦除。
       </p>
       <div className="setting-title">
         <h3>本案模型授权</h3>
@@ -596,10 +615,7 @@ export function Settings({ initial }: { initial?: string }) {
             )
           })}
         </div>
-        <div
-          className={cn('setting-scroll', tab === 'model' && settings ? 'model-layout' : 'scroll')}
-          key={tab}
-        >
+        <div className={cn('setting-scroll', tab === 'model' && settings ? 'model-layout' : 'scroll')} key={tab}>
           {tab === 'model' ? (
             settings ? (
               <ModelForm key={settings.configId} saved={settings} probe={probe} progress={progress} />

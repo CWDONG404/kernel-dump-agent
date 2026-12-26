@@ -8,10 +8,10 @@ export interface Options {
   review?: boolean
   repeat: number
   pin?: string
-  local?: Loopback
+  local?: Loopback & { nativeChat?: true }
 }
 export function options(args: string[]): Options {
-  const extras = ['--native', '--public-cache', '--blind-review']
+  const extras = ['--native', '--public-cache', '--blind-review', '--ollama-native']
   const invalid = () => new Error('只允许内置合成样本。参数无效，请检查 --repeat、--pin 或本机授权参数。')
   if (args.includes('--manifest') || extras.some((key) => args.filter((a) => a === key).length > 1)) throw invalid()
   const remaining: string[] = []
@@ -26,6 +26,14 @@ export function options(args: string[]): Options {
     }
   }
   // 复用 eval-lab 的严格回环端点与显式授权规则，但本通道从不接受清单、目录或用户资料。
+  const nativeChat = args.includes('--ollama-native')
+  if (nativeChat) {
+    const index = remaining.indexOf('--local-model')
+    const root = remaining[index + 1]
+    if (index < 0 || !root || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/.test(root)) throw invalid()
+    // 底层共用同一回环端口验证。原生服务只接受根路径，永不向兼容端点回退。
+    remaining[index + 1] = root + '/v1'
+  }
   const parsed = parseArgs(remaining)
   if (parsed.mode !== 'generated') throw invalid()
   const publicCache = args.includes('--public-cache')
@@ -35,7 +43,7 @@ export function options(args: string[]): Options {
     review:args.includes('--blind-review'),
     repeat: args.includes('--repeat') ? parsed.repeat : 1,
     pin: parsed.pin,
-    local: parsed.local
+    local: nativeChat && parsed.local ? { ...parsed.local, endpoint: new URL(parsed.local.endpoint).origin, nativeChat: true } : parsed.local
   }
 }
 

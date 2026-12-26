@@ -17,6 +17,7 @@ async function save(name: string, value: unknown) {
 if (args.length === 1 && args[0] === '--help') {
   console.log('默认运行 H7 三组合成回放。--repeat 1..10 交错重复，--pin 指纹固定环境。')
   console.log('--native 增加 0x7E，--public-cache 再增加 0x9F/3 和 0x9F/4，仅使用项目中已核验的缓存。')
+  console.log('--ollama-native 改用本机原生 /api/chat。仍需下列三个显式参数，地址只填 http://127.0.0.1:端口。')
   console.log('--blind-review 另存首轮结构复核卡。对照表只在主报告中，不导出模型文本。')
   console.log(
     '默认内存替身。使用本机服务需明确传入 --local-model http://127.0.0.1:端口/v1 --model 模型名 --allow-synthetic。'

@@ -11,7 +11,7 @@ export function previewOf(settings: ModelSettings, wire: WireRequest): ModelRequ
   const { mode, protocol, body } = wire
   return {
     requestId: randomUUID(), configId, provider, model, mode, protocol,
-    endpoint: baseUrl + (protocol === 'chat' ? '/chat/completions' : '/responses'),
+    endpoint: baseUrl + (protocol === 'ollama' ? '/api/chat' : protocol === 'chat' ? '/chat/completions' : '/responses'),
     body, bodySha256: createHash('sha256').update(body).digest('hex'), bytes: Buffer.byteLength(body)
   }
 }

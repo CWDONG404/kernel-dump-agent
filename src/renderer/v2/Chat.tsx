@@ -619,7 +619,9 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
           icon={ShieldCheck}
           sub={
             settings?.capabilities
-              ? (settings.capabilities.protocol === 'chat' ? 'Chat Completions' : 'Responses') +
+              ? { chat: 'Chat Completions', responses: 'Responses', ollama: 'Ollama 原生' }[
+                  settings.capabilities.protocol
+                ] +
                 ' · ' +
                 settings.model
               : settings?.model

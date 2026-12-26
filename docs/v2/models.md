@@ -11,9 +11,14 @@
 |[OpenAI](https://developers.openai.com/api/docs/guides/migrate-to-responses)|`https://api.openai.com/v1`|Responses|
 |[DeepSeek](https://api-docs.deepseek.com/)|`https://api.deepseek.com`|Chat Completions|
 |[Kimi 开放平台](https://platform.moonshot.cn/docs/guide/start-using-kimi-api)|`https://api.moonshot.cn/v1`|Chat Completions|
-|[Ollama](https://docs.ollama.com/api/openai-compatibility)|`http://127.0.0.1:11434/v1`|Chat Completions|
+|[Ollama 原生](https://docs.ollama.com/api/chat)|`http://127.0.0.1:11434`|选中 Ollama 时默认使用原生接口，不自动回退|
+|[Ollama 兼容模式](https://docs.ollama.com/api/openai-compatibility)|`http://127.0.0.1:11434/v1`|Chat Completions|
 |[LM Studio](https://lmstudio.ai/docs/developer/openai-compat)|`http://127.0.0.1:1234/v1`|Chat Completions|
 |自定义兼容服务|自有 HTTPS 地址或明确的回环地址|Chat Completions|
+
+Ollama 需要先在本机安装并加载有使用权限的模型。软件不下载权重。新选 Ollama 时，根地址加上 `/api/chat` 即实际请求地址。此前保存的兼容配置不会改变。切换协议时，普通回环地址自动补上或去掉 `/v1`，更换地址会清除原凭据。若选用本机的云模型或推理代理，数据仍可能离开本机。案件授权和发送预览与远程服务相同。
+
+原生请求设置 `stream: false`、`think: false`、`truncate: false`、`shift: false` 和 `temperature: 0`，请求 12,288 个上下文令牌，每次通过 `num_predict` 指定生成预算，避免在小显存设备上沿用过大的上下文。具体字段可对照 [Ollama 0.40.25 请求定义](https://github.com/ollama/ollama/blob/v0.40.25/api/types.go)。各版本和模型可能拒绝或忽略部分选项，尤其是推理开关。这些参数只用于单次请求，应用不修改服务全局配置。只有完整结束、角色正确且通过结构校验的回复能进入调查。空白、错误或截断回复都不能执行新操作。令牌统计来自 `prompt_eval_count` 和 `eval_count`，缺项保留为未知。
 
 - OpenAI、DeepSeek 和 Kimi 预设固定基础地址并要求密钥。其他地区的服务或自建代理应单独选择自定义配置。Ollama 和 LM Studio 预设只允许回环地址。
 - 远程服务必须使用 HTTPS。HTTP 只接受 `127.0.0.1`、`[::1]` 和 `localhost`。HTTP 的 `localhost` 保存时规范化为 `127.0.0.1`。基础地址不接受凭据、查询串、片段、路径跳转或接口后缀。地址和模型名会作为公开设置保留，切勿将敏感内容放在这些字段中。
@@ -58,6 +63,7 @@
 
 ## 无真实模型的验收
 
+- `node --import tsx --test tests/v2-ollama.test.ts` 检查原生协议、预览与请求的一致性、回环约束、截断与无授权默认路径。使用合成传输。
 - `node --import tsx --test tests/v2-model-gateway.test.ts` 使用注入的合成传输和内存密钥替身，验证协议、探测、绑定、失败账目和取消。
 - `node --import tsx --test tests/v2-model-loopback.integration.ts` 仅在 `127.0.0.1` 随机端口启动临时 HTTP 服务，核实实际字节和重定向阻断。需运行环境允许进程访问自身回环端口。
 

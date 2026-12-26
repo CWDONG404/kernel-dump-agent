@@ -19,7 +19,7 @@ const profileSchema = z.strictObject({
   provider: z.enum(MODEL_PROVIDERS),
   baseUrl: z.string().trim().min(1).max(512),
   model: z.string().trim().min(1).max(200).regex(/^[a-z0-9_.:@/-]+$/i),
-  protocol: z.enum(['auto', 'chat', 'responses']),
+  protocol: z.enum(['auto', 'chat', 'responses', 'ollama']),
   timeoutMs: z.int().min(1000).max(300_000)
 })
 const keySchema = z.string().min(1).max(2048).regex(/^[\x21-\x7e]+$/)
@@ -58,6 +58,7 @@ function normalized(profile: ModelProfile): ModelProfile {
   const baseUrl = url.href.replace(/\/$/, '')
   if (/\/(?:chat\/completions|responses|models)$/i.test(baseUrl)) throw fail()
   const provider = profile.provider
+  if (profile.protocol === 'ollama' && (provider !== 'ollama' || !local || baseUrl !== url.origin)) throw fail()
   if (isHosted(profile) && baseUrl !== MODEL_PRESETS[provider].baseUrl) throw fail()
   if ((provider === 'ollama' || provider === 'lmstudio') && !local) throw fail()
   return { ...profile, baseUrl }

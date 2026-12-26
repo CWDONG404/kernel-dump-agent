@@ -368,7 +368,9 @@ export async function experiment(args: string[]) {
           (opts.local !== undefined || reproducible),
         summary,
         rows,
-        scope: '仅使用合成材料。终判来自本地规则，引用检查不判断语义。替身验证流程，不衡量模型能力或真实根因命中率。'
+        scope: opts.local
+          ? '本机推理服务仅接收合成材料。终判来自本地规则，引用检查不判断语义，不代表真实根因命中率。'
+          : '仅使用合成材料。终判来自本地规则，引用检查不判断语义。替身验证流程，不衡量模型能力或真实根因命中率。'
       }
     } finally {
       await gateway.close()

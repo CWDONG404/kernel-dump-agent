@@ -97,12 +97,21 @@ export function encode(
       system += '\n仅返回一个符合下列 JSON Schema 的 JSON 对象，不要附加解释或 Markdown。\n'
         + JSON.stringify(responseSchema.schema)
     }
-    const chat = protocol === 'chat'
+    const native = protocol === 'ollama'
+    if (native && profile.provider !== 'ollama') throw new Error()
+    const chat = protocol === 'chat' || native
     const body: Record<string, unknown> = { model: profile.model }
     if (chat) {
       body.messages = [{ role: 'system', content: system }, { role: 'user', content: request.user }]
       if (profile.provider === 'openai') body.store = false
-      if (limit) body[profile.provider === 'openai' ? 'max_completion_tokens' : 'max_tokens'] = limit
+      if (native) {
+        // 单次请求的上下文和生成上限，不修改服务全局设置。拒绝静默删除前文。
+        body.stream = false
+        body.think = false
+        body.truncate = false
+        body.shift = false
+        body.options = { num_ctx: 12288, temperature: 0, num_predict: limit ?? 1000 }
+      } else if (limit) body[profile.provider === 'openai' ? 'max_completion_tokens' : 'max_tokens'] = limit
     } else {
       body.instructions = system
       body.input = request.user
@@ -116,7 +125,8 @@ export function encode(
     }
     if (mode === 'structured' || mode === 'json') {
       const options = { ...responseSchema, strict: true }
-      if (chat) body.response_format = mode === 'structured'
+      if (native) body.format = mode === 'structured' ? responseSchema!.schema : 'json'
+      else if (chat) body.response_format = mode === 'structured'
         ? { type: 'json_schema', json_schema: options }
         : { type: 'json_object' }
       else body.text = { format: mode === 'structured'
@@ -134,9 +144,10 @@ export function encode(
 export function usageOf(data: unknown, protocol: ModelProtocol): ModelUsage {
   const usage = isObject(data) && isObject(data.usage) ? data.usage : {}
   const count = (value: unknown) => typeof value === 'number' && value >= 0 && Number.isSafeInteger(value) ? value : null
-  const inputTokens = count(protocol === 'chat' ? usage.prompt_tokens : usage.input_tokens)
-  const outputTokens = count(protocol === 'chat' ? usage.completion_tokens : usage.output_tokens)
-  const totalTokens = count(usage.total_tokens)
+  const native = protocol === 'ollama' && isObject(data)
+  const inputTokens = count(native ? data.prompt_eval_count : protocol === 'chat' ? usage.prompt_tokens : usage.input_tokens)
+  const outputTokens = count(native ? data.eval_count : protocol === 'chat' ? usage.completion_tokens : usage.output_tokens)
+  const totalTokens = count(native ? null : usage.total_tokens)
     ?? (inputTokens !== null && outputTokens !== null ? count(inputTokens + outputTokens) : null)
   return { inputTokens, outputTokens, totalTokens }
 }
@@ -154,7 +165,19 @@ export function decode(data: unknown, wire: WireRequest): Pick<ModelReply, 'text
   }
   try {
     if (!isObject(data) || data.error) throw new Error()
-    if (wire.protocol === 'chat') {
+    if (wire.protocol === 'ollama') {
+      if (data.done !== true || data.done_reason === 'length') throw new ModelGatewayError('incomplete')
+      if (data.done_reason !== 'stop' || !isObject(data.message) || data.message.role !== 'assistant') throw new Error()
+      const msg = data.message
+      if (typeof msg.content === 'string') pieces.push(msg.content)
+      if (msg.tool_calls != null) {
+        if (!Array.isArray(msg.tool_calls)) throw new Error()
+        for (const call of msg.tool_calls) {
+          if (!isObject(call) || (call.type !== undefined && call.type !== 'function')) throw new Error()
+          pushCall(call.function)
+        }
+      }
+    } else if (wire.protocol === 'chat') {
       if (!Array.isArray(data.choices) || data.choices.length !== 1) throw new Error()
       const choice: unknown = data.choices[0]
       if (!isObject(choice)) throw new Error()
