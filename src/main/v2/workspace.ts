@@ -12,6 +12,7 @@ import { Journal, addSample, newCase, requireSample, summary } from './journal'
 import { Collector, actionShape, errorText } from './collector'
 import { Investigator, investigationInput, type Consent } from './agent'
 import { EnginePool } from './bridge'
+import { bindHandoff } from '../../shared/v2/handoff'
 import { createExercise } from './replay'
 import { hashFile, inspect, verifyStamp } from './files'
 import { describe, revise, subtype } from './judgment'
@@ -224,9 +225,10 @@ export class Workspace {
     const old=s.waits
     const m=s.modules.find(m=>m.id===input.moduleId&&m.loaded)
     if(input.state&&(!s.power?.value.irp||subtype(s)!==3||!input.phase||!m||!s.power.value.layers.some(l=>l.moduleId===m.id)))throw new Error('交接标注必须绑定本样本的电源请求、栈层和操作阶段')
+    const binding=input.state&&input.state!=='unknown'?bindHandoff(s,m!.id):undefined
     const entry=journal.add(s.id,{title:input.title,detail:'用户提供的补充记录，尚未独立核实',op:'manual',source:'manual',
-      coverage:'complete',replaces:input.state?old?.ref:undefined},input)
-    if(input.state) s.waits={ref:entry.id,value:{state:input.state,phase:input.phase!,owner:m!.name,basis:'用户提供了外部手工标注，仍需独立核实。',origin:'manual'}}
+      coverage:'complete',replaces:input.state?old?.ref:undefined},{...input,binding})
+    if(input.state) s.waits={ref:entry.id,value:{state:input.state,phase:input.phase!,owner:m!.name,binding,basis:'用户提供了外部手工标注，仍需独立核实。',origin:'manual'}}
     revise(journal.file,'人工补证',[s.id+' · 收到人工记录 '+entry.id+'，原始观察未被修改'])
     return entry.id
   }
@@ -270,6 +272,10 @@ export class Workspace {
       if(r.op==='open'){
         const journal=new Journal(this.vault.load(r.id),this.vault)
         journal.recover()
+        if(journal.file.samples.some(s=>s.waits?.value.origin==='manual')){
+          const previous=current(journal.file)
+          if(revise(journal.file,'重新核实人工记录的请求绑定')!==previous)journal.save()
+        }
         this.switchTo(journal)
         return
       }

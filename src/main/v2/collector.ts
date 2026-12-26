@@ -6,6 +6,7 @@ import { hashFile, localDirectory, verifyStamp } from './files'
 import { Journal, requireSample } from './journal'
 import { contextFamily, faultFamily, revise, subtype } from './judgment'
 import { exerciseOpen, exerciseRead, exerciseWait } from './replay'
+import { bindHandoff } from '../../shared/v2/handoff'
 
 export type Progress = (state:Omit<Activity,'at'>,save?:boolean)=>void
 const moduleId=z.string().regex(/^m\d{1,6}$/)
@@ -402,6 +403,8 @@ export class Collector {
     let entry:Evidence
     if(a.op==='wait'&&this.file.replay) {
       const value=exerciseWait(s.id,this.file.replay)
+      const owner=s.modules.find(m=>m.loaded&&m.name===value.owner)
+      if(owner)value.binding=bindHandoff(s,owner.id)
       entry=this.journal.add(s.id,{op:a.op,title,detail:value.basis,source:'replay',coverage:value.state==='unknown'?(s.id==='A'?'absent':'partial'):'complete',purpose,replaces:prior?.id},value)
       s.waits={value,ref:entry.id}
     }else {

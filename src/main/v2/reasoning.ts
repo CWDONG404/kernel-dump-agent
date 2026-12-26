@@ -3,6 +3,7 @@ import {
   type Action,type CaseFile,type Hypothesis,type Sample,type Scope,type Turn
 } from '../../shared/v2/case'
 import { actionKey } from './collector'
+import { compareHandoff, handoff } from '../../shared/v2/handoff'
 import { exceptionFamily,folded,isSystemPath,resolveModule,subtype } from './judgment'
 
 export type Goal='compare'|'disprove'|'deeper'|'threads'|'symbols'|'release'|'handoff'|'explain'|'choose'|'participants'|'other'
@@ -62,9 +63,12 @@ export function options(file:CaseFile,scope:Scope,query:string):Option[]{
     }
     if(!s.threads)add('线程',{op:'threads'},'检查是否保留可补查的请求相关线程')
     else if(s.threads.value.nextOffset!==null)add('线程',{op:'threads',offset:s.threads.value.nextOffset},'读取尚未覆盖的线程，避免把第一页当作完整清单')
-    const threads=s.threads?.value.threads.filter(t=>!t.current)??[]
+    // 先排除已覆盖或已失败的动作，再截取候选窗口。否则前 12 个缺页线程会永久遮住后续线程。
+    const seenStacks=new Set(s.stacks.map(st=>st.value.threadId))
+    const threads=s.threads?.value.threads.filter(t=>!t.current&&!seenStacks.has(t.id)&&
+      !s.actions[actionKey({sample,op:'stack',threadId:t.id})])??[]
     const related=(id:string)=>s.power?.value.threadId===id||s.waits?.value.thread===id
-    for(const t of [...threads].sort((x,y)=>Number(related(y.id))-Number(related(x.id))||Number(y.state===5)-Number(x.state===5)).filter(t=>!s.stacks.some(st=>st.value.threadId===t.id)).slice(0,12)) {
+    for(const t of threads.sort((x,y)=>Number(related(y.id))-Number(related(x.id))||Number(y.state===5)-Number(x.state===5)).slice(0,12)) {
       add('路径',{op:'stack',threadId:t.id},related(t.id)?'交叉核对记录指向的等待线程':'检查其他线程是否涉及相同模块，单独保留栈的来源')
     }
     const nt=s.modules.find(m=>m.loaded&&/^(nt|ntoskrnl|ntkrnlmp)$/i.test(folded(m.name)))
@@ -74,7 +78,8 @@ export function options(file:CaseFile,scope:Scope,query:string):Option[]{
       for(const [name,field] of checks)add('类型',{op:'lookup',moduleId:nt.id,kind:'field',name,field},'实测 '+name+'.'+field+' 是否可解析，区分类型缺失与对象页缺失')
     }
     const ids=unique([s.fault?.value.moduleId,...(s.power?.value.layers.map(l=>l.moduleId)??[]),...s.stacks.flatMap(st=>st.value.frames.map(f=>f.moduleId)),nt?.id])
-    const modules=s.modules.filter(m=>m.loaded&&(ids.includes(m.id)||query.toLowerCase().includes(m.name.toLowerCase())))
+    const modules=s.modules.filter(m=>m.loaded&&(ids.includes(m.id)||query.toLowerCase().includes(m.name.toLowerCase()))&&
+      !s.actions[actionKey({sample,op:'module',moduleId:m.id})])
     for(const m of modules.sort((a,b)=>Number(isSystemPath(a.name))-Number(isSystemPath(b.name))).slice(0,8)) {
       add('版本',{op:'module',moduleId:m.id},'核对参与模块的版本与符号身份，避免仅按同名归组')
     }
@@ -125,11 +130,13 @@ export function hypotheses(file:CaseFile,scope:Scope):Hypothesis[] {
     if(pair.kind==='duplicate')continue
     const a=file.samples.find(s=>s.id===pair.left)!,b=file.samples.find(s=>s.id===pair.right)!
     if(subtype(a)===3&&subtype(b)===3) {
-      const positive=unique([a,b].map(s=>s.waits?.value.state==='queued'?s.waits.ref:null))
-      const negative=unique([a,b].map(s=>s.waits?.value.state==='forwarded'?s.waits.ref:null))
-      result.push({id:'P'+a.id+b.id,title:a.id+' 与 '+b.id+' 都停在同一层的发送前队列',
+      const comparison=compareHandoff(a,b)
+      const aligned=comparison.comparable&&pair.kind!=='unknown'
+      const positive=aligned?unique([a,b].map(s=>s.waits?.value.state==='queued'?s.waits.ref:null)):[]
+      const negative=aligned?unique([a,b].map(s=>s.waits?.value.state==='forwarded'?s.waits.ref:null)):[]
+      result.push({id:'P'+a.id+b.id,title:a.id+' 与 '+b.id+' 都停在同一层的发送前队列'+(comparison.manual?'（人工标注，待复核）':''),
         prediction:'两台机器都应在同一阶段保留未交接的请求和未满足的依赖。',
-        verdict:negative.length?'challenged':pair.kind==='joint'?'supported':pair.kind==='unknown'?'blocked':'open',
+        verdict:!aligned?'blocked':negative.length?'challenged':pair.kind==='joint'?'supported':'open',
         support:positive,against:negative,next:pair.next})
     } else {
       result.push({id:'P'+a.id+b.id,title:a.id+' 与 '+b.id+' 的故障位置可以对齐',
@@ -148,8 +155,8 @@ export function hypotheses(file:CaseFile,scope:Scope):Hypothesis[] {
       if(f.candidates.length)result.push({id:'V'+s.id,title:s.id+' 的报错点可能使用了更早被破坏的对象',
         prediction:'需要对象来源、生命周期或更早的违规记录才能区分损坏来源。',verdict:'open',support:[],against:[],next:'比较异常现场与调用者的对象来源，补充受控复现。'})
     } else if(subtype(s)===3&&(scope!=='all'||file.samples.length===1)){
-      const wait=s.waits
-      result.push({id:'Q'+s.id,title:s.id+' 的请求尚未转交下层',prediction:'相同请求的队列记录应显示发送条件仍未满足。',
+      const wait=handoff(s).status==='linked'?s.waits:undefined
+      result.push({id:'Q'+s.id,title:s.id+' 的请求尚未转交下层'+(wait?.value.origin==='manual'?'（人工标注，待复核）':''),prediction:'相同请求的队列记录应显示发送条件仍未满足。',
         verdict:wait?.value.state==='queued'?'supported':wait?.value.state==='forwarded'?'challenged':'blocked',
         support:wait?.value.state==='queued'?[wait.ref]:[],against:wait?.value.state==='forwarded'?[wait.ref]:[],next:f.next})
     }

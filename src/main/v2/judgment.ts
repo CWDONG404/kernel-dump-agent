@@ -4,6 +4,7 @@ import {
   type Candidate, type CaseFile, type Finding, type Judgment, type Pair, type Sample, type Strength
 } from '../../shared/v2/case'
 import type { NativeModule } from '../../shared/v2/native'
+import { compareHandoff, handoff, requestSites } from '../../shared/v2/handoff'
 
 export const folded=(n:string)=>n.toLowerCase().replace(/\.(sys|exe|dll)$/,'')
 export const moduleKey=(name:string)=>name.toLowerCase().split(/[\\/]/).at(-1)??''
@@ -60,7 +61,7 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
     candidates.push({...info,name:m.name,version:m.version,moduleId:m.id,refs:unique([...info.refs,s.moduleRefs[m.id]])})
   }
   if(code===0x9f) {
-    const p=s.power?.value, sub=subtype(s), w=s.waits?.value
+    const p=s.power?.value, sub=subtype(s), observation=handoff(s), w=observation.wait
     if(s.power) refs.push(s.power.ref)
     if(sub===3) {
       location=displayAddress(base.value.args[3])
@@ -69,9 +70,13 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
       if(!p?.layers.some(l=>l.current&&l.moduleId)) gaps.push('尚未定位请求的当前栈层，不能把设备栈的任一成员当作阻塞方')
       if(p?.irp&&p.layers.some(l=>l.current&&l.moduleId)) level='linked'
       if(!w || w.state==='unknown') gaps.push('没有覆盖请求交接时刻的完整记录')
+      if(observation.status==='unbound'&&s.waits) {
+        refs.push(s.waits.ref)
+        gaps.push('交接记录未能唯一绑定当前请求和栈层，请重新核对后标注')
+      }
       if(w&&s.waits) {
         refs.push(s.waits.ref)
-        const origin=w.origin==='manual'?'人工记录称':'合成事件显示'
+        const origin=w.origin==='manual'?'待复核的人工记录称':'合成事件显示'
         if(w.state==='queued') {
           summary=origin+'请求仍在发送前队列中。优先检查该队列的未完成依赖。'
           next='复核请求与队列的绑定和唤醒条件，排查上游依赖与超时取消路径。'
@@ -88,13 +93,14 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
         const m=resolveModule(s,layer.moduleId)
         if(!m) continue
         const isInIRP=rows.includes(layer)
-        const held=w?.state==='queued'&&w.owner&&moduleKey(w.owner)===moduleKey(m.name)
-        const why=held?'发送前队列记录与本机受阻请求相符。':isInIRP&&layer.current?'当前 IRP 栈位置关联该模块的设备。':
+        const bound=isInIRP&&observation.binding?.moduleId===m.id&&observation.binding.slot===layer.index
+        const held=bound&&w?.state==='queued'
+        const why=held?(w.origin==='manual'?'人工标注称请求在此层等待下发，待独立复核。':'发送前队列记录与本机受阻请求相符。'):isInIRP&&layer.current?'当前 IRP 栈位置关联该模块的设备。':
           isInIRP?'该设备出现在此请求的栈位置。':'设备栈包含该模块，请求是否经过该层仍待核实。'
         add(m,{role:isSystemPath(m.name)?'observer':isInIRP?'request':'participant',
           level:held||isInIRP&&layer.current?'linked':'limited',reason:why,
-          against:w?.state==='forwarded'&&w.owner&&moduleKey(m.name)===moduleKey(w.owner)?'交接记录反驳了请求留在本层的解释。':'栈位置不能说明谁应完成请求，调用方也可能正在等待下层。',
-          next,refs:unique([s.power?.ref,held||w?.state==='forwarded'?s.waits?.ref:null])})
+          against:bound&&w?.state==='forwarded'?(w.origin==='manual'?'人工标注称请求已交给下层，复核后可反驳请求仍留在本层的解释。':'交接记录反驳了请求留在本层的解释。'):'栈位置不能说明谁应完成请求，调用方也可能正在等待下层。',
+          next,refs:unique([s.power?.ref,bound?s.waits?.ref:null])})
       }
     } else if(sub===4) {
       location=displayAddress(base.value.args[2])
@@ -202,34 +208,49 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
   if(code===0x9f) {
     if(subtype(a)!==subtype(b))return {...pair,reason:'电源故障的参数子型不同，不能仅因停止码相同而合并。'}
     if(subtype(a)!==3)return {...pair,reason:'同为电源故障，缺少可以对齐的等待依赖。'}
-    const x=a.waits?.value, y=b.waits?.value
-    const aa=a.power?.value, bb=b.power?.value
-    if(!aa?.irp||!bb?.irp||!aa.layers.length||!bb.layers.length){
-      pair.missing.push('没有两边可核对的 IRP 栈记录')
+    const first=handoff(a), second=handoff(b)
+    const x=first.wait, y=second.wait
+    const aa=requestSites(a),bb=requestSites(b)
+    if(!aa.length||!bb.length){
+      pair.missing.push('没有两边可核对的 IRP 栈记录，附加设备或线程栈重叠不能补足')
       return pair
     }
     pair.common.push('均为阻塞电源 IRP')
+    // 附加链或无关线程中的相同名称无法证明 IRP 实际经过了同一层。
+    const shared=aa.filter(l=>!isSystemPath(l.module.name)&&bb.some(r=>moduleKey(l.module.name)===moduleKey(r.module.name)&&
+      l.binding.major===r.binding.major&&l.binding.minor===r.binding.minor))
+    const comparison=compareHandoff(a,b)
+    if(first.binding)pair.refs=unique([...pair.refs,a.moduleRefs[first.binding.moduleId]])
+    if(second.binding)pair.refs=unique([...pair.refs,b.moduleRefs[second.binding.moduleId]])
     const compareAt='核对两台设备各自请求的发送前队列和下层交接记录。'
+    if(first.status==='unbound'||second.status==='unbound') {
+      pair.missing.push('至少一份交接记录未绑定当前请求栈层')
+      return {...pair,reason:'交接记录的请求或栈层无法核验，不据此判断共同等待条件。',next:compareAt}
+    }
     if(x?.state==='unknown'||y?.state==='unknown') {
       pair.missing.push(...[a,b].filter(s=>s.waits?.value.state==='unknown').map(s=>s.id+' 缺少交接区间'))
       return {...pair,reason:'交接记录存在缺口。未观察到交接不能证明请求仍留在队列。',next:'保持关联，补抓完整交接区间。'}
     }
-    if(x&&y&&x.phase&&x.phase===y.phase&&overlap.length) {
-      const prefix=x.origin==='manual'||y.origin==='manual'?'根据待复核的人工标注，':''
+    if(x&&y&&comparison.comparable) {
+      const prefix=comparison.manual?'根据待复核的人工标注，':''
       if(x.state!==y.state) {
         pair.conflicts.push((x.state==='queued'?a.id:b.id)+' 在发送前等待，'+(x.state==='forwarded'?a.id:b.id)+' 已交给下层')
         return {...pair,kind:'separate',reason:prefix+'同一阶段观察到不同的交接状态，反驳“都停在发送前”的解释。',
           next:'分开复现两条等待路径，仍需排查共同的上游时序。'}
       }
-      if(x.state==='queued'&&y.state==='queued'&&x.owner&&y.owner&&moduleKey(x.owner)===moduleKey(y.owner)&&overlap.some(c=>moduleKey(c.name)===moduleKey(x.owner!))){
-        pair.common.push('同一操作阶段的发送前队列依赖')
-        return {...pair,kind:'joint',reason:prefix+'各自的请求都关联到相同过滤层的发送前队列，等待条件相符。',
+      if(x.state==='queued'&&y.state==='queued'){
+        pair.common.push(prefix+'同一操作阶段、同名请求层有发送前等待记录')
+        return {...pair,kind:'joint',reason:prefix+'同一操作阶段的请求均在同名模块处标为发送前等待。仍需确认各自的等待条件。',
           next:'优先合查，分别验证队列唤醒条件和修复后表现，暂不合并缺陷。'}
       }
     }
-    if(x&&y&&x.phase!==y.phase) pair.missing.push('两份交接记录的操作阶段尚未对齐')
+    if(comparison.phase==='different')pair.missing.push('两份交接记录的操作阶段尚未对齐')
+    if(comparison.owner==='different')pair.missing.push('两份交接记录所指请求层不同')
+    if(comparison.operation==='different')pair.missing.push('两个请求层的电源操作不同')
     if(!x||!y)pair.missing.push('仍需逐机核实请求交接状态')
-    return {...pair,kind:overlap.length?'similar':'unknown',reason:overlap.length?'受阻请求与参与路径相似，不能据此推断同一阻塞方。':'同一超时子型，缺少共同的请求路径。',next:compareAt}
+    return {...pair,kind:shared.length?'similar':'unknown',reason:x&&y&&!comparison.comparable?
+      '交接记录的请求层、操作或阶段未对齐，不能相互印证或反驳。':
+      shared.length?'受阻请求与参与路径相似，不能据此推断同一阻塞方。':'同一超时子型，缺少共同的请求路径。',next:compareAt}
   }
   if(faultFamily(code)){
     const x=a.fault?.value, y=b.fault?.value

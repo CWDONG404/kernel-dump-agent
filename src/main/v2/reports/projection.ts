@@ -4,6 +4,7 @@ import {
   type Candidate, type CaseFile, type Evidence, type Finding, type Pair, type Sample, type Scope
 } from '../../../shared/v2/case'
 import type { NativeModule } from '../../../shared/v2/native'
+import { compareHandoff, handoff } from '../../../shared/v2/handoff'
 
 export interface ReportOptions {
   names?: boolean
@@ -93,8 +94,10 @@ type ModuleLabel = ReturnType<typeof moduleLabels>
 function nextFor(s: Sample) {
   if (!s.open) return '先核对转储来源、读取状态和调试组件。'
   if (powerType(s) === 3) {
-    if (s.waits?.value.state === 'queued') return '核实请求与队列的关联，记录唤醒、取消和完成时序。'
-    if (s.waits?.value.state === 'forwarded') return '核实下层操作与完成回调，同时检查上层是否改变时序。'
+    const { wait, status } = handoff(s)
+    if (status === 'unbound') return '重新核对交接标注所指的请求、设备与栈层。'
+    if (wait?.state === 'queued') return '核实请求与队列的关联，记录唤醒、取消和完成时序。'
+    if (wait?.state === 'forwarded') return '核实下层操作与完成回调，同时检查上层是否改变时序。'
     return '补采同一请求的入队、下发、接收与完成记录。'
   }
   if (powerType(s) === 4) return '检查 PnP 持锁线程的调用栈，定位其等待的对象。'
@@ -133,14 +136,15 @@ function sampleView(s: Sample, f: Finding | undefined, options: Flags, moduleLab
   if (!s.open) gaps.push('缺少可读的停止参数。')
   if (sub === 3) {
     facts.push('电源请求超时。')
-    const wait = s.waits?.value
+    const { wait, status, binding } = handoff(s)
     const currentLayer = s.power?.value.layers.find(layer => layer.current && layer.moduleId)
     if (currentLayer) facts.push('当前请求栈层关联 ' + moduleLabel(s, currentLayer.moduleId) + '。')
     else gaps.push('未定位当前请求栈层。')
     if (wait && (wait.state === 'queued' || wait.state === 'forwarded')) {
       const origin = wait.origin === 'replay' ? '合成记录' : '人工标注（待复核）'
-      facts.push(origin + (wait.state === 'queued' ? '显示请求在发送前排队。' : '显示请求已交给下层。'))
-    } else gaps.push('交接区间未覆盖，无法确认请求是否已发出。')
+      const layer = binding ? '（请求层 ' + moduleLabel(s, binding.moduleId) + '）' : ''
+      facts.push(origin + layer + (wait.state === 'queued' ? '显示请求在发送前排队。' : '显示请求已交给下层。'))
+    } else gaps.push(status === 'unbound' ? '交接记录无法绑定当前请求和栈层。' : '交接区间未覆盖，无法确认请求是否已发出。')
   }
   if (sub === 4) {
     facts.push('电源切换等待 PnP 同步超时。')
@@ -195,14 +199,18 @@ function pairView(pair: Pair, file: CaseFile, refs: RefBuilder) {
   const b = file.samples.find(s => s.id === pair.right)
   const name = scope(pair.left) + ' / ' + scope(pair.right)
   let observation = ''
-  const x = a?.waits?.value, y = b?.waits?.value
+  const x = a && handoff(a).wait, y = b && handoff(b).wait
   const isHandoff = a && b && powerType(a) === 3 && powerType(b) === 3 && pair.kind !== 'duplicate'
   if (isHandoff) {
     const wait = { queued: '在发送前排队', forwarded: '已交给下层', unknown: '交接情况不明' }
-    if (x?.origin === 'manual' || y?.origin === 'manual') observation += '人工交接标注待复核。'
+    const comparison = compareHandoff(a, b)
+    if (comparison.manual) observation += '人工交接标注待复核。'
     observation += scope(a.id) + ' ' + label(wait, x?.state, '缺少交接记录') + '，'
       + scope(b.id) + ' ' + label(wait, y?.state, '缺少交接记录') + '。'
-    if (x?.phase && y?.phase && x.phase !== y.phase) observation += '两份记录的操作阶段未对齐。'
+    if (comparison.phase === 'different') observation += '两份记录的操作阶段未对齐。'
+    if (comparison.owner === 'different') observation += '两份记录指向不同请求层。'
+    if (comparison.operation === 'different') observation += '请求的电源操作不同。'
+    if (!comparison.comparable) observation += '交接方向不可直接对照。'
   }
   if (!observation && a?.open && b?.open && pair.kind !== 'duplicate') {
     observation = a.open.value.code === b.open.value.code ? '停止码一致。' : '停止码不同。'

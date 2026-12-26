@@ -4,6 +4,7 @@ import {
   type CaseFile, type Evidence, type Sample, type Scope, type Target
 } from './case'
 import type { NativeLocation, NativeModule, NativePowerLayer } from './native'
+import { handoff } from './handoff'
 
 export type GraphLevel = 'fact' | 'link' | 'hypothesis' | 'conflict' | 'missing'
 export type NodeKind = 'bugcheck' | 'exception' | 'thread' | 'frame' | 'module' | 'device' | 'irp'
@@ -189,7 +190,8 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
     let linkedId = ''
     let linkedAddress = ''
     let linkedRef = ''
-    const waiting = s.waits?.value
+    const observation = handoff(s)
+    const waiting = observation.wait
     const waitRef = valid(a, s.waits?.ref)
     if (power && powerRef && subtype === power.subtype && (subtype === 3 || subtype === 4)) {
       const ref = powerRef.id
@@ -209,14 +211,15 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
           irp = node(a, 'irp', 'irp', 1, 1, '受阻电源 IRP', address(power.irp),
             '第 4 个停止参数指向此请求。当前请求栈位置不能单独说明哪一层负责完成。', 'fact', [ref])
           edge(root, irp, '第 4 参数', '请求地址与本样本停止参数一致。', 'fact', [start.id, ref])
-          if (waiting && waitRef && ['manual', 'replay'].includes(waitRef.source)) {
-            const manual = waitRef.source === 'manual' || waiting.origin === 'manual'
-            const known = good(waitRef) && waiting.state !== 'unknown'
-            const state = known ? (waiting.state === 'queued' ? '发送前排队' : '已交给下层') : '交接未覆盖'
+          if (s.waits && waitRef && ['manual', 'replay'].includes(waitRef.source)) {
+            const manual = waitRef.source === 'manual' || s.waits.value.origin === 'manual'
+            const known = good(waitRef) && observation.status === 'linked' && waiting?.origin === waitRef.source
+            const state = known ? (waiting.state === 'queued' ? '发送前排队' : '已交给下层')
+              : observation.status === 'unbound' ? '交接绑定待核对' : '交接未覆盖'
             const status = known ? (manual ? 'link' : 'fact') : 'missing'
             watch = node(a, 'handoff', 'queue', 2, 2, state, manual ? '人工标注 · 待复核' : '合成队列记录',
               known ? (manual ? '人工标注称请求' : '合成记录显示请求') + state + '。仍需核对完成时序。'
-                : '未覆盖交接区间，不能据此断定请求从未发出。', status, [waitRef.id])
+                : '未覆盖交接区间或无法核实原请求栈层，不能推断请求的发送状态。', status, [waitRef.id])
             edge(irp, watch, manual ? '人工标注' : '核对交接',
               '仅将本样本的交接记录关联到该请求，不跨样本复用请求对象。', status, [ref, waitRef.id])
           }
@@ -248,9 +251,8 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
               edge(irp, to, primary ? '当前位置关联' : '请求关联',
                 '请求栈位置关联到模块，仅用于核对请求路径。', 'link', refs)
             }
-            if (watch && waiting?.owner && waiting.state !== 'unknown' && waitRef && good(waitRef)
-              && waiting.owner.toLowerCase() === m.name.toLowerCase()
-              && [...modules.values()].filter(x => x.name.toLowerCase() === m.name.toLowerCase()).length === 1) {
+            if (watch && inRequest && observation.binding?.moduleId === m.id && observation.binding.slot === layer.index
+              && waitRef && good(waitRef) && waiting?.origin === waitRef.source) {
               edge(watch, to, '记录提及', '交接记录明确提及此模块。不能由此认定阻塞方。', 'link', [waitRef.id, ...refs])
             }
           }
@@ -351,9 +353,9 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
         edge(owner, fr, '包含帧', '此帧直接来自该上下文的展开记录。', 'fact', [e.id])
         attachLocation(fr, frame, e.id, rank + 1)
       }
-      if (stack.truncated || !stack.contextRestored || !frames.length) {
+      if (stack.truncated || !stack.contextRestored || !frames.length || e.coverage === 'partial') {
         const gap = node(a, 'limit-' + e.id, 'evidence', 4, Math.max(6, baseRank + 1),
-          stack.truncated ? '栈已截断' : !frames.length ? '未取得栈帧' : '上下文未恢复',
+          stack.truncated ? '栈已截断' : !frames.length ? '未取得栈帧' : !stack.contextRestored ? '上下文未恢复' : '栈仅部分核实',
           '仅据已读范围判断', '当前记录不足以排除其他路径，不得补画未观测到的调用关系。', 'missing', [e.id])
         edge(owner, gap, '覆盖限制', '栈展开记录的完整性限制。', 'missing', [e.id])
       }
@@ -433,8 +435,9 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
     if (refs.some(ref => !good(evidence.get(ref)!))) continue
     const level = h.against.length || h.verdict === 'challenged' ? 'conflict' : h.verdict === 'blocked' ? 'missing' : 'hypothesis'
     const status = { open: '仍待验证', blocked: '证据不足', supported: '有支持记录', challenged: '存在反证' }[h.verdict]
+    const manual = refs.some(ref => evidence.get(ref)?.source === 'manual')
     const to = node(ids.length > 1 ? 'all' : ids[0]!, 'hypothesis-' + i, 'hypothesis', 4, multi ? 10 : 7,
-      h.title, status, h.prediction + ' ' + h.next, level, refs)
+      h.title, manual ? status + ' · 人工待复核' : status, h.prediction + ' ' + h.next, level, refs)
     for (const [target, items] of owners) {
       const contradiction = items.some(ref => h.against.includes(ref))
       const positive = items.some(ref => h.support.includes(ref))

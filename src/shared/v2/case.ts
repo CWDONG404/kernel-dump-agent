@@ -33,12 +33,22 @@ export interface FileInfo {
 }
 export interface Measure<T> { ref:string; value:T }
 export type Disposition = 'queued'|'forwarded'|'unknown'
+// 地址和层号仅用于在同一份转储内复核人工记录，绝不能跨样本比较或直接发送。
+export interface HandoffBinding {
+  moduleId:string
+  slot:number
+  irp:string
+  device:string
+  major:number
+  minor:number
+}
 export interface Waiting {
   state:Disposition
   phase:string
   thread?:string
   basis:string
   owner?:string
+  binding?:HandoffBinding
   origin:'replay'|'manual'
 }
 export type Replay = 'counterexample'|'similar'|'partial'
