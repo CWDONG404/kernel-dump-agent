@@ -106,6 +106,7 @@ function Transcript({ turn, working = false }: { turn: Turn; working?: boolean }
           {turn.modelNote && (
             <div className="model-note">
               <span>模型意见 · 需复核</span>
+              <small>复测与符号重载历史由本机核对，模型只看到授权内容。</small>
               <p>{turn.modelNote}</p>
               <Refs ids={turn.modelRefs ?? []} />
             </div>
@@ -148,6 +149,13 @@ function Transcript({ turn, working = false }: { turn: Turn; working?: boolean }
   )
 }
 
+const freshGrant = (): GrantInput => ({
+  fields: { names: false, question: false, versions: false },
+  pause: false,
+  requests: 6,
+  bytes: 160000
+})
+
 export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => void }) {
   const { file, sample, page, scope, select, state, settings, showAgent, send, modal, busy, agentOpen } = useCase()
   const [value, setValue] = useState('')
@@ -155,12 +163,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
   const [strategy, setStrategy] = useState<'D3' | 'B+'>('D3')
   const [pending, setPending] = useState<Prompt>()
   const [configure, setConfigure] = useState(false)
-  const [grant, setGrant] = useState<GrantInput>({
-    fields: { names: false, question: false, versions: false },
-    pause: false,
-    requests: 6,
-    bytes: 160000
-  })
+  const [grant, setGrant] = useState<GrantInput>(freshGrant)
   const [turns, setTurns] = useState(10)
   const [menu, setMenu] = useState(false)
   const log = useRef<HTMLDivElement>(null)
@@ -173,6 +176,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
     file.grant &&
     Date.parse(file.grant.expires) > Date.now() &&
     file.grant.remaining > 0 &&
+    file.grant.byteBalance > 0 &&
     (scope === 'all'
       ? file.samples.every((s) => file.grant?.scope.includes(s.id))
       : file.grant.scope.includes(scope))
@@ -181,6 +185,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
     if (!draft.goal.trim() || busy || busyRef.current) return
     const target = draft.scope ?? scope
     if (model && !permission && (!granted || target !== scope || configure)) {
+      setGrant(freshGrant())
       setPending(draft)
       return
     }
@@ -505,6 +510,11 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
               授权仅覆盖{(pending.scope ?? scope) === 'all' ? '当前全案样本' : '样本 ' + (pending.scope ?? scope)}
               。默认发送问题类型、停止码、模块别名与符号状态、提取的现场特征、记录编号和可选动作。授权最长 8 小时。
             </Note>
+            {file.grant && (
+              <Note tone="attention">
+                点击“查看完整请求”即撤销旧授权。拒绝发送或生成失败不会恢复旧授权。确认发送后启用新额度，保留历史记录。
+              </Note>
+            )}
             {(['names', 'versions', 'question'] as const).map((k, i) => (
               <Switch
                 key={k}
@@ -519,7 +529,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
               />
             ))}
             <div className="form-grid">
-              <Field label="案件请求次数">
+              <Field label="本次授权请求上限">
                 <select
                   value={grant.requests}
                   onChange={(e) => setGrant({ ...grant, requests: Number(e.target.value) })}
@@ -531,7 +541,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
                   ))}
                 </select>
               </Field>
-              <Field label="正文总量上限">
+              <Field label="本次正文总量上限">
                 <select
                   value={grant.bytes}
                   onChange={(e) => setGrant({ ...grant, bytes: Number(e.target.value) })}

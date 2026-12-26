@@ -433,6 +433,7 @@ function Workbench() {
     try {
       setSettings(await window.kda.settings())
     } catch {
+      setSettings(undefined)
       toast('模型设置无法读取，可继续本机调查', 'attention')
     }
   }
@@ -441,7 +442,6 @@ function Workbench() {
       const result = await job
       if (result.detail) toast(result.detail, result.ok ? 'ok' : 'bad')
       if (result.ok) {
-        if (op === 'configure' || op === 'probe') await refreshModel()
         if (op && ['rename', 'open', 'demo', 'home', 'remove'].includes(op)) close()
       }
       return result
@@ -449,6 +449,9 @@ function Workbench() {
       const detail = '应用未能完成这项操作。请检查本机环境与记录。'
       toast(detail, 'bad')
       return { ok: false, detail }
+    } finally {
+      // 开始复测会清空旧能力。失败、取消或拒绝也应以网关实际状态为准。
+      if (op === 'configure' || op === 'probe') await refreshModel()
     }
   }
   const send: UI['send'] = (r) => dispatch(window.kda.send(r), r.op)

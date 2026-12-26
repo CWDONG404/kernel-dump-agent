@@ -70,13 +70,17 @@ function ModelForm({ saved }: { saved: ModelSettings }) {
       profile: {
         ...profile,
         apiKey: secret || undefined,
-        keyMode: secret ? (persist ? 'encrypted' : 'memory') : erase ? 'remove' : undefined
+        keyMode: secret ? (persist ? 'encrypted' : 'memory') : erase || changing ? 'remove' : undefined
       }
     })
     if (result.ok) {
       change('')
       clear(false)
       keep(false)
+      // 规范化后若仍是同一配置，React 不会重新挂载表单。
+      const normalized = await window.kda.settings().catch(() => null)
+      if (normalized && normalized.configId === saved.configId)
+        set({ ...profile, baseUrl: normalized.baseUrl, model: normalized.model })
     }
   }
   return (

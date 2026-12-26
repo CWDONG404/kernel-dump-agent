@@ -41,6 +41,16 @@ export class Investigator {
   async ask(input:InvestigationInput,signal:AbortSignal) {
     const ask=investigationInput.parse(input)
     const {file,journal}=this.collector
+    // 提交新的授权范围即放弃旧授权。先提交撤销，避免等待预览、降级或中断期间重开仍能沿用旧范围。
+    const replacing=!!ask.grant&&!!file.grant
+    if(replacing){
+      delete file.grant
+      try { journal.save() }
+      catch { throw new Error('无法保存旧授权的撤销记录，未准备或发送模型请求。请检查案件存储并重新核对授权。') }
+    }
+    const inherited=file.grant
+    const samples=file.samples.map(sample=>({sample,id:sample.id}))
+    const caseId=file.id
     const selected=inScope(file,ask.scope).map(s=>s.id)
     if(!selected.length||!current(file))throw new Error('请等待初查完成，再选择样本开始提问')
     const t=Date.now()
@@ -96,56 +106,82 @@ export class Investigator {
     const modeled=async()=>{
       const gateway=this.hooks.model
       if(!gateway)throw new Error('模型服务未配置')
+      let grant=inherited
+      if(!grant&&!ask.grant)throw new Error('案件没有有效的模型授权')
+      const fields={...(grant?.fields??ask.grant!.fields)}
+      const pause=grant?.pause??ask.grant!.pause
+      // 预览和网络准备均会让出执行权。每次恢复时检查是否仍对应同一批样本与同一份授权。
+      const checkScope=()=>{
+        active.throwIfAborted()
+        if(file.grant!==grant)throw new Error('模型授权已撤回或变更')
+        if(file.id!==caseId||file.samples.length!==samples.length||samples.some(({sample,id},i)=>file.samples[i]!==sample||sample.id!==id)||
+          grant&&(!selected.every(id=>grant!.scope.includes(id))||!(Date.parse(grant.expires)>Date.now())||
+            grant.pause!==pause||grant.fields.question!==fields.question||grant.fields.names!==fields.names||
+            grant.fields.versions!==fields.versions)){
+          delete file.grant
+          journal.save()
+          throw new Error('案件授权已过期、样本或字段范围已变化，需重新核对')
+        }
+      }
+      checkScope()
       const settings=await gateway.getSettings()
+      checkScope()
       if(!settings.capabilities)throw new Error('模型尚未通过本次会话的连接测试')
       turn.modelName=settings.model
-      let grant=ask.grant?undefined:file.grant
-      if(!grant&&!ask.grant)throw new Error('案件没有有效的模型授权')
-      const fields=grant?.fields??ask.grant!.fields
       let mustApprove=!grant
       let staleRounds=0
       while(turn.calls<limits.calls&&turn.actions<limits.actions){
-        active.throwIfAborted()
+        checkScope()
         note('根据本轮证据准备模型请求')
         const remaining=limits.actions-turn.actions
         const plan=preparePlan(file,turn,fields,settings.capabilities.tools,remaining)
         if(!plan.refs.size)throw new Error('没有可引用的已授权事实')
         const prepared=await gateway.prepare(plan.request)
+        checkScope()
         const {body,...p}=prepared.preview
-        const requests=grant?.remaining??ask.grant?.requests??0,bytes=grant?.byteBalance??ask.grant?.bytes??0
-        if(requests<1||bytes<p.bytes||(turn.bytes??0)+p.bytes>limits.bytes||remainingInput<=0||remainingOutput<1000){
-          turn.stop='已达到模型请求、用量或正文预算，未发送下一次请求'
+        if(settings.configId!==p.configId||settings.model!==p.model||settings.provider!==p.provider||
+          grant&&!validGrant(grant,selected,p)){
+          delete file.grant
+          journal.save()
+          turn.stop='案件授权已过期、目标或配置已变化，需重新核对'
           return
         }
-        if(grant&&!validGrant(grant,selected,p)){
-          delete file.grant
-          turn.stop='案件授权已过期、目标或配置已变化，需重新核对'
+        const requests=grant?.remaining??ask.grant?.requests??0,bytes=grant?.byteBalance??ask.grant?.bytes??0
+        if(!Number.isSafeInteger(requests)||!Number.isSafeInteger(bytes)||requests<1||bytes<p.bytes||
+          (turn.bytes??0)+p.bytes>limits.bytes||remainingInput<=0||remainingOutput<1000){
+          turn.stop='已达到模型请求、用量或正文预算，未发送下一次请求'
           return
         }
         // 案件授权可以复用已选结构化字段。新问题中的自由文本每轮都须先展示，避免自动外发后续补充。
         const newQuestion=fields.question&&turn.calls===0
-        if(mustApprove||grant?.pause||newQuestion){
+        if(mustApprove||pause||newQuestion){
           const extra=[fields.names?'含模块名':'模块字段匿名',fields.versions?'含系统与模块版本':'隐藏版本字段',
             fields.question?'发送本轮问题原文，文字中的名称、版本和敏感信息不会自动移除':'仅问题类型'].join(' · ')
-          const frequency=(grant?.pause??ask.grant?.pause)?'逐次确认':
+          const frequency=pause?'逐次确认':
             fields.question?'本轮范围内可自动追加，下个问题原文需重新确认':'授权范围内后续自动发送'
+          const history=mustApprove&&file.sends.length?' · 本案历史预扣 '+file.sends.length+' 次 / '+
+            file.sends.reduce((n,r)=>n+r.request.bytes,0)+' B（含失败或状态未知的请求）':''
           const ok=await this.hooks.consent?.({
             id:p.requestId,kind:'model',title:mustApprove?'核准本案模型访问':newQuestion?'核准本轮问题原文':'核准本次模型请求',destination:p.endpoint,
             detail:[p.model,p.protocol,selected.join(' / '),extra].join(' · '),
-            budget:'当前 '+p.bytes+' B · 余额 '+requests+' 次 / '+bytes+' B · 每次最多 1000 输出 token'+
-            ' · '+frequency+(mustApprove?' · 仅本案 8 小时':''),
+            budget:(mustApprove&&replacing?'旧授权已撤销 · ':'')+'当前 '+p.bytes+' B · '+
+              (mustApprove?'本次新授权上限 ':'余额 ')+requests+' 次 / '+bytes+' B · 每次最多 1000 输出 token'+
+              ' · '+frequency+(mustApprove?' · 仅本案 8 小时':'')+history,
             payload:body
           },active)
-          active.throwIfAborted()
+          checkScope()
           if(!ok){turn.stop='用户拒绝发送，已保留本地证据';return}
           if(!grant){
-            grant={provider:p.provider,model:p.model,configId:p.configId,endpoint:p.endpoint,scope:selected,fields,created:when(),
-              expires:new Date(Date.now()+8*3600000).toISOString(),pause:ask.grant!.pause,remaining:requests,byteBalance:bytes}
+            const approved=Date.now()
+            grant={provider:p.provider,model:p.model,configId:p.configId,endpoint:p.endpoint,scope:[...selected],
+              fields:{...fields},created:new Date(approved).toISOString(),expires:new Date(approved+8*3600000).toISOString(),
+              pause,remaining:requests,byteBalance:bytes}
             file.grant=grant
             mustApprove=false
           }
         }
         if(!grant||grant!==file.grant||!validGrant(grant,selected,p))throw new Error('模型授权已撤回或失效')
+        if(grant.remaining!==requests||grant.byteBalance!==bytes)throw new Error('授权余额已变化，请重新核对预算')
         active.throwIfAborted()
         grant.remaining--
         grant.byteBalance-=p.bytes
@@ -156,10 +192,15 @@ export class Investigator {
         const sent:SendRecord={ref:entry.id,request:p,status:'sending',sentAt:when()}
         file.sends.push(sent)
         // 先持久化预扣和授权正文，中途退出后不能借恢复会话重发。
-        journal.save()
-        note('模型调查 · 第 '+turn.calls+' / '+limits.calls+' 轮')
         let reply
         try {
+          try { journal.save() }
+          catch {
+            delete file.grant
+            throw new Error('无法保存请求预扣记录，已停止本次发送并撤销授权')
+          }
+          note('模型调查 · 第 '+turn.calls+' / '+limits.calls+' 轮')
+          checkScope()
           reply=await gateway.send(prepared,active)
           sent.status='completed'
           sent.receipt=reply.receipt
@@ -168,7 +209,7 @@ export class Investigator {
           if(error instanceof ModelGatewayError)sent.receipt=error.receipt
           throw error
         }finally{journal.save()}
-        active.throwIfAborted()
+        checkScope()
         remainingInput-=reply.usage.inputTokens??0
         remainingOutput-=Math.max(1000,reply.usage.outputTokens??0)
         const {items,output}=decodePlan(reply,plan,turn,remaining)

@@ -185,7 +185,7 @@ export async function launchDesktop(root, { archive = process.argv.includes('--a
 export async function createDesktopModel() {
   const key = randomUUID()
   const probes = [], requests = [], failures = []
-  let pending
+  let pending, unavailable = false
   const server = createServer(async (req, res) => {
     try {
       assert.equal(req.socket.remoteAddress, '127.0.0.1')
@@ -200,6 +200,7 @@ export async function createDesktopModel() {
       let value
       if (data.messages[0].content.includes('Synthetic connection check')) {
         probes.push(body)
+        if (unavailable) return res.writeHead(503).end()
         const schema = fn?.parameters ?? data.response_format?.json_schema?.schema
         value = schema ? { check: schema.properties.check.enum[0] } : 'OK'
       } else {
@@ -240,6 +241,7 @@ export async function createDesktopModel() {
     probes, requests, failures, baseUrl,
     profile: { provider: 'lmstudio', baseUrl, model: 'isolated-desktop', protocol: 'chat', timeoutMs: 10_000,
       keyMode: 'memory', apiKey: key },
+    disconnect() { unavailable = true },
     hold() { pending = Promise.withResolvers(); return pending.promise },
     close() { server.close(); server.closeAllConnections() }
   }
