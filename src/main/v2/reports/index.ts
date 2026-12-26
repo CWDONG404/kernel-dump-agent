@@ -27,6 +27,41 @@ function references(group: References) {
   return links + warning || small('未附引用')
 }
 
+type ReportPair = ReportView['pairs'][number]
+
+/** 原投影 refs 是观察与其他依据的并集，避免同一编号或缺引提示被重复计入。 */
+function relatedRefs({ refs, observationRefs }: ReportPair): References {
+  const direct = new Set(observationRefs.ids)
+  return {
+    ids: refs.ids.filter(id => !direct.has(id)),
+    missing: Math.max(0, refs.missing - observationRefs.missing)
+  }
+}
+
+function pairReferences(pair: ReportPair) {
+  if (!pair.observation || !pair.observationRefs.ids.length) return references(pair.refs)
+  const extra = relatedRefs(pair)
+  if (!extra.ids.length && !extra.missing) return references(pair.observationRefs)
+  return '<div class="ref-set">观察记录</div>' + references(pair.observationRefs)
+    + '<div class="ref-set">相关记录</div>' + references(extra)
+}
+
+function leadDetail(view: ReportView) {
+  const pair = view.pairs[0]
+  if (pair) {
+    // 文件重复等判断没有额外观察。仍应展示这一对的依据，不能以首份样本的故障事实代替。
+    const group = pair.observation ? pair.observationRefs : pair.refs
+    const text = group.ids.length ? pair.observation || pair.text : '缺少可定位的对照记录，请先核对原案件。'
+    return escape(pair.name + ' · ' + text) + ' ' + references(group)
+  }
+  if (view.samples.length > 1) return '尚无跨样本判断，请<a href="#samples">分别核对样本现场</a>。'
+  const sample = view.samples[0]
+  if (!sample) return '尚无可用于判断的现场记录。'
+  const { ids, missing } = sample.refs
+  const more = ids.length > 4 ? ' <a href="#sample-1">查看全部 ' + ids.length + ' 条</a>' : ''
+  return escape(sample.facts || sample.next) + ' ' + references({ ids: ids.slice(0, 4), missing }) + more
+}
+
 interface TableRow { cells: string[]; id?: string }
 function table(columns: string[], rows: TableRow[]) {
   const head = columns.map(c => '<th scope="col">' + escape(c) + '</th>').join('')
@@ -39,7 +74,7 @@ function table(columns: string[], rows: TableRow[]) {
   return '<table><thead><tr>' + head + '</tr></thead><tbody>' + body + '</tbody></table>'
 }
 
-function sampleBlock(s: ReportView['samples'][number]) {
+function sampleBlock(s: ReportView['samples'][number], index: number) {
   const limits = s.limits.map(note => '<p class="' + (note.warning ? 'note' : 'small') + '">' + escape(note.text)
     + (note.ref ? ' ' + references(note.refs) : '') + '</p>').join('')
   const candidates = s.candidates.length ? table(['候选模块', '现场角色', '依据与限制', '符号状态', '引用'],
@@ -51,7 +86,7 @@ function sampleBlock(s: ReportView['samples'][number]) {
     ? '<h4>符号复核</h4>' + table(['模块', '复核前', '复核后', '引用'],
       s.symbols.map(m => ({ cells: [escape(m.module), escape(m.before), escape(m.after), references(m.refs)] })))
     : ''
-  return `<article class="sample">
+  return `<article class="sample" id="sample-${index + 1}">
     <div class="sample-head">
       <h3>样本 ${escape(s.id)} <span class="mono">${escape(s.stop)}</span><code>${escape(s.name)}</code></h3>
       <div>${tag(s.status)} ${tag(s.level, s.tone)}</div>
@@ -70,10 +105,11 @@ function sections(view: ReportView) {
   const list: { id: string; title: string; body: string }[] = []
   if (view.pairs.length) list.push({
     id: 'compare', title: '跨样本判断与反例',
-    body: table(['样本', '当前判断', '依据与建议', '引用'], view.pairs.map(p => ({
+    body: table(['样本', '当前判断', '依据与建议', '引用'], view.pairs.map((p, i) => ({
+      id: 'pair-' + (i + 1),
       cells: [escape(p.name), tag(p.result, p.tone),
         escape(p.text) + small([p.conflicts ? '记录差异 ' + p.conflicts + ' 项' : '',
-          p.missing ? '待补 ' + p.missing + ' 项' : ''].filter(Boolean).join(' · ')), references(p.refs)]
+          p.missing ? '待补 ' + p.missing + ' 项' : ''].filter(Boolean).join(' · ')), pairReferences(p)]
     })))
   })
   list.push({
@@ -131,10 +167,7 @@ export function buildReport(file: CaseFile, options?: ReportOptions): string {
     .map(([name, n]) => '<div><dt>' + name + '</dt><dd><b>' + n + '</b></dd></div>').join('')
   const alerts = [view.lab ? labNotice : '', view.replay ? synthetic : '', view.expose.notes ? noteRisk : ''].filter(Boolean)
     .map(s => '<p class="callout warning">' + s + '</p>').join('')
-  const lead = view.pairs[0]
-  const detail = lead?.observation && lead.observationRefs.ids.length
-    ? escape(lead.name + ' · ' + lead.observation) + ' ' + references(lead.observationRefs)
-    : escape(view.samples[0]?.facts || view.samples[0]?.next || '尚无可用于判断的现场记录。')
+  const detail = leadDetail(view)
   const digest = createHash('sha256').update(style).digest('base64')
   return `<!doctype html>
 <html lang="zh-CN">
@@ -185,14 +218,10 @@ export function bugSummary(file: CaseFile, options?: ReportOptions): string {
   const pairLine = (p: ReportView['pairs'][number]) => p.name + ' · ' + p.result + '。' + p.text + cite(p.refs)
   // 沿用离线报告的投影与顺序。直接观测和其余支持记录分开就近引用，避免在摘要中重复整组编号。
   if (primary) {
-    const { name, result, observation, observationRefs, text, refs } = primary
+    const { name, result, observation, observationRefs, text } = primary
     if (observation && observationRefs.ids.length && text.startsWith(observation)) {
-      const supporting = {
-        ids: refs.ids.filter(id => !observationRefs.ids.includes(id)),
-        missing: Math.max(0, refs.missing - observationRefs.missing)
-      }
       sections.push(name + ' · ' + result + '。' + observation + cite(observationRefs)
-        + '\n' + text.slice(observation.length) + cite(supporting))
+        + '\n' + text.slice(observation.length) + cite(relatedRefs(primary)))
     } else sections.push(pairLine(primary))
   }
   for (const s of view.samples) {

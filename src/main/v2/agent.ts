@@ -67,6 +67,7 @@ export class Investigator {
     const controls=new AbortController()
     const active=AbortSignal.any([signal,controls.signal])
     const timeout=setTimeout(()=>controls.abort(),limits.elapsedMs)
+    let pendingReview=false
     let remainingInput=limits.inputTokens as number
     let remainingOutput=limits.outputTokens as number
     const note=(label:string)=>{
@@ -93,6 +94,7 @@ export class Investigator {
         file.evidence.slice(before).some(e=>result.refs.includes(e.id)&&e.target===sample&&e.op===op&&e.epoch===epoch&&
           (e.source==='dbgeng'||e.source==='replay')&&(e.coverage==='complete'||e.coverage==='partial'))
       if(result.source!=='existing') {
+        if(turn.method==='model')pendingReview=true
         turn.modelNote=undefined
         turn.modelRefs=undefined
         turn.modelChecks=undefined
@@ -157,7 +159,13 @@ export class Investigator {
         const caps=settings.capabilities
         const nativeSchema=caps.protocol==='ollama' && caps.structured
         const reviewing=nativeSchema && (turn.actions>0 || intent(turn.goal)==='explain' || frameQuestion(turn.goal)?.direct===true)
-        const plan=preparePlan(file,turn,fields,caps.tools && !reviewing,remaining,nativeSchema)
+        const requests=grant?.remaining??ask.grant?.requests??0,bytes=grant?.byteBalance??ask.grant?.bytes??0
+        const usable=Math.min(requests,limits.calls-turn.calls,Math.floor(remainingOutput/1000))
+        if(!Number.isSafeInteger(usable)||usable<1||remainingInput<=0){
+          turn.stop='本轮或案件模型请求预算已用完，未发送下一次请求'
+          return
+        }
+        const plan=preparePlan(file,turn,fields,caps.tools && !reviewing,remaining,nativeSchema,usable)
         if(!plan.refs.size)throw new Error('没有可引用的已授权事实')
         const prepared=await gateway.prepare(plan.request)
         checkScope()
@@ -169,9 +177,8 @@ export class Investigator {
           turn.stop='案件授权已过期、目标或配置已变化，需重新核对'
           return
         }
-        const requests=grant?.remaining??ask.grant?.requests??0,bytes=grant?.byteBalance??ask.grant?.bytes??0
-        if(!Number.isSafeInteger(requests)||!Number.isSafeInteger(bytes)||requests<1||bytes<p.bytes||
-          (turn.bytes??0)+p.bytes>limits.bytes||remainingInput<=0||remainingOutput<1000){
+        if(!Number.isSafeInteger(requests)||!Number.isSafeInteger(bytes)||bytes<p.bytes||
+          (turn.bytes??0)+p.bytes>limits.bytes){
           turn.stop='已达到模型请求、用量或正文预算，未发送下一次请求'
           return
         }
@@ -242,6 +249,7 @@ export class Investigator {
         const {items,output}=decodePlan(reply,plan,turn,remaining)
         this.hooks.observe?.({request:turn.calls,menu:plan.menu.map(m=>m.items.map(i=>i.action.sample+'.'+i.action.op)),choices:output.select,refs:output.refs})
         turn.plan!.push(output.hypothesis)
+        pendingReview=false
         turn.modelNote=output.interpretation
         turn.modelRefs=unique(output.refs)
         turn.modelChecks=checkModelFacts(file,turn,plan.refs)
@@ -270,6 +278,7 @@ export class Investigator {
     }finally {
       clearTimeout(timeout)
     }
+    if(pendingReview)turn.stop+='。末次工具记录未经模型复核'
     const result=interpret(file,turn)
     turn.answer=result.answer
     if(result.positionGap)turn.positionGap=result.positionGap

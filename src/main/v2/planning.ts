@@ -84,7 +84,7 @@ export function focusOf(goal:string) {
   return found.length?found:undefined
 }
 
-export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTools:boolean,remaining:number,nativeSchema=false):PreparedPlan {
+export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTools:boolean,remaining:number,nativeSchema=false,requestsLeft=3-turn.calls):PreparedPlan {
   const refs=new Set<string>()
   const aliases=new Map<string,string>()
   const keys=new Map<string,string>()
@@ -260,7 +260,7 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
       lookup:'检查符号是否能解析公开类型的字段，不能读取该对象的运行值',
       module:'核实符号和映像信息，不证明该模块在现场执行'
     }).filter(([k])=>choices.some(c=>c.actions.some(a=>a.op===k)))),
-    limits:{requestsIncludingThis:3-turn.calls,actions:remaining,choose:turn.strategy==='B+'?1:remaining},choices
+    limits:{requestsIncludingThis:requestsLeft,actions:remaining,choose:turn.strategy==='B+'?1:remaining},choices
   }
   const system=[
     '你是 Windows 内核崩溃调查员。只使用本次 JSON 中的事实、编号和工具目录。用中文填写指定对象，不给出思维链。',

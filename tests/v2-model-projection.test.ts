@@ -74,6 +74,33 @@ test('匿名投影只发送主题及可用操作说明，结构化引用与动�
   assert.equal((grouped.request.responseSchema!.schema as typeof schema).properties.select.maxItems, 1)
 })
 
+test('案件授权只剩一次时，预览和实发均展示真实剩余次数，取证后不声称模型已复核', async (t) => {
+  const { collector, file } = await practice()
+  const balance: number[] = []
+  const service = await simulatedGateway((packet) => {
+    balance.push(Reflect.get(packet.limits, 'requestsIncludingThis'))
+    return exercisePolicy(packet)
+  })
+  t.after(service.close)
+  const agent = new Investigator(collector, {
+    model: service.model,
+    consent: async (preview) => {
+      assert.match(preview.payload ?? '', /requestsIncludingThis.+?1\b/)
+      return true
+    }
+  })
+  const turn = await agent.ask(
+    { ...start, scope: 'C', goal: '核对请求是否已发送到下层', grant: { ...allowance, requests: 1 } },
+    fresh()
+  )
+  assert.equal(turn.actions, 1)
+  assert.equal(turn.calls, 1)
+  assert.equal(file.sends.length, 1)
+  assert.deepEqual(balance, [1])
+  assert.match(turn.stop, /预算.*未经模型复核/)
+  assert(turn.localRefs?.includes(file.samples[2]!.waits!.ref))
+})
+
 test('旧授权不覆盖新主题，撤销后不可用旧预算自动发送', async (t) => {
   const { file, collector } = await practice()
   const fake = await simulatedGateway()
