@@ -11,7 +11,8 @@ import { buildExample, dumpWithImage, powerFixture } from './v2-native-fixture.m
 import { createDesktopModel, createDesktopRun, disposeDesktopRun, launchDesktop } from './v2-desktop-driver.mjs'
 
 const project = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..'))
-const archive = process.argv.includes('--archive')
+const zip = process.argv.includes('--zip')
+const archive = process.argv.includes('--archive') || zip
 const packageName = 'Microsoft.Debugging.Platform.DbgEng.20260319.1511.0.nupkg'
 const packageHash = '875678516F9CEED4A1C8B9B106D165106FCAA38723AD7C584C47B95B231600DE'
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -458,7 +459,7 @@ async function run() {
     }
     assert.deepEqual(mock.failures, [])
     assert.equal(mock.requests.length, 4)
-    console.log('V2 桌面 IPC 验收完成 · ' + (archive ? '已核验的安装器载荷' : '开发构建') + ' · 全部样本均为合成材料')
+    console.log('V2 桌面 IPC 验收完成 · ' + (zip ? '免安装 ZIP 解压目录' : archive ? '已核验的安装器载荷' : '开发构建') + ' · 全部样本均为合成材料')
   } finally {
     mock?.close()
     try { await d?.close() } finally { await disposeDesktopRun(root) }

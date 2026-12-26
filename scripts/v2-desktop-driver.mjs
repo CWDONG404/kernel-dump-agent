@@ -61,17 +61,27 @@ function archiveExecutable() {
   const pkg = json(join(project, 'package.json'))
   assert.equal(audit.version, pkg.version)
   assert.equal(audit.payload, relative(project, payload))
+  const zip = process.argv.includes('--zip')
+  const directory = zip ? join(run, '免安装 解压') : payload
+  if (zip) {
+    assert.ok(audit.zip, '请先用 v2-verify-installer.mjs --zip 制作 ZIP 并逐项核验')
+    assert.equal(audit.zip.extracted, relative(project, directory))
+    assert.equal(audit.zip.file, 'KernelDumpAgent-' + pkg.version + '-x64.zip')
+    ordinary(directory, true)
+    const source = ordinary(join(project, 'release', audit.zip.file))
+    assert.equal(createHash('sha256').update(readFileSync(source)).digest('hex'), audit.zip.sha256)
+  }
   const exe = pkg.build.productName + '.exe'
   assert.equal(basename(exe), exe)
   // 上游 v2-verify-installer 已比较整个载荷，此处再次核对实际启动的程序与 app.asar。
   for (const name of [exe, 'resources/app.asar']) {
     const file = audit.files.find(f => f.name === name)
     assert.ok(file, '验收收据缺少 ' + name)
-    const bytes = readFileSync(ordinary(join(payload, name)))
+    const bytes = readFileSync(ordinary(join(directory, name)))
     assert.equal(bytes.length, file.bytes)
     assert.equal(createHash('sha256').update(bytes).digest('hex'), file.sha256)
   }
-  return join(payload, exe)
+  return join(directory, exe)
 }
 
 function isolatedEnvironment(root) {
@@ -111,7 +121,7 @@ function mockDesktop({ app, dialog, clipboard, shell }) {
   return { userData: app.getPath('userData'), packaged: app.isPackaged }
 }
 
-export async function launchDesktop(root, { archive = process.argv.includes('--archive'), scale = 1 } = {}) {
+export async function launchDesktop(root, { archive = process.argv.includes('--archive') || process.argv.includes('--zip'), scale = 1 } = {}) {
   checkRun(root)
   assert.ok(!running.has(root) && Number.isFinite(scale) && scale >= 0.5 && scale <= 4)
   assert.equal(process.platform, 'win32', '桌面验收需要 Windows')

@@ -228,6 +228,29 @@ async function verifyInstaller() {
     appCertificateTable: hasCertificateTable(executable),
     signatureTrustVerified: false, installed: false, cleanMachineTested: false
   }
+  if (process.argv.includes('--zip')) {
+    const zipName = 'KernelDumpAgent-' + pkg.version + '-x64.zip'
+    const tempZip = join(root, zipName)
+    const published = join(release, zipName)
+    const directory = join(root, '免安装 解压')
+    // 从核对过的原始安装载荷取材。只把清单中的文件打入 ZIP，应用进程从未在此目录运行。
+    // 日志、快捷方式和会话数据库不能进入安装目录。
+    runTool(tool, ['a', '-tzip', '-mm=Deflate', '-mx=5', tempZip, ...files.map(f => f.name)], payload)
+    const zipDigest = digest(tempZip)
+    inspectEntries(listing(tool, 'zip', tempZip, root), reference)
+    mkdirSync(directory)
+    runTool(tool, ['x', '-tzip', '-y', '-o' + directory, tempZip], root)
+    assert.deepEqual(inventory(directory), reference)
+    for (const { name, sha256 } of files) {
+      assert.equal(digest(join(directory, name), join(payload, name)), sha256)
+    }
+    await checkPackage(directory)
+    assert.equal(digest(tempZip), zipDigest)
+    if (existsSync(published)) ordinaryFile(published)
+    renameSync(tempZip, published)
+    receipt.zip = { file: zipName, sha256: zipDigest, extracted: relative(project, directory) }
+    console.log('免安装 ZIP 已解压复核 ' + files.length + ' 个文件 · SHA-256 ' + zipDigest)
+  }
   const report = join(root, 'receipt.json')
   writeFileSync(report, JSON.stringify(receipt, null, 2) + '\n', { flag: 'wx' })
   // 先完成所有检查和收据落盘，再同卷原子替换指针。失败不会把半成品交给桌面验收。

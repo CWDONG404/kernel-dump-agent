@@ -7,8 +7,9 @@ import { fixtureDump } from './fixture-dump.mjs'
 import { faultAccessFixture, powerFixture } from './v2-native-fixture.mjs'
 import { createDesktopRun, disposeDesktopRun, launchDesktop, createDesktopModel } from './v2-desktop-driver.mjs'
 
-const archive = process.argv.includes('--archive')
-const directory = archive ? 'installer' : 'desktop'
+const zip = process.argv.includes('--zip')
+const archive = process.argv.includes('--archive') || zip
+const directory = zip ? 'zip' : archive ? 'installer' : 'desktop'
 const report = {
   artifact: directory,
   material: 'generated-only',
