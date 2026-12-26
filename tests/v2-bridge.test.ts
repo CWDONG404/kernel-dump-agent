@@ -63,6 +63,23 @@ test('超时、取消都终止底层进程，不复用未知状态',async t=>{
   assert.equal(a.alive||b.alive,false)
 })
 
+test('参数可读性严格区分 IRP 与 PnP，不允许把字节内容或异型字段混入证据', async t=>{
+  const valid={pdo:'captured',irp:'not_checked',triage:'unavailable'}
+  for (const [subtype,parameterPages,accept] of [
+    [3,valid,true], [4,{blockedThread:'captured',triage:'unavailable'},true],
+    [4,valid,false], [3,{...valid,irp:12},false], [3,{...valid,value:'01'},false],
+    [3,{blockedThread:'captured',triage:'captured'},false]
+  ] as const) {
+    const data={subtype,parameterPages,layers:[],devices:[]}
+    const engine=fake('result.data='+JSON.stringify(data)+';console.log(JSON.stringify(result))')
+    t.after(()=>engine.stop())
+    const reply=engine.run({op:'power'},signal)
+    if (accept) assert.deepEqual((await reply).data?.parameterPages,parameterPages)
+    else await assert.rejects(reply,/响应|无效/)
+    engine.stop()
+  }
+})
+
 test('进程池按目标隔离，更新符号代或手动关闭时重新打开，文件变化时拒绝复用',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'kda-bridge-'))
   const path=join(dir,'fixture.dmp')

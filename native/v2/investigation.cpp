@@ -31,12 +31,21 @@ std::string Mnemonic(IDebugDataSpaces* memory, IDebugControl7* control, ULONG64 
     return name;
 }
 
-bool ListOffset(const KernelType& type, const char* name, ULONG& offset) {
-    ULONG id{}, size{};
-    return type.symbols->GetFieldTypeAndOffset(type.kernel, type.id, name, &id, &offset) == S_OK &&
-           type.symbols->GetTypeSize(type.kernel, id, &size) == S_OK && size == sizeof(Links) &&
-           offset <= type.size && size <= type.size - offset;
-}
+// 每次扫描只向已核验的目标 PDB 查询一次字段偏移与大小，不为每个线程重新解析类型。
+// 仍逐字段读内存，避免某一页缺失时丢掉其他页可用的状态；没有跨符号代缓存。
+template<class T>
+struct Field {
+    std::optional<ULONG> offset;
+    Field(const KernelType& type, const char* name) {
+        ULONG id{}, size{}, pos{};
+        if (type.size && type.symbols->GetFieldTypeAndOffset(type.kernel, type.id, name, &id, &pos) == S_OK &&
+            type.symbols->GetTypeSize(type.kernel, id, &size) == S_OK && size == sizeof(T) &&
+            pos <= type.size && size <= type.size - pos) offset = pos;
+    }
+    bool Read(IDebugDataSpaces* memory, ULONG64 address, T& value) const {
+        return offset && address <= ~0ULL - *offset && ReadRecord(memory, address + *offset, value);
+    }
+};
 
 // 逐结点核对双向链接。遇到断链、重复或预算上限即停止，不猜测下一页内容。
 template<class F>
@@ -59,6 +68,14 @@ bool WalkList(IDebugDataSpaces* memory, ULONG64 head, ULONG offset, ULONG& budge
 }
 
 } // namespace
+
+struct Session::ThreadLayout {
+    Field<UCHAR> kind, state, reason;
+    Field<ULONG64> pid, tid;
+    explicit ThreadLayout(const KernelType& type)
+        : kind(type, "Tcb.Header.Type"), state(type, "Tcb.State"), reason(type, "Tcb.WaitReason"),
+          pid(type, "Cid.UniqueProcess"), tid(type, "Cid.UniqueThread") {}
+};
 
 bool Session::Location(Object& target, ULONG64 ip, std::unordered_map<ULONG, std::string>* states) {
     target.Address("ip", ip);
@@ -158,14 +175,23 @@ void Session::Fault(Result& result, bool detailed) {
 }
 
 std::string Session::AddThread(ULONG64 address, ULONG64 process, ULONG64 nt, bool current) {
+    KernelType type{symbols_.Get(), nt};
+    if (!nt || !type.Init("_ETHREAD")) type.size = 0;
+    return AddThread(address, process, ThreadLayout(type), current);
+}
+
+std::string Session::AddThread(ULONG64 address, ULONG64 process, const ThreadLayout& fields, bool current,
+                               std::optional<ULONG64> expectedPid) {
     if (!KernelObject(address)) return {};
     const auto existing = threadIds_.find(address);
     if (existing == threadIds_.end() && threads_.size() >= kMaxThreads) return {};
     ThreadRecord thread;
-    KernelType type{symbols_.Get(), nt};
+    auto* memory = memory_.Get();
     UCHAR kind{};
-    bool typed = nt && type.Init("_ETHREAD") && type.Read(memory_.Get(), address, "Tcb.Header.Type", kind) && kind == 6;
-    if (!current && !typed) return {};
+    const bool typed = fields.kind.Read(memory, address, kind) && kind == 6;
+    ULONG64 pid{};
+    const bool hasPid = typed && fields.pid.Read(memory, address, pid);
+    if ((!current && !typed) || (expectedPid && (!hasPid || pid != *expectedPid))) return {};
     if (existing == threadIds_.end()) thread.id = "t" + std::to_string(nextThreadId_++);
     else {
         const auto& old = threads_[existing->second];
@@ -183,12 +209,15 @@ std::string Session::AddThread(ULONG64 address, ULONG64 process, ULONG64 nt, boo
     data.Flag("current", current);
     if (process) data.Address("process", process);
     if (typed) {
-        ULONG64 pid{}, tid{};
+        ULONG64 tid{};
         UCHAR state{}, reason{};
-        if (type.Read(memory_.Get(), address, "Cid.UniqueProcess", pid)) data.Address("pid", pid);
-        if (type.Read(memory_.Get(), address, "Cid.UniqueThread", tid)) data.Address("tid", tid);
-        if (type.Read(memory_.Get(), address, "Tcb.State", state)) data.Number("state", state);
-        if (type.Read(memory_.Get(), address, "Tcb.WaitReason", reason)) data.Number("waitReason", reason);
+        if (hasPid) data.Address("pid", pid);
+        if (fields.tid.Read(memory, address, tid)) data.Address("tid", tid);
+        if (fields.state.Read(memory, address, state)) {
+            data.Number("state", state);
+            // 离开等待态后，WaitReason 可能仍含历史值。
+            if (state == 5 && fields.reason.Read(memory, address, reason)) data.Number("waitReason", reason);
+        }
     }
     if (existing == threadIds_.end()) {
         threadIds_[address] = threads_.size();
@@ -206,14 +235,18 @@ void Session::ScanThreads() {
     threadLimit_.clear();
     const auto* kernel = TypedKernel();
     const ULONG64 nt = kernel ? kernel->params.Base : 0;
+    KernelType process{symbols_.Get(), nt}, thread{symbols_.Get(), nt};
+    if (!nt || !thread.Init("_ETHREAD")) thread.size = 0;
+    const ThreadLayout fields(thread);
     ULONG64 current{};
     if (system_->GetCurrentThreadDataOffset(&current) == S_OK && KernelObject(current))
-        AddThread(current, 0, nt, true);
-    KernelType process{symbols_.Get(), nt}, thread{symbols_.Get(), nt};
-    ULONG processLinks{}, threadHead{}, threadLinks{};
-    if (!nt || !process.Init("_EPROCESS") || !thread.Init("_ETHREAD") ||
-        !ListOffset(process, "ActiveProcessLinks", processLinks) || !ListOffset(process, "ThreadListHead", threadHead) ||
-        !ListOffset(thread, "ThreadListEntry", threadLinks)) {
+        AddThread(current, 0, fields, true);
+    if (!nt || !process.Init("_EPROCESS")) process.size = 0;
+    const Field<ULONG64> processId(process, "UniqueProcessId");
+    const auto processLinks = Field<Links>(process, "ActiveProcessLinks").offset;
+    const auto threadHead = Field<Links>(process, "ThreadListHead").offset;
+    const auto threadLinks = Field<Links>(thread, "ThreadListEntry").offset;
+    if (!processId.offset || !fields.pid.offset || !fields.kind.offset || !processLinks || !threadHead || !threadLinks) {
         threadLimit_ = "缺少匹配的内核符号或线程枚举所需类型，只能返回已知线程。";
         return;
     }
@@ -237,18 +270,16 @@ void Session::ScanThreads() {
     }
     ULONG processes = kMaxProcesses, remaining = kMaxThreads;
     bool allThreads = true;
-    bool allProcesses = WalkList(memory_.Get(), head, processLinks, processes, [&](ULONG64 address) {
+    bool allProcesses = WalkList(memory_.Get(), head, *processLinks, processes, [&](ULONG64 address) {
         processListRead_ = true;
-        if (address > ~0ULL - threadHead) return false;
+        if (address > ~0ULL - *threadHead) return false;
         ULONG64 pid{};
-        if (!process.Read(memory_.Get(), address, "UniqueProcessId", pid)) {
+        if (!processId.Read(memory_.Get(), address, pid)) {
             allThreads = false;
             return true;
         }
-        bool ok = WalkList(memory_.Get(), address + threadHead, threadLinks, remaining, [&](ULONG64 threadAddress) {
-            ULONG64 owner{};
-            if (!thread.Read(memory_.Get(), threadAddress, "Cid.UniqueProcess", owner) || pid != owner ||
-                AddThread(threadAddress, address, nt, threadAddress == current).empty()) allThreads = false;
+        bool ok = WalkList(memory_.Get(), address + *threadHead, *threadLinks, remaining, [&](ULONG64 threadAddress) {
+            if (AddThread(threadAddress, address, fields, threadAddress == current, pid).empty()) allThreads = false;
             return true;
         });
         allThreads = allThreads && ok;

@@ -223,6 +223,30 @@ test('301 个模块分两页，保留尾页中的直接故障模块', () => {
   assert.equal(success(event).moduleId, 'm300')
 })
 
+test('缺少内核 PDB 时只核验 9F 参数的起始字节，不据此解析对象或提名驱动', () => {
+  for (const mode of ['power', 'pnp']) {
+    const fixture = powerFixture(mode)
+    const [, base, deniedOperation, deniedAddress] = session(fixture, open, power, operation, { ...power, address: '0x0' }, close)
+    assert.deepEqual(success(base).parameterPages, mode === 'power'
+      ? { pdo: 'captured', irp: 'captured', triage: 'captured' }
+      : { blockedThread: 'captured', triage: 'captured' })
+    assert.equal(base.complete, false)
+    assert.match(base.reason, /起始字节/)
+    assert.equal(base.data.triageVerified, undefined)
+    assert.equal(base.data.threadState, undefined)
+    assert.deepEqual(base.data.layers, [])
+    assert.deepEqual(base.data.devices, [])
+    denied(deniedOperation)
+    denied(deniedAddress)
+    fixture.writeBigUInt64LE(0xffff840000a00000n, 0x58)
+    fixture.writeBigUInt64LE(0x0n, 0x50)
+    const [, gap] = session(fixture, open, power, close)
+    assert.deepEqual(success(gap).parameterPages, mode === 'power'
+      ? { pdo: 'captured', irp: 'unavailable', triage: 'not_checked' }
+      : { blockedThread: 'not_checked', triage: 'unavailable' })
+  }
+})
+
 test('调用栈超限可见，增加预算可取得新帧，缺少线程页时明确说明', () => {
   const dump = fixtureDump()
   dump.writeBigUInt64LE(0xfffff80220402500n, 0x17000)
@@ -375,7 +399,7 @@ test('真实 DbgEng 与采集器联动，复核延迟加载、重开后按需恢
   bindLocalProbe(gate.check)
   try {
     assert.deepEqual(await Promise.all([gate.check(dir, 'directory'), gate.check(dir, 'file'),
-      gate.check(dumpPath, 'file')]), [true, false, true])
+      gate.check(workspace, 'directory')]), [true, false, true])
     const file = newCase('生成的驱动和长列表')
     const journal = new Journal(file)
     const collector = new Collector(journal, { pool })
@@ -436,6 +460,38 @@ if (publicTests) {
   const legacy = !existsSync(join(modern, 'ntoskrnl.exe', 'C90790D61047000', 'ntoskrnl.exe'))
   const symbolPath = legacy ? resolve('.tmp/public-check/cache') : modern
   const pubOpen = { ...open, symbolPath }
+  test('复用已核验字段布局，67 个线程跨页可见，逐项检查进程、对象类型与等待态', () => {
+    // 复用 22621 专用的合成模板，以转储尾部的新数据区容纳 67 个互不重叠的线程对象。
+    const dump = powerFixture('pnp', legacy)
+    const memory = 0x1b000, first = 0x800, second = 0x1700, head = 0x15e0, stride = 0x700
+    const addresses = [first, ...Array.from({ length: 66 }, (_, i) => second + i * stride)]
+    const q = (field, pointer) => dump.writeBigUInt64LE(0xffff840000002000n + BigInt(pointer), memory + field)
+    dump.copy(dump, memory, 0x17000, 0x19000)
+    dump.writeUInt32LE(memory, 0x2028)
+    dump.writeUInt32LE(0x20000, 0x202c)
+    for (const [index, address] of addresses.entries()) {
+      if (index > 1) dump.copy(dump, memory + address, memory + second, memory + second + stride)
+      q(address + 0x538, index === addresses.length - 1 ? head : addresses[index + 1] + 0x538)
+      q(address + 0x540, index === 0 ? head : addresses[index - 1] + 0x538)
+      dump.writeBigUInt64LE(100n + BigInt(index), memory + address + 0x4d0)
+    }
+    q(head + 8, addresses.at(-1) + 0x538)
+    dump[memory + addresses[64] + 0x184] = 2
+    const [, , a, b] = session(dump, pubOpen, kernel, { ...threads, limit: '64' }, { ...threads, offset: '64' }, close)
+    assert.equal(success(a).total, 67, a.reason)
+    assert.equal(a.data.nextOffset, 64)
+    assert.equal(a.complete, true, a.reason)
+    assert.equal(success(b).threads.length, 3)
+    assert.equal(b.data.threads[0].state, 2)
+    assert.equal(b.data.threads[0].waitReason, undefined)
+    assert.deepEqual([...a.data.threads, ...b.data.threads].map(t=>Number(BigInt(t.tid))), addresses.map((_,i)=>100+i))
+    dump[memory + addresses[7]] = 0
+    dump.writeBigUInt64LE(999n, memory + addresses[18] + 0x4c8)
+    const [, , partial] = session(dump, pubOpen, kernel, threads, close)
+    assert.equal(success(partial).total, 65)
+    assert.equal(partial.complete, false)
+    assert.equal(partial.data.threads.some(t => [107,118].includes(Number(BigInt(t.tid)))), false)
+  })
   test('0x9F 追加操作独立核对电源目标、回调地址和线程等待态，拒绝外部地址', () => {
     for (const mode of ['power', 'resume', 'wrong-operation', 'unknown-completion', 'other-request', 'pnp', 'running']) {
       const fixture = powerFixture(mode === 'running' ? 'pnp' : mode, legacy)

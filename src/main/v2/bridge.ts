@@ -23,6 +23,7 @@ const moduleShape = z.looseObject({
 })
 const location = { ip: addr, mapping: z.enum(['unique','ambiguous','missing','partial']), moduleId: text.optional(), module: text.optional() }
 const byte = count.max(255)
+const readability = z.enum(['captured','unavailable','not_checked'])
 const moduleId = text.regex(/^m\d+$/)
 const layer = z.looseObject({
   index:count,current:z.boolean(),major:byte.optional(),minor:byte.optional(),device:addr.optional(),
@@ -38,11 +39,16 @@ const shapes: Record<NativeOp,z.ZodType> = {
   fault: z.looseObject({...location,detailed:z.boolean().optional(),access:z.enum(['read','write','execute']).optional(),
     accessAddress:addr.optional(),targetClass:z.enum(['zero','low','kernel','other']).optional(),
     targetMapping:location.mapping.optional(),targetModuleId:moduleId.optional(),
-    targetPage:z.enum(['captured','unavailable','not_checked']).optional()}),
+    targetPage:readability.optional()}),
   stack: z.looseObject({threadId:text,frames:z.array(z.looseObject({...location,index:count,stack:addr,returnAddress:addr})).max(256),truncated:z.boolean(),contextRestored:z.boolean()}),
   threads: z.looseObject({...page,scope:z.enum(['process_list','current_only','known_only','unavailable']),threads:z.array(z.looseObject({id:text,address:addr,current:z.boolean(),state:byte.optional(),waitReason:byte.optional()})).max(512)}),
   power: z.looseObject({subtype:count,layers:z.array(layer).max(64),devices:z.array(layer).max(64),
-    detailed:z.boolean().optional(),threadState:byte.optional(),threadWaitReason:byte.optional()}),
+    detailed:z.boolean().optional(),threadState:byte.optional(),threadWaitReason:byte.optional(),
+    parameterPages:z.union([
+      z.strictObject({pdo:readability,irp:readability,triage:readability}),
+      z.strictObject({blockedThread:readability,triage:readability})
+    ]).optional()
+  }).refine(({subtype,parameterPages:p})=>!p||(subtype===3&&'irp' in p)||(subtype===4&&'blockedThread' in p)),
   lookup: z.looseObject({moduleId:text,kind:z.enum(['export','type','field','symbol']),name:text}),
   reload: z.looseObject({ module:moduleShape,symbolPath:text })
 }

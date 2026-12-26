@@ -145,8 +145,17 @@ export interface NativePowerLayer {
   completionControl?: number
 }
 
+// 仅检查已知子类型停止参数所指位置的首字节，不代表同页其他字节或完整结构可用。
+export type ParameterReadability = 'captured' | 'unavailable' | 'not_checked'
+
 export interface NativePower {
   subtype: number
+  parameterPages?: {
+    triage: ParameterReadability
+    pdo?: ParameterReadability
+    irp?: ParameterReadability
+    blockedThread?: ParameterReadability
+  }
   detailed?: boolean
   threadState?: number
   threadWaitReason?: number

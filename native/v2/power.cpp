@@ -23,10 +23,31 @@ void Session::Power(Result& result, bool detailed) {
         data.Raw("layers", Array(layers));
         data.Raw("devices", Array(devices));
     };
+    // 不依赖类型布局。仅探测停止参数给出的对象起点，不暴露读取的字节，
+    // 也不把起始字节可读当成完整结构已捕获、指针有效或驱动有责任。
+    Object pages;
+    std::string summary;
+    auto probe = [&](const char* key, const char* label, ULONG64 address) {
+        BYTE byte{};
+        const bool checked = KernelObject(address);
+        const bool captured = checked && ReadRecord(memory_.Get(), address, byte);
+        pages.Text(key, !checked ? "not_checked" : captured ? "captured" : "unavailable");
+        if (!summary.empty()) summary += "、";
+        summary += label;
+        summary += !checked ? "未检查" : captured ? "可读" : "不可读";
+    };
+    if (pnp) probe("blockedThread", "PnP 持锁线程", args_[2]);
+    else {
+        probe("pdo", "PDO", args_[1]);
+        probe("irp", "IRP", args_[3]);
+    }
+    probe("triage", "TRIAGE", triage);
+    data.Raw("parameterPages", pages.Json());
     const auto* kernel = TypedKernel();
     if (!kernel) {
         if (detailed) throw std::runtime_error("追加电源操作信息需要已核验的内核 PDB。");
-        result.Partial("缺少已核验的内核 PDB。只列出参数，不按猜测偏移读取线程、IRP 或设备。");
+        result.Partial("缺少已核验的内核 PDB。仅检查参数起始字节，" + summary +
+            "。不能由此确认结构完整或驱动责任，未按猜测偏移解析。");
         return finish();
     }
     if (detailed) data.Flag("detailed", true);
