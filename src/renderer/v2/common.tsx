@@ -465,6 +465,6 @@ export function Surface({
 
 export const DemoLabel = () => (
   <Hint tone="purple" icon={Activity}>
-    合成练习
+    合成回放
   </Hint>
 )

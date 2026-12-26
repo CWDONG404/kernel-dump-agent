@@ -94,53 +94,96 @@ export function DemoLauncher({ compact = false }: { compact?: boolean }) {
   const { send, state } = useUI()
   const [branch, setBranch] = useState<Replay>('counterexample')
   return (
-    <section className={cn('demo-launch', compact && 'compact')}>
-      <div className="demo-icon">
-        <svg viewBox="0 0 72 66" fill="none" aria-hidden="true">
-          <path
-            d="M14 13C39 13 32 33 55 33M14 33H55M14 53C39 53 32 33 55 33"
-            stroke="currentColor"
-            strokeWidth="1.4"
-          />
-          {[13, 33, 53].map((y, i) => (
-            <g key={y}>
-              <rect x="3" y={y - 6} width={13} height={13} rx={3} fill="var(--art-base)" stroke="currentColor" />
-              <circle cx={9.5} cy={y + 0.5} r={2} fill={['#af9fff', '#69d5bd', '#ffb45f'][i]} />
-            </g>
-          ))}
-          <path d="M57 22L68 33 57 44 46 33Z" fill="var(--art-top)" stroke="currentColor" />
-          <circle cx="57" cy="33" r="3" fill="var(--bright)" />
-        </svg>
-      </div>
-      <div className="grow">
-        <div className="inline">
-          <h3>三台设备，一次故障？</h3>
-          <DemoLabel />
-        </div>
-        <p>对比三份 0x9F 快照，追查电源请求的去向。</p>
-      </div>
-      <div className="inline demo-controls">
-        <div className="select-wrap">
-          <select aria-label="合成练习分支" value={branch} onChange={(e) => setBranch(e.target.value as Replay)}>
-            {Object.entries(branchNames).map(([v, t]) => (
-              <option key={v} value={v}>
-                {t}
-              </option>
+    <div className="exercises">
+      <section className={cn('demo-launch', compact && 'compact')}>
+        <div className="demo-icon native-icon">
+          <svg viewBox="0 0 72 66" fill="none" aria-hidden="true">
+            {[5, 41].map((x) => (
+              <g key={x} transform={`translate(${x} 12)`}>
+                <path
+                  d="M3 0H18L26 8V38Q26 42 22 42H4Q0 42 0 38V4Q0 0 3 0Z"
+                  stroke="currentColor"
+                  fill="var(--art-base)"
+                  strokeWidth="1.35"
+                />
+                <path d="M18 0V8H26M6 13H16M6 19H12M6 31H19" stroke="currentColor" strokeWidth="1.5" />
+              </g>
             ))}
-          </select>
-          <ChevronDown size={14} />
+            <path d="M3 37h64" stroke="var(--green)" strokeWidth="1.6" strokeDasharray="3 3" />
+            <circle cx="18" cy="37" r="3" fill="var(--green)" />
+            <circle cx="54" cy="37" r="3" fill="var(--amber)" />
+          </svg>
+        </div>
+        <div className="grow">
+          <div className="inline wrap">
+            <h3>同一处崩溃，访问了什么？</h3>
+            <Hint tone="ok">合成实读</Hint>
+          </div>
+          <p>
+            {!state.engine
+              ? '需恢复本机调试引擎。'
+              : state.temporary
+                ? '需恢复安全存储，临时会话可使用下方回放。'
+                : '本机生成两份 0x7E 转储，用 DbgEng 核对访问目标。'}
+          </p>
         </div>
         <Button
           kind="soft"
-          disabled={!!state.task}
-          onClick={() => send({ op: 'demo', branch })}
-          data-testid="demo"
+          disabled={!!state.task || !state.engine || state.temporary}
+          onClick={() => send({ op: 'labSample' })}
+          data-testid="start-lab"
         >
-          打开练习
-          <ArrowRight size={15} />
+          开始实读 <ArrowRight size={15} />
         </Button>
-      </div>
-    </section>
+      </section>
+      <section className={cn('demo-launch', compact && 'compact')}>
+        <div className="demo-icon">
+          <svg viewBox="0 0 72 66" fill="none" aria-hidden="true">
+            <path
+              d="M14 13C39 13 32 33 55 33M14 33H55M14 53C39 53 32 33 55 33"
+              stroke="currentColor"
+              strokeWidth="1.4"
+            />
+            {[13, 33, 53].map((y, i) => (
+              <g key={y}>
+                <rect x="3" y={y - 6} width={13} height={13} rx={3} fill="var(--art-base)" stroke="currentColor" />
+                <circle cx={9.5} cy={y + 0.5} r={2} fill={['#af9fff', '#69d5bd', '#ffb45f'][i]} />
+              </g>
+            ))}
+            <path d="M57 22L68 33 57 44 46 33Z" fill="var(--art-top)" stroke="currentColor" />
+            <circle cx="57" cy="33" r="3" fill="var(--bright)" />
+          </svg>
+        </div>
+        <div className="grow">
+          <div className="inline">
+            <h3>三台设备，一次故障？</h3>
+            <DemoLabel />
+          </div>
+          <p>回放三份 0x9F 快照，追查电源请求的去向。</p>
+        </div>
+        <div className="inline demo-controls">
+          <div className="select-wrap">
+            <select aria-label="合成练习分支" value={branch} onChange={(e) => setBranch(e.target.value as Replay)}>
+              {Object.entries(branchNames).map(([v, t]) => (
+                <option key={v} value={v}>
+                  {t}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={14} />
+          </div>
+          <Button
+            kind="soft"
+            disabled={!!state.task}
+            onClick={() => send({ op: 'demo', branch })}
+            data-testid="demo"
+          >
+            打开练习
+            <ArrowRight size={15} />
+          </Button>
+        </div>
+      </section>
+    </div>
   )
 }
 export function CaseList({ rows }: { rows: IndexRow[] }) {
@@ -156,7 +199,13 @@ export function CaseList({ rows }: { rows: IndexRow[] }) {
               <small>{row.summary}</small>
             </span>
             <span className="case-code mono">{[...new Set(row.codes)].join(' / ')}</span>
-            {row.replay ? <DemoLabel /> : <Hint>{row.count} 份转储</Hint>}
+            {row.replay ? (
+              <DemoLabel />
+            ) : row.lab ? (
+              <Hint tone="ok">合成实读</Hint>
+            ) : (
+              <Hint>{row.count} 份转储</Hint>
+            )}
             <time>{stamp(row.updated)}</time>
           </button>
           <Button

@@ -264,7 +264,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
   }, [value, agentOpen])
   const questions = group
     ? [
-        '这几次蓝屏是同一个问题吗？',
+        file.lab ? '请补查这两份转储的访问目标' : '这几次蓝屏是同一个问题吗？',
         '请寻找能够推翻共同缺陷的证据',
         '哪份样本最值得进一步分析？',
         '目前交给研发还缺什么证据？'
@@ -378,11 +378,13 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
               </div>
             </div>
             <p>
-              {file.replay
-                ? '这是合成练习。试着追问交接状态，观察新证据如何改变判断。'
-                : model
-                  ? '模型可在授权范围内选择样本、调用只读工具并核对假说。'
-                  : '当前使用本地规则。可解释已有证据，也可针对线程、现场或符号发起补查。'}
+              {file.lab
+                ? '正在使用本机 DbgEng 读取两份合成转储。选择下方问题，核对相同故障位置背后的访问差异。'
+                : file.replay
+                  ? '这是合成练习。试着追问交接状态，观察新证据如何改变判断。'
+                  : model
+                    ? '模型可在授权范围内选择样本、调用只读工具并核对假说。'
+                    : '当前使用本地规则。可解释已有证据，也可针对线程、现场或符号发起补查。'}
             </p>
             <div className="questions">
               {questions.map((q, i) => (

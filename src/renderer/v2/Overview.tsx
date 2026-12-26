@@ -169,9 +169,20 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
             size="sm"
             icon={ScanSearch}
             disabled={busy}
-            onClick={() => question('请寻找能推翻这几次蓝屏属于同一缺陷的证据', 'all')}
+            onClick={() =>
+              question(
+                file.lab && file.samples.some((s) => !s.fault?.value.detailed)
+                  ? '请补查这两份转储的访问目标'
+                  : '请寻找能推翻这几次蓝屏属于同一缺陷的证据',
+                'all'
+              )
+            }
           >
-            {file.samples.length > 2 ? '全案寻找反例' : '寻找反例'}
+            {file.lab && file.samples.some((s) => !s.fault?.value.detailed)
+              ? '补查访问目标'
+              : file.samples.length > 2
+                ? '全案寻找反例'
+                : '寻找反例'}
           </Button>
         )}
         <div className="grow" />
@@ -688,7 +699,7 @@ export function Compare() {
         detail="并排核对相同测试条件下的停止参数、模块、请求与交接证据。每个案件最多保留三份样本。"
         action={
           <Button
-            disabled={busy || !!file.replay}
+            disabled={busy || !!file.replay || !!file.lab}
             kind="solid"
             icon={Plus}
             onClick={() => send({ op: 'pick', append: true })}

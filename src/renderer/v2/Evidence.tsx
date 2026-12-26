@@ -251,7 +251,11 @@ function SymbolEnvironment({ s }: { s: Sample }) {
   const { file, state, send, busy, modal } = useCase()
   return (
     <div className="symbol-config">
-      {file.replay ? (
+      {file.lab ? (
+        <Note>
+          实读演练使用本机生成的合成转储，不接入外部符号。导入自己的转储后可添加 PDB、目录或查询微软公共符号。
+        </Note>
+      ) : file.replay ? (
         <Note>练习中的 PDB 和标识均为合成记录。导入本机转储后可管理符号来源、验证字段并重载。</Note>
       ) : (
         <>
@@ -705,7 +709,7 @@ export function RawPanel({ ids, onClose }: { ids: string; onClose: () => void })
         <>
           <small className="quiet">
             {offset + 1} / {chunks.length} 段 · {formatSize(e?.bytes ?? 0)} ·{' '}
-            {file.replay ? '合成案件' : '本案原文'}
+            {file.replay ? '合成回放' : file.lab ? '合成实读' : '本案原文'}
           </small>
           <div className="grow" />
           <Button icon={ChevronLeft} title="上一段" disabled={!offset} onClick={() => page(offset - 1)} />

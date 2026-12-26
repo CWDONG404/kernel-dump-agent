@@ -127,8 +127,7 @@ export function Consent({ data }: { data: PermissionPreview }) {
             {policy.replacing && '原授权已撤销。'}
             {policy.previous && (
               <>
-                本案此前预扣 {policy.previous.requests} 次，共 {policy.previous.bytes}{' '}
-                B，含失败或结果未知的请求。
+                本案此前预扣 {policy.previous.requests} 次，共 {policy.previous.bytes} B，含失败或结果未知的请求。
               </>
             )}
           </p>
@@ -537,7 +536,9 @@ function Trial({ initial }: { initial?: Target }) {
               value={values.outcome}
               onChange={(e) => set({ ...values, outcome: e.target.value as typeof values.outcome })}
             >
-              <option value="" disabled>请选择实际结果</option>
+              <option value="" disabled>
+                请选择实际结果
+              </option>
               <option value="pass">到达目标，未复现</option>
               <option value="crash">复现蓝屏</option>
               <option value="notReached">没有触发目标路径</option>
@@ -602,7 +603,10 @@ function Guide() {
           ))}
         </ol>
         <DemoLauncher compact />
-        <Note>练习使用合成数据。打开后选择“请寻找能够推翻共同缺陷的证据”，观察补查前后的 B / C 关系。</Note>
+        <Note>
+          两种练习均为合成材料。实读演练执行本机
+          DbgEng。回放练习可选择“请寻找能够推翻共同缺陷的证据”，观察补查前后的 B / C 关系。
+        </Note>
         <div className="key-guide">
           {[
             ['Ctrl K', '查找操作'],
@@ -849,14 +853,19 @@ export function Dialog({
       >
         <div className="dialog-pad">
           <h3>{r.title}</h3>
-          <p>移除本案判断、调查对话、原文和授权记录，无法撤销。原件、缓存和已导出的报告保持不变。</p>
+          <p>
+            移除本案判断、调查对话、原文和授权记录，无法撤销。
+            {r.lab
+              ? '本机会一并移除由程序生成且身份仍可核实的两份合成转储，已导出的报告保持不变。'
+              : '原件、缓存和已导出的报告保持不变。'}
+          </p>
         </div>
       </Surface>
     )
   }
   if (!state.file) return null
   if (name === 'add' && files) {
-    const append = !state.file.replay && state.file.samples.length + files.length <= 3
+    const append = !state.file.replay && !state.file.lab && state.file.samples.length + files.length <= 3
     return (
       <Surface
         title="导入转储"

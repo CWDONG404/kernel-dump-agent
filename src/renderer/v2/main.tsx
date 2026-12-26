@@ -98,6 +98,11 @@ function TopBar({ collapsed, collapse }: { collapsed: boolean; collapse: () => v
             <Pencil size={12} />
           </button>
           {file.replay && <DemoLabel />}
+          {file.lab && (
+            <Hint tone="ok" icon={Activity}>
+              合成实读
+            </Hint>
+          )}
         </div>
       )}
       <div className="grow" />
@@ -209,7 +214,7 @@ function Sidebar() {
                 <Dot tone={s.status === 'ready' ? 'ok' : s.status === 'failed' ? 'bad' : 'attention'} />
               </button>
             ))}
-            {file.samples.length < 3 && !file.replay && (
+            {file.samples.length < 3 && !file.replay && !file.lab && (
               <button
                 className="nav-item append"
                 title="追加样本"
@@ -447,7 +452,7 @@ function Workbench() {
       const result = await job
       if (result.detail) toast(result.detail, result.ok ? 'ok' : 'bad')
       if (result.ok) {
-        if (op && ['rename', 'open', 'demo', 'home', 'remove'].includes(op)) close()
+        if (op && ['rename', 'open', 'demo', 'labSample', 'home', 'remove'].includes(op)) close()
       }
       return result
     } catch {
