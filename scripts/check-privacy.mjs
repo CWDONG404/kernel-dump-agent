@@ -78,14 +78,24 @@ function review(path, data, knownKey, issue) {
   if (/^\s*<!doctype html>/i.test(text) && /<title>[^<]*内核崩溃调查报告<\/title>/i.test(text) && text.includes('Kernel Dump Agent')) {
     issue(path, '疑似更名的调查报告')
   }
+  // 复制到缺陷系统的摘要仍可能包含版本、模块名和用户填写的复测备注。
+  // 组合识别打印器的两行特征，允许前置说明、Markdown 引用和 Windows 换行。
+  if (/^[\t \uFEFF>]*内核崩溃调查(?: v[^\r\n·]{1,36})? · /m.test(text) &&
+    /^[\t \uFEFF>]*模块(?:名与)?别名 · (?:含|隐藏)系统与模块版本 · (?:含|隐藏)复测原文[\t ]*$/m.test(text)) {
+    issue(path, '疑似粘贴的调查摘要')
+  }
+  // npm 命令横幅、附带的标准错误、多次追加和中途截断均可能使文件整体无法被 JSON.parse。
+  // CLI 总是先打印来源、状态，再打印脱敏样本或完整判断。保留纯 JSON 路径对字段换序的支持。
+  let localReport = /\{\s*"source"\s*:\s*"本机 DbgEng"\s*,\s*"status"\s*:\s*\[/.test(text) &&
+    /"(?:findings|samples)"\s*:\s*\[/.test(text)
   if (/^\s*\{/.test(text)) {
-    // 用户可能把命令输出重定向到任意文件名。只按项目明确使用的组合字段拦截。
     let value
     try { value = JSON.parse(text.trimStart()) } catch { /* 非 JSON 仍须执行下方的通用文本检查。 */ }
     if (value?.profile && 'nonce' in value && 'encryptedKey' in value) issue(path, '疑似更名的模型设置')
     if (value?.source === '本机 DbgEng' && Array.isArray(value.status)
-      && (Array.isArray(value.findings) || Array.isArray(value.samples))) issue(path, '疑似本机命令行调查记录')
+      && (Array.isArray(value.findings) || Array.isArray(value.samples))) localReport = true
   }
+  if (localReport) issue(path, '疑似本机命令行调查记录')
   if (path.startsWith('tests/')) {
     // 只放行用于模拟 Windows 文件系统的两个说明性目录名。
     text = text.replace(/[a-z]:[\\/]+Users[\\/]+(?:Alice|Fixture)\b/gi, 'FIXTURE')

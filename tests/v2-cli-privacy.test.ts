@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import test from 'node:test'
 import { crc32, deflateSync } from 'node:zlib'
+import { createExercise } from '../src/main/v2/replay'
+import { bugSummary } from '../src/main/v2/reports'
 
 const source = (file: string) => readFile(resolve('scripts', file), 'utf8')
 const scannerPath = '../scripts/check-privacy.mjs'
@@ -97,6 +99,35 @@ test('更名的模型设置和 CLI 实读调查不能作为普通文本提交，
   }
   assert.deepEqual(checkFile('notes.txt', Buffer.from(JSON.stringify({ ...report, source: '合成回放', samples: [] }))), [])
   assert.deepEqual(checkFile('file.json', Buffer.from(JSON.stringify({ profile: 'local' }))), [])
+})
+
+test('npm 横幅、多个 JSON 和残缺输出不会绕过实读记录识别，合成回放与普通说明仍允许', async () => {
+  const { checkFile } = await scanner()
+  const banner = '\r\n> kernel-dump-agent@2.0.0-beta.1 analyze\r\n> node --import tsx scripts/v2-analyze.ts demo.dmp\r\n\r\n'
+  for (const kind of ['findings', 'samples']) {
+    const record = { source: '本机 DbgEng', status: ['ready'], [kind]: [{ name: 'ExampleIO.sys' }] }
+    const body = JSON.stringify(record, null, 2)
+    const compact = JSON.stringify(record)
+    for (const text of [banner + body, body + '\n' + body, compact + '\r\n' + compact, banner + body.slice(0, -8),
+      '检查日志\n' + body + '\n附记', '\ufeff' + banner + compact, banner + JSON.stringify([record])]) {
+      assert.ok(checkFile('copy.txt', Buffer.from(text)).some(message => message.includes('命令行调查记录')))
+    }
+    const demo = JSON.stringify({ ...record, source: '合成回放' }, null, 2)
+    assert.deepEqual(checkFile('notes.txt', Buffer.from(banner + demo + '\n' + demo)), [])
+  }
+  assert.deepEqual(checkFile('notes.txt', Buffer.from('本机 DbgEng 导出字段说明 status、samples、findings。')), [])
+})
+
+test('真实打印器生成的缺陷摘要，改名或粘贴在其他说明里仍需拦截', async () => {
+  const { checkFile } = await scanner()
+  const file = createExercise('counterexample')
+  for (const options of [{}, { names: true, versions: true, notes: true }]) {
+    const body = bugSummary(file, options)
+    for (const text of [body, '\ufeff' + body, '说明\r\n' + body + '\r\n结束', '> ' + body.replaceAll('\n', '\r\n> ')]) {
+      assert.ok(checkFile('issue.md', Buffer.from(text)).some(message => message.includes('调查摘要')))
+    }
+  }
+  assert.deepEqual(checkFile('doc.md', Buffer.from('内核崩溃调查 · 摘要可以隐藏系统与模块版本和复测原文。')), [])
 })
 
 test('V1 付费联调三种入口在精确授权前不会读取密钥，非法模式或多余开关一律拒绝', async () => {
