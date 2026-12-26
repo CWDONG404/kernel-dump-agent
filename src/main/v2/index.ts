@@ -11,6 +11,7 @@ import { ModelGateway } from './models'
 import { bindLocalProbe, filePath, localTarget, localWorker } from './files'
 import { errorText } from './collector'
 import { discoverEngine, enhancementInfo, installEnhancement, viewSdkLicense } from './enhancement'
+import { profileDirectory } from './profile'
 
 const installed=app.isPackaged
 const base=join(installed?process.resourcesPath:join(app.getAppPath(),'resources'),'native')
@@ -27,10 +28,10 @@ function privateRoot(value:string) {
   }
   return path
 }
-const userData=privateRoot(root||join(process.env.LOCALAPPDATA||app.getPath('appData'),'KernelDumpAgentV2'))
+const userData=privateRoot(profileDirectory(installed,process.env.LOCALAPPDATA||app.getPath('appData'),root))
 app.setPath('userData',userData)
 app.setPath('sessionData',privateRoot(join(userData,'browser')))
-app.setAppUserModelId('com.cwdong404.kerneldumpagent.v2')
+app.setAppUserModelId(installed?'com.cwdong404.kerneldumpagent.v2':'com.cwdong404.kerneldumpagent.v2.dev')
 app.commandLine.appendSwitch('disable-background-networking')
 app.commandLine.appendSwitch('disable-component-update')
 const dev=!installed&&/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/?$/.test(process.env.ELECTRON_RENDERER_URL??'')?process.env.ELECTRON_RENDERER_URL:undefined

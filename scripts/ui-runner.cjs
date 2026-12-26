@@ -15,10 +15,15 @@ const profile = join(temp, 'profile')
 mkdirSync(profile)
 app.setPath('userData', profile)
 app.setPath('sessionData', profile)
+// 隔离配置不一定有 Windows 文档目录。每轮导出使用新文件，避免上一轮内容掩盖本次写入失败。
+const documents = join(temp, 'Documents')
+mkdirSync(documents)
+app.setPath('documents', documents)
+const saves = []
 const archive = process.env.KDA_ARCHIVE === '1'
 const packageDir = resolve(process.env.KDA_PACKAGE_PATH || 'release/win-unpacked')
 app.setAppPath(archive ? packageDir : resolve('.'))
-const entry = archive ? join(packageDir,'resources/app.asar/out/main/index.js') : 'out/main/index.js'
+const entry = archive ? join(packageDir,'resources/app.asar/out/main/index.js') : '.tmp/legacy-out/main/index.js'
 const blocked = []
 const errors = []
 const fakeKey = randomUUID()
@@ -77,7 +82,20 @@ globalThis.fetch = async (url, options) => {
 const invalidDump = join(temp, 'invalid.dmp')
 let selection=invalidDump
 writeFileSync(invalidDump, 'PAGE-INVALID')
-dialog.showSaveDialog = async options => ({ canceled: false, filePath: join(output, basename(options.defaultPath)) })
+dialog.showSaveDialog = async options => {
+  const name = basename(options.defaultPath)
+  assert.equal(options.defaultPath, join(documents, name))
+  const dir = join(documents, String(saves.length + 1))
+  mkdirSync(dir)
+  const filePath = join(dir, name)
+  saves.push(filePath)
+  return { canceled: false, filePath }
+}
+function savedPath(expected, count) {
+  assert.equal(saves.length, count, '本次导出没有触发独立的保存操作')
+  assert.equal(basename(saves.at(-1)), expected)
+  return saves.at(-1)
+}
 dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [selection] })
 const finish = (error) => {
   if (error) console.error(error.stack ?? error.message)
@@ -272,7 +290,7 @@ async function check(win) {
         await click('[data-source="kimi"]')
         await click('[data-action="export"]')
         await click('[data-export="html"]')
-        const html=readFileSync(join(output,'kernel-report-0x7e-review.html'),'utf8')
+        const html=readFileSync(savedPath('kernel-report-0x7e-review.html', 1),'utf8')
         assert.match(html,/例|复测/)
         assert.doesNotMatch(html,/fffff80|0xffff|matched\.dmp|sk-kimi/i)
       }
@@ -285,7 +303,7 @@ async function check(win) {
   }
   // 在 AI 已授权时直接打开刚刚导出的报告，不能触发二次发送或复制旧 AI 输出。
   const callsBeforeImport=anonymous.length
-  selection=join(output,'kernel-report-0x7e-review.html')
+  selection=savedPath('kernel-report-0x7e-review.html', 1)
   await click('[data-action="open-file"]')
   await until('document.querySelector(".brief h1")?.innerText.includes("特权指令异常")')
   const [reopened]=await call('listSessions')
@@ -407,7 +425,7 @@ async function check(win) {
   for (const format of ['html','json']) {
     await click('[data-action="export"]')
     await click('[data-export="' + format + '"]')
-    const exported = readFileSync(join(output, 'kernel-report-0x9f.' + format), 'utf8')
+    const exported = readFileSync(savedPath('kernel-report-0x9f.' + format, format === 'html' ? 2 : 3), 'utf8')
     assert.doesNotMatch(exported, /ffffa104|resume-0x9f/)
     assert.ok(exported.includes('samplebus.sys'))
     assert.ok(format === 'html' ? exported.includes('合成示例') : JSON.parse(exported).synthetic)
@@ -579,7 +597,7 @@ async function check(win) {
     if (round === 0) {
       await click('[data-action="export"]')
       await click('[data-export="json"]')
-      const cloud = JSON.parse(readFileSync(join(output,'kernel-report-0x9f-review.json'),'utf8'))
+      const cloud = JSON.parse(readFileSync(savedPath('kernel-report-0x9f-review.json', 4),'utf8'))
       assert.equal(cloud.source,'kimi')
       assert.equal(cloud.review.rounds.length,3)
       assert.ok(!JSON.stringify(cloud).includes(fakeKey))
@@ -589,7 +607,7 @@ async function check(win) {
     if (round === 0) {
       await click('[data-action="export"]')
       await click('[data-export="json"]')
-      const local = JSON.parse(readFileSync(join(output,'kernel-report-0x9f.json'),'utf8'))
+      const local = JSON.parse(readFileSync(savedPath('kernel-report-0x9f.json', 5),'utf8'))
       assert.equal(local.source,'local')
       assert.ok(!local.review)
     }

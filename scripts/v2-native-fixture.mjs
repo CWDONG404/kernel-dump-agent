@@ -1,7 +1,8 @@
 // 自有符号样本。只编译一份无入口、无依赖的 PE 并读取元数据，不执行或注册生成的文件。
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
+import { resolveNativeToolchain } from './native-toolchain.mjs'
 import { fixtureDump, windowsFixture } from './fixture-dump.mjs'
 import { faultAccessFixture } from '../src/main/v2/lab-fixture.mjs'
 
@@ -17,11 +18,7 @@ export function buildExample(root, variant = 1) {
   const cwd = join(root, 'build-' + variant)
   mkdirSync(cwd, { recursive: true })
   const options = { cwd, windowsHide: true, timeout: 30_000, encoding: 'utf8', env: environment() }
-  const vswhere = join(options.env['ProgramFiles(x86)'], 'Microsoft Visual Studio', 'Installer', 'vswhere.exe')
-  const cl = execFileSync(vswhere, ['-latest', '-products', '*', '-requires',
-    'Microsoft.VisualStudio.Component.VC.Tools.x86.x64', '-utf8', '-find', 'VC\\Tools\\MSVC\\*\\bin\\Hostx64\\x64\\cl.exe'],
-    options).trim().split(/\r?\n/)[0]
-  if (!cl) throw Error('该测试需要用于本项目构建的 MSVC x64 工具链')
+  const { cl, link } = resolveNativeToolchain()
   const source = [
     'struct KdaTestInfo { int Header; unsigned long long Payload; };',
     'extern "C" __declspec(dllexport) int KdaTestExport(KdaTestInfo* info) {',
@@ -30,7 +27,7 @@ export function buildExample(root, variant = 1) {
   ].join('\n')
   writeFileSync(join(cwd, 'example.cpp'), source)
   execFileSync(cl, ['/nologo', '/c', '/Z7', '/Od', '/GS-', '/Foexample.obj', 'example.cpp'], options)
-  execFileSync(join(dirname(cl), 'link.exe'), ['/nologo', '/dll', '/noentry', '/debug:full', '/nodefaultlib',
+  execFileSync(link, ['/nologo', '/dll', '/noentry', '/debug:full', '/nodefaultlib',
     '/incremental:no', '/machine:x64', '/out:ExampleIO.sys', '/pdb:ExampleIO.pdb', '/pdbaltpath:%_PDB%', 'example.obj'], options)
   const pe = readFileSync(join(cwd, 'ExampleIO.sys'))
   const pdb = readFileSync(join(cwd, 'ExampleIO.pdb'))

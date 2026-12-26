@@ -1,10 +1,14 @@
 # 仅检查项目的 Release 构建。缺少 VC++ 运行库时应在交付前失败，而非依赖测试机已安装的运行库。
 [CmdletBinding()]
-param()
+param([string] $Dumpbin)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-$bin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+$bin = $Dumpbin
+if (-not $bin) {
+    $json = & node (Join-Path $PSScriptRoot 'native-toolchain.mjs') --json
+    if ($LASTEXITCODE -ne 0) { throw '原生工具链预检失败。' }
+    $bin = ($json | ConvertFrom-Json).dumpbin
+}
 if (-not $bin -or -not (Test-Path -LiteralPath $bin -PathType Leaf)) {
     throw '无法检查运行库。请通过 Visual Studio Installer 安装 MSVC x64 工具。'
 }
