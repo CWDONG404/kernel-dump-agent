@@ -557,6 +557,15 @@ export class Collector {
     const prior=this.file.evidence.find(e=>e.id===s.actions[key]&&reusable(e))
     if(!prior)delete s.actions[key]
     if(!force&&prior)return rowToStep(prior,true,a,purpose)
+    // 空清单不能成为成功缓存，但再次解释同一页时应引用原始缺口。手动重查仍会进入调试器。
+    if(!force&&a.op==='threads'&&!a.offset&&s.threads&&!s.threads.value.threads.length){
+      const rows=this.file.evidence.filter(e=>e.id===s.threads!.ref)
+      const e=rows.length===1?rows[0]:undefined
+      if(e?.op==='threads'&&e.target===s.id&&e.epoch===s.epoch&&e.coverage==='absent'&&
+        e.instance&&e.instance===s.threadInstance&&e.source===(this.file.replay?'replay':'dbgeng')&&
+        e.threadProbe?.generation===previousGeneration&&'offset' in e.threadProbe&&e.threadProbe.offset===0)
+        return rowToStep(e,true,a,purpose)
+    }
     const title=actionNames[a.op]
     this.progress(s.id,title)
     let entry:Evidence

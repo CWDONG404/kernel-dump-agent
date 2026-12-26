@@ -250,6 +250,12 @@ for (const complete of [true,false]) {
     assert.equal(file.evidence.at(-1)!.coverage, 'absent')
     assert.equal(s.actions[actionKey({ sample:'A', op:'threads' })], undefined)
     assert.equal((await ask(collector)).actions, 0)
+    const count = file.evidence.length
+    const explained = await collector.run({sample:'A',op:'threads'}, '再次解释', fresh())
+    assert.equal(explained.source, 'existing')
+    assert.deepEqual(explained.refs, [s.threads!.ref])
+    assert.equal(file.evidence.length, count)
+    assert.equal(s.actions[actionKey({ sample:'A', op:'threads' })], undefined)
     state.pages = [[tid(0),tid(1)]]
     state.emptyStack = true
     await collector.run({sample:'A',op:'threads'}, '重新枚举', fresh(), true)
