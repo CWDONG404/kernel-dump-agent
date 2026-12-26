@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
-  askScopes, askTargets, current, unique, type AskScope, type Grant, type GrantInput, type PermissionPreview, type SendRecord, type Step,
+  askScopes, askTargets, current, unique, projectionVersion, type AskScope, type Grant, type GrantInput, type PermissionPreview, type SendRecord, type Step,
   type Strategy, type Target, type Turn
 } from '../../shared/v2/case'
 import { type Collector, errorText } from './collector'
@@ -45,7 +45,7 @@ export class Investigator {
     const {file,journal}=this.collector
     // 提交新的授权范围即放弃旧授权。先提交撤销，避免等待预览、降级或中断期间重开仍能沿用旧范围。
     const replacing=!!ask.grant&&!!file.grant
-    if(replacing){
+    if(replacing || file.grant && file.grant.projection !== projectionVersion){
       delete file.grant
       try { journal.save() }
       catch { throw new Error('无法保存旧授权的撤销记录，未准备或发送模型请求。请检查案件存储并重新核对授权。') }
@@ -146,7 +146,11 @@ export class Investigator {
         checkScope()
         note('根据本轮证据准备模型请求')
         const remaining=limits.actions-turn.actions
-        const plan=preparePlan(file,turn,fields,settings.capabilities.tools,remaining)
+        // 已拿到结果后给本机模型一次有编号约束的复核机会，避免把再次调用工具误作必选项。
+        const caps=settings.capabilities
+        const nativeSchema=caps.protocol==='ollama' && caps.structured
+        const reviewing=nativeSchema && (turn.actions>0 || intent(turn.goal)==='explain')
+        const plan=preparePlan(file,turn,fields,caps.tools && !reviewing,remaining,nativeSchema)
         if(!plan.refs.size)throw new Error('没有可引用的已授权事实')
         const prepared=await gateway.prepare(plan.request)
         checkScope()
@@ -168,7 +172,7 @@ export class Investigator {
         const newQuestion=fields.question&&turn.calls===0
         if(mustApprove||pause||newQuestion){
           const extra=[fields.names?'含模块名':'模块字段匿名',fields.versions?'含系统与模块版本':'隐藏版本字段',
-            fields.question?'发送本轮问题原文，文字中的名称、版本和敏感信息不会自动移除':'仅问题类型'].join(' · ')
+            fields.question?'发送本轮问题原文，文字中的名称、版本和敏感信息不会自动移除':'仅问题类型与核对主题'].join(' · ')
           const frequency=pause?'逐次确认':
             fields.question?'本轮范围内可自动追加，下个问题原文需重新确认':'授权范围内后续自动发送'
           const previous=mustApprove&&file.sends.length
@@ -189,7 +193,7 @@ export class Investigator {
           if(!ok){turn.stop='用户拒绝发送，已保留本地证据';return}
           if(!grant){
             const approved=Date.now()
-            grant={provider:p.provider,model:p.model,configId:p.configId,endpoint:p.endpoint,scope:[...selected],
+            grant={projection:projectionVersion,provider:p.provider,model:p.model,configId:p.configId,endpoint:p.endpoint,scope:[...selected],
               fields:{...fields},created:new Date(approved).toISOString(),expires:new Date(approved+grantHours*3600000).toISOString(),
               pause,remaining:requests,byteBalance:bytes}
             file.grant=grant
@@ -267,6 +271,6 @@ export class Investigator {
   }
 }
 function validGrant(g:Grant,targets:Target[],p:Pick<Grant,'provider'|'configId'|'model'|'endpoint'>) {
-  return g.provider===p.provider&&g.configId===p.configId&&g.model===p.model&&g.endpoint===p.endpoint
+  return g.projection===projectionVersion&&g.provider===p.provider&&g.configId===p.configId&&g.model===p.model&&g.endpoint===p.endpoint
     &&Date.parse(g.expires)>Date.now()&&targets.every(id=>g.scope.includes(id))
 }

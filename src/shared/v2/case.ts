@@ -242,7 +242,10 @@ export interface ManualEntry {
   phase?:string
   moduleId?:string
 }
+// 新增默认外发字段时提升版本，历史案件需重新核准。密钥配置独立保留。
+export const projectionVersion = 2
 export interface Grant {
+  projection?:number
   configId:string
   provider:string
   endpoint:string

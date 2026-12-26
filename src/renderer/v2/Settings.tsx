@@ -24,7 +24,7 @@ import {
   type ModelProvider,
   type ModelSettings
 } from '../../shared/v2/model'
-import { formatSize } from '../../shared/v2/case'
+import { formatSize, projectionVersion } from '../../shared/v2/case'
 import { Button, Empty, Field, Hint, Note, Refs, Surface, Switch, cn, stamp, useUI } from './common'
 
 const tabs = {
@@ -469,7 +469,7 @@ function Privacy() {
   const grant = file?.grant
   const inWindow = useGrantWindow(grant?.expires)
   const valid =
-    grant && grant.configId === settings?.configId && grant.remaining > 0 && grant.byteBalance > 0 && inWindow
+    grant && grant.projection === projectionVersion && grant.configId === settings?.configId && grant.remaining > 0 && grant.byteBalance > 0 && inWindow
   return (
     <div className="settings-body">
       <div className="setting-title">
@@ -514,7 +514,7 @@ function Privacy() {
                 '结构事实',
                 grant.fields.names ? '模块名' : '模块别名',
                 grant.fields.versions ? '含版本字段' : '隐藏版本字段',
-                grant.fields.question ? '含问题原文' : '仅问题类型'
+                grant.fields.question ? '含问题原文' : grant.projection === projectionVersion ? '仅问题类型与核对主题' : '仅问题类型'
               ]
                 .filter(Boolean)
                 .join(' · ')}

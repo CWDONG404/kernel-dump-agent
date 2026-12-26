@@ -29,6 +29,7 @@ import {
   current,
   askTargets,
   pairScopes,
+  projectionVersion,
   scopeLabel
 } from '../../shared/v2/case'
 import { cn, Button, Dot, Field, Hint, hour, Note, Refs, Surface, Switch, useCase, when } from './common'
@@ -245,6 +246,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
   const granted =
     settings?.configId === file.grant?.configId &&
     file.grant &&
+    file.grant.projection === projectionVersion &&
     inWindow &&
     file.grant.remaining > 0 &&
     file.grant.byteBalance > 0 &&
@@ -661,7 +663,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
             <Note>
               授权仅覆盖
               {(pending.scope ?? scope) === 'all' ? '当前全案样本' : scopeLabel(pending.scope ?? scope)}
-              。默认发送问题类型、停止码、模块别名与符号状态、提取的现场特征、记录编号和可选动作。授权最长 8 小时。
+              。默认发送问题类型与核对主题、诊断码、模块别名与符号状态、提取的现场特征、记录编号和可选动作。授权最长 8 小时。
             </Note>
             {file.grant && (
               <Note tone="attention">

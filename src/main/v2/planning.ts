@@ -64,7 +64,22 @@ export interface PreparedPlan {
   aliases:Map<string,string>
   visibleNames?:Set<string>
 }
-export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTools:boolean,remaining:number):PreparedPlan {
+// 仅投影调查对象的公开类别。不传递文件名、用户命令、样本选择或其他原文。
+export function focusOf(goal:string) {
+  if(intent(goal)==='peer')return
+  const t=driverQuestion(goal)?.clean??goal
+  const checks=[
+    [/访问(?:的)?(?:目标|地址)|访问类型|access (target|address)/i,'访问目标与范围'],
+    [/交接(?:记录|方向|状态)|请求.{0,8}交接|发送前|下发前|已发送|转发|队列|request handoff|queued/i,'请求的交接方向'],
+    [/电源目标|目标状态|操作目标|电源状态|power state/i,'电源请求的目标状态'],
+    [/持锁线程|锁主|锁等待|等待原因|wait reason|lock holder/i,'相关线程的调度状态和等待原因'],
+    [/调入|下层状态|in[ -]?page/i,'调入失败的下层状态']
+  ] as const
+  const found=checks.filter(([re])=>re.test(t)).map(([,name])=>name)
+  return found.length?found:undefined
+}
+
+export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTools:boolean,remaining:number,nativeSchema=false):PreparedPlan {
   const refs=new Set<string>()
   const aliases=new Map<string,string>()
   const keys=new Map<string,string>()
@@ -205,8 +220,18 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
     sample:st.sample,op:st.action!.op,refs:st.refs.filter(id=>refs.has(id)),source:st.source
   }))
   const input={
-    goal:goals[intent(turn.goal)],question:fields.question?turn.goal:undefined,source:file.replay||file.lab?'synthetic':'local',
+    goal:goals[intent(turn.goal)],focus:focusOf(turn.goal),question:fields.question?turn.goal:undefined,source:file.replay||file.lab?'synthetic':'local',
     samples:facts,pairs:pairRows,history,recent,
+    // 说明每种工具真实提供的字段及局限，不列出建议选项或预期结果。
+    tools:Object.fromEntries(Object.entries({
+      threads:'枚举可见线程及覆盖，可有状态和等待原因。列表可能不全，不能代替对指定线程对象的直接核查。',
+      powerDetails:'电源请求目标及完成例程指针，或检查已验证的 PnP 持锁线程现场状态和等待原因码。状态不等同于完整等待链。',
+      stack:'已在索引中的线程可尝试展开栈帧，不能推出历史时序',
+      wait:'仅演练，查该机的请求交接观测及其覆盖，可为未知',
+      faultDetails:'核实异常访问目标、模块映射、字节覆盖和适用的调入状态',
+      lookup:'检查符号是否能解析公开类型的字段，不能读取该对象的运行值',
+      module:'核实符号和映像信息，不证明该模块在现场执行'
+    }).filter(([k])=>choices.some(c=>c.actions.some(a=>a.op===k)))),
     limits:{requestsIncludingThis:3-turn.calls,actions:remaining,choose:turn.strategy==='B+'?1:remaining},choices
   }
   const system=[
@@ -224,14 +249,27 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
     ...(samples.some(isInPage)?['inPage 关注页面调入失败。available 仅表示可用 faultDetails 尝试核验第三参数。ioCategory 是已核实的下层状态类别，设备、驱动责任和共同根因均需独立证据。']:[]),
     'faultDetails 可区分故障位置和访问目标。targetByte 只表示调试器是否读取到一个字节，不推断运行时权限、对象归属或责任。',
     '只有 accessStatus 为 verified 才能解释访问操作。nullExecution 表示执行目标和保存的指令地址均为零，不能借当前栈指认原调用方。',
-    '比较假设，优先选择能改变判断的样本与动作。核对每台自己的请求。只有出现区分性事实才建议合查或分查。不可虚构已执行步骤。',
+    ...(input.focus?['focus 是本题的核对范围，优先核实直接回答这一问题的证据。已有足够证据或仅剩间接手段时选空数组停止。']:[]),
+    ...(intent(turn.goal)==='peer'
+      ? ['定向对照每次最多选一项单样本操作。尚未看到第一份结果时不要同时选择其他样本。']
+      : ['本轮只解决 goal 或 question 中的子问题。第一步先找影响判断的操作并比较，成对的同类检查尽量一次取全。wait 查交接，powerDetails 查目标或锁主状态，faultDetails 查异常访问。']),
+    '每轮先读 recent 与对应的 samples。取得区分性反例、已对齐可比操作、或所需材料缺失且无针对性工具，均应立即停止。避免为确认最终责任扩大问题。无新线索不要例行扩查其他线程、栈、类型和版本。',
+    '先确认每份待比较样本的直接证据是否齐全。已有操作结果或已发现材料缺失，请在 refs 引用对应 recent 的实际编号。禁止在正文中写 E 编号。明确说明什么外部信息可以推翻当前判断。',
+    '停止请返回 select 空数组，refs 要含逐样本直接起判别作用的记录，包括证据缺失的记录。编号写在 refs，正文用样本和操作名。不可虚构已执行步骤。',
     'select 只可使用当前 choices 的 id。一个目录可能包含多项计费动作。上限见 limits。证据充分、没有合适动作或用户只要解释时留空并说明依据。',
     '用 refs 列出真实使用的 E 编号，不得给出确定根因、概率或编造驱动名。interpretation 要简短，区分已知、假设和下一步。',
     allowTools?'只调用一次 submit_plan，传入相应字段。':'只返回符合要求的 JSON。'
   ].join('\n')
+  const schema=nativeSchema&&!allowTools&&refs.size?{
+    ...planSchema,properties:{...planSchema.properties,
+      refs:{...planSchema.properties.refs,minItems:1,maxItems:32,items:{type:'string',enum:[...refs]}},
+      select:{...planSchema.properties.select,maxItems:Math.min(menu.length,8,input.limits.choose),
+        items:menu.length?{type:'string',enum:menu.map(k=>k.id)}:{type:'string'}}
+    }
+  }:planSchema
   const common={system,user:JSON.stringify(input),maxOutputTokens:1000}
   return {menu,refs,aliases,visibleNames,request:allowTools?{...common,tools:[{name:'submit_plan',description:'提出下一组只读动作或交回当前解释',parameters:planSchema}]}:
-    {...common,responseSchema:{name:'investigation_step',schema:planSchema}}}
+    {...common,responseSchema:{name:'investigation_step',schema}}}
 }
 
 export function decodePlan(reply:ModelReply,plan:PreparedPlan,turn:Turn,remaining:number) {
