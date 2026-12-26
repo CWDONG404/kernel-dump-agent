@@ -38,7 +38,8 @@ async function setup(t:TestContext,bytes=5*1024*1024,cancelAt:'A'|'B'='A') {
       opened.add(s.id)
       return {engine:{instance:s.id,async run(q:Query) {
         if(q.op==='modules')return result('modules',{loaded:0,unloaded:0,total:0,offset:0,nextOffset:null,modules:[],missing:[]})
-        if(q.op==='stack')return {...result('stack',{threadId:'current',contextRestored:true,frames:[],truncated:false}),
+        if(q.op==='stack')return {...result('stack',{threadId:'current',contextRestored:true,truncated:false,
+          frames:cancelAt==='A'?[{index:0,ip:'0x100',stack:'0x200',returnAddress:'0x0',mapping:'missing'}]:[]}),
           complete:cancelAt==='A'}
         throw new Error('不应执行其他调试操作')
       }},opened:fresh?result('open',{architecture:'x64',dumpClass:'Kernel',code:0x133,args:['0x0','0x0','0x0','0x0'],

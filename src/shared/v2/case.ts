@@ -28,6 +28,8 @@ export interface Evidence {
   op:string
   /** fault / power 实际读取的细节级别。采集后固定，独立于随调试实例失效的动作缓存。 */
   readonly queryDetail?:'basic'|'operation'
+  /** 本机线程查询的实际目标，记录尝试进度，不作为可复用的成功结果。 */
+  threadProbe?:{generation:number;threadId:string}|{generation:number;offset:number}
   title:string
   detail:string
   at:string

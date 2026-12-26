@@ -11,6 +11,7 @@ import { accessModule, isInPage, canFaultDetails, canPowerDetails, linkedThread,
 import { compareFaultSites,exceptionFamily,folded,isSystemPath,moduleKey,otherThreadHit,resolveModule,subtype } from './judgment'
 import { driverQuestion, localFocus, namedReview, nextNamed } from './named'
 import { findPeer, peerQuestion } from './access-peer'
+import { alternateThreads, threadChoices, threadProgress } from './thread-progress'
 
 export type Goal='compare'|'disprove'|'deeper'|'threads'|'symbols'|'release'|'handoff'|'explain'|'choose'|'participants'|'peer'|'other'
 export const goals:Record<Goal,string>={
@@ -77,6 +78,7 @@ function targetQuestion(goal:Goal,query:string) {
 }
 export function options(file:CaseFile,scope:AskScope,query:string,includeQuestion=true):Option[]{
   const list:Option[]=[]
+  const queues:ReturnType<typeof threadChoices>[]=[]
   const goal=intent(query)
   const named=new Set(includeQuestion?driverQuestion(query)?.keys:[])
   for(const s of prioritize(file,scope,goal)) {
@@ -94,16 +96,9 @@ export function options(file:CaseFile,scope:AskScope,query:string,includeQuestio
       add('操作',{op:'powerDetails'},subtype(s)===3?'区分当前层请求的目标状态，核对完成回调及关联线程':'核对 PnP 持锁线程当时的调度状态与等待原因码')
     if(!file.replay&&canFaultDetails(s)&&!s.fault?.value.detailed&&!failedPageAttempt(file,s))
       add('操作',{op:'faultDetails'},isInPage(s)?'核对异常记录第三个参数中的下层 I/O 状态，区分超时、设备错误与资源不足':'核对访问目标的地址类别、映像范围与转储可读性，和故障指令分别记录')
-    if(!s.threads)add('线程',{op:'threads'},'检查是否保留可补查的请求相关线程')
-    else if(s.threads.value.nextOffset!==null)add('线程',{op:'threads',offset:s.threads.value.nextOffset},'读取尚未覆盖的线程，避免把第一页当作完整清单')
-    // 先排除已覆盖或已失败的动作，再截取候选窗口。否则前 12 个缺页线程会永久遮住后续线程。
-    const seenStacks=new Set(s.stacks.map(st=>st.value.threadId))
-    const threads=s.threads?.value.threads.filter(t=>!t.current&&!seenStacks.has(t.id)&&
-      !s.actions[actionKey({sample,op:'stack',threadId:t.id})])??[]
-    const related=(id:string)=>s.power?.value.threadId===id&&powerThreadVerified(s)||s.waits?.value.thread===id
-    for(const t of threads.sort((x,y)=>Number(related(y.id))-Number(related(x.id))||Number(y.state===5)-Number(x.state===5)).slice(0,12)) {
-      add('路径',{op:'stack',threadId:t.id},related(t.id)?'交叉核对记录指向的等待线程':'检查其他线程是否涉及相同模块，单独保留栈的来源')
-    }
+    const queue=threadChoices(file,s)
+    queues.push(queue)
+    list.push(...queue.items)
     const nt=s.modules.find(m=>m.loaded&&/^(nt|ntoskrnl|ntkrnlmp)$/i.test(folded(m.name)))
     if(!file.replay&&nt){
       const checks=subtype(s)===3?[['_IRP','Tail'],['_IO_STACK_LOCATION','DeviceObject'],['_DEVICE_OBJECT','DriverObject']]:
@@ -118,7 +113,7 @@ export function options(file:CaseFile,scope:AskScope,query:string,includeQuestio
       add('版本',{op:'module',moduleId:m.id},'核对参与模块的版本与符号身份，避免仅按同名归组')
     }
   }
-  return list
+  return alternateThreads(list,queues)
 }
 
 /** 无模型时只做明确可解释的调查规则。每次新读后根据已知事实重建选项。 */
@@ -147,6 +142,8 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
     return candidates.find(o=>o.action.op==='faultDetails'&&(!io||selected.some(s=>s.id===o.action.sample&&isInPage(s))))
   }
   const first=(group:Option['group'])=>candidates.find(o=>o.group===group)
+  const thread=()=>candidates.find(o=>o.group==='线程'&&!o.action.offset)??
+    candidates.find(o=>o.group==='线程'||o.group==='路径')
   if(goal==='symbols'){
     if(file.replay||!/(检查|实测|核查|核实|补查|验证|check|probe)/i.test(turn.goal))return
     if(turn.actions>=Math.min(6,selected.length*2))return
@@ -159,7 +156,7 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
       if(holder)return holder
     }
     // 先给每个样本枚举机会，再读取等待线程。翻页也消耗预算。
-    return candidates.find(o=>o.group==='线程'&&!o.action.offset)??first('路径')??first('线程')??(goal==='participants'?first('版本'):undefined)
+    return thread()??(goal==='participants'?first('版本'):undefined)
   }
   if(first('交接'))return first('交接')
   if(file.replay&&goal==='compare')return
@@ -177,7 +174,7 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
   }
   const need=selected.some(s=>s.open&&!s.waits)
   if(!need&&goal==='compare')return
-  return candidates.find(o=>o.group==='线程'&&!o.action.offset)??first('路径')??first('线程')??
+  return thread()??
     candidates.find(o=>o.group==='类型'&&!turn.steps.some(st=>st.action?.op==='lookup'&&st.sample===o.action.sample))??
     candidates.find(o=>o.group==='版本'&&!turn.steps.some(st=>st.action?.op==='module'&&st.sample===o.action.sample))
 }
@@ -287,24 +284,37 @@ export function hypotheses(file:CaseFile,scope:AskScope,query='',start?:number):
 }
 
 
-function threadSummary(s:Sample,refs:string[]) {
+function threadSummary(file:CaseFile,s:Sample,refs:string[]) {
   const item=s.threads
+  const {missing}=threadProgress(file,s)
+  const offset=item?.value.threads.length?item.value.nextOffset:0
+  const failedPage=offset!==null&&missing.get(offset)
+  const pageGap=failedPage?(offset?'后续线程页未能读取，可在“下一页”手动重试。':'线程清单未能读取，可在“调用栈与线程”手动重试。'):''
+  if(failedPage)refs.push(failedPage)
   const linked=linkedThread(s)
   if(linked)refs.push(...linked.refs)
   const state=linked?linked.role+'为'+threadLabel(linked.state,linked.waitReason)+'。':''
-  if(!item)return s.id+' · '+state+'尚未取得线程清单。'
+  if(!item)return s.id+' · '+state+(pageGap||'尚未取得线程清单。')
   const t=item.value
   refs.push(item.ref,...Object.values(s.threadRefs??{}))
   const rows=s.stacks.filter(st=>!['current','exception'].includes(st.value.threadId))
+  const observed=new Set(rows.map(row=>row.value.threadId))
+  const pending=new Set(t.threads.filter(row=>!row.current&&!observed.has(row.id)).map(row=>row.id))
+  const gaps=[...missing].filter(([id])=>typeof id==='string'&&pending.has(id))
+  refs.push(...gaps.map(([,ref])=>ref))
+  const stackGap=gaps.length?' '+gaps.length+' 个线程未取得可读栈，已跳过自动复读，可在对应行点“取栈”手动重试。':''
+  const remaining=pending.size-gaps.length
+  const more=remaining>0?' 还有 '+remaining+' 个已枚举线程可继续取栈。':''
   const paths=rows.map(st=>{
     refs.push(st.ref)
     const modules=unique(st.value.frames.filter(f=>f.mapping==='unique'&&f.module&&!isSystemPath(f.module)).map(f=>f.module))
     return st.value.threadId+' '+(modules.length?'栈中出现 '+modules.join('、'):'没有可识别的额外模块')+(st.value.truncated||st.value.frames.length<2?'（栈未完整展开）':'')
   })
   const coverage=t.scope==='current_only'?'只覆盖当前线程':t.scope==='known_only'?'只覆盖已知线程':t.scope==='unavailable'?'列表不可用':'已枚举 '+t.threads.length+' 条'+(t.nextOffset!==null?'，尚有后续页':'')
-  return s.id+' · '+state+coverage+(paths.length?'。'+paths.slice(-4).join('，'):'。未取得其他线程栈，无法排除并发路径。')
+  return s.id+' · '+state+coverage+'。'+pageGap+
+    (paths.length?paths.slice(-4).join('，')+'。':'未取得其他线程栈，无法排除并发路径。')+stackGap+more
 }
-function victimAnswer(s:Sample,f:Finding,turn:Turn,refs:string[]) {
+function victimAnswer(file:CaseFile,s:Sample,f:Finding,turn:Turn,refs:string[]) {
   const lead=f.candidates.find(c=>c.role!=='observer')??f.candidates[0]
   refs.push(...f.refs)
   const parts=[s.id+' · ']
@@ -327,7 +337,7 @@ function victimAnswer(s:Sample,f:Finding,turn:Turn,refs:string[]) {
     }else parts.push(lead.against+lead.next)
   }
   if(turn.steps.some(st=>st.sample===s.id&&['threads','stack'].includes(st.action?.op??''))) {
-    parts.push('\n'+threadSummary(s,refs))
+    parts.push('\n'+threadSummary(file,s,refs))
   }
   return parts.join('')
 }
@@ -520,9 +530,9 @@ export function interpret(file:CaseFile,turn:Turn):{answer:string;refs:string[];
   }else if(goal==='release') {
     text.push(...releaseAnswer(file,turn,refs))
   }else if((goal==='disprove'||goal==='threads')&&/受害|提前破坏|victim/i.test(turn.goal)){
-    for(const f of rows)text.push(victimAnswer(samples.find(s=>s.id===f.target)!,f,turn,refs))
+    for(const f of rows)text.push(victimAnswer(file,samples.find(s=>s.id===f.target)!,f,turn,refs))
   }else if(goal==='threads') {
-    for(const s of samples)text.push(threadSummary(s,refs))
+    for(const s of samples)text.push(threadSummary(file,s,refs))
     if(samples.some(s=>s.stacks.some(st=>!['current','exception'].includes(st.value.threadId))))text.push('非当前线程的栈是并发线索。还要核实它与同一请求或对象的绑定。')
   }else if(goal==='symbols'){
     const compare=/变|前后|补.{0,6}后|重载|重新加载|差异|更新|改善|changed?|reload/i.test(turn.goal)
@@ -579,7 +589,7 @@ export function interpret(file:CaseFile,turn:Turn):{answer:string;refs:string[];
         text.push(f.target+' · '+f.summary+' '+assessment)
         if(['deeper','disprove'].includes(goal))text.push(f.next)
       }
-      if(turn.steps.some(st=>st.sample===s.id&&st.action?.op==='threads'))text.push(threadSummary(s,refs))
+      if(turn.steps.some(st=>st.sample===s.id&&st.action?.op==='threads'))text.push(threadSummary(file,s,refs))
     }
   }
   const allowed=evidenceInScope(file,turn.scope)

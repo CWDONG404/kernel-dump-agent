@@ -320,12 +320,13 @@ export function nextNamed(
   if (!q.keys.length) return
   const reviews = samples.map((s) => inspect(file, s, q))
   const choose = (
-    group: Option['group'],
+    group: Option['group'] | Option['group'][],
     filter: (row: Row, view: (typeof reviews)[number], choice: Option) => boolean
   ) =>
     choices.find((choice) => {
       const view = reviews.find((v) => v.s.id === choice.action.sample)
-      return choice.group === group && view?.rows.some((row) => row.module && filter(row, view, choice))
+      const matches = Array.isArray(group) ? group.includes(choice.group) : choice.group === group
+      return matches && view?.rows.some((row) => row.module && filter(row, view, choice))
     })
   if (targetOnly) return choose('操作', (_, v, o) => !!v.fault && o.action.op === 'faultDetails')
   if (goal === 'symbols') {
@@ -350,7 +351,7 @@ export function nextNamed(
     !v.incomplete &&
     !row.facts.some((f) => f.role === 'thread') &&
     (goal === 'threads' || (goal === 'participants' ? !v.others.length : !row.facts.length))
-  return choose('线程', (r, v, o) => !o.action.offset && needs(r, v)) ?? choose('路径', needs) ?? choose('线程', needs)
+  return choose('线程', (r, v, o) => !o.action.offset && needs(r, v)) ?? choose(['路径', '线程'], needs)
 }
 
 function hypothesis(s: Sample, r: Row, index: number): Hypothesis | undefined {

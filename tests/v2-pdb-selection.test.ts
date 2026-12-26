@@ -68,7 +68,8 @@ async function setup(t: TestContext, secondGuid?: string) {
     get instance() { return 'engine' + roots.length },
     async run(q: Query) {
       switch (q.op) {
-        case 'stack': return reply(q.op, { threadId: 'current', frames: [], truncated: false, contextRestored: true })
+        case 'stack': return reply(q.op, { threadId: 'current', truncated: false, contextRestored: true,
+          frames: [{ index: 0, ip: '0x100', stack: '0x200', returnAddress: '0x0', mapping: 'missing' }] })
         case 'modules': return reply(q.op, { modules: structuredClone(modules), total: modules.length, loaded: modules.length,
           unloaded: 0, missing: [], offset: 0, nextOffset: null })
         case 'reload': {

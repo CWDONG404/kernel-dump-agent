@@ -151,6 +151,7 @@ export async function versions(native: boolean) {
       'vault',
       'planning',
       'reasoning',
+      'thread-progress',
       'access-peer',
       'replay',
       'symbol-source/identity',

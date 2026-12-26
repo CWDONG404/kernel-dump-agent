@@ -40,7 +40,7 @@ async function setup(t: TestContext, subtype: 3 | 4 = 4) {
   }, original)
   s.open = { ref: entry.id, value: original }
   const state = {
-    fresh: false, justOpened: false, malformed: false, wrongStack: false, omitTarget: false
+    fresh: false, justOpened: false, malformed: false, wrongStack: false, omitTarget: false, emptyStack: false
   }
   const calls: Query[] = []
   const engine = {
@@ -68,7 +68,8 @@ async function setup(t: TestContext, subtype: 3 | 4 = 4) {
         return reply('threads', page)
       }
       if (command.op === 'stack') return reply('stack', {
-        threadId: state.wrongStack ? 't8' : command.threadId, frames: [], truncated: false, contextRestored: true
+        threadId: state.wrongStack ? 't8' : command.threadId, truncated: false, contextRestored: true,
+        frames: state.emptyStack ? [] : [{ index: 0, ip: '0x100', stack: '0x200', returnAddress: '0x0', mapping: 'missing' }]
       })
       throw new Error('合成引擎没有此动作')
     }
@@ -130,6 +131,30 @@ for (const subtype of [4, 3] as const) {
     assert.deepEqual(calls.at(-1), { op: 'stack', threadId: 't1', limit: '64' })
   })
 }
+
+test('空数组即便标记完整也不能确认持锁线程栈或冲掉当前栈，重开后可重新读取同一对象', async t => {
+  const { s, file, run, action, state, reopen } = await setup(t)
+  const current = structuredClone(s.stacks[0]!)
+  state.emptyStack = true
+  await run({ op: 'stack' }, true)
+  assert.equal(file.evidence.at(-1)?.coverage, 'absent')
+  assert.equal(s.actions[action({ op: 'stack' })], current.ref)
+  await run({ op: 'stack', threadId: 't0' }, true)
+  assert.equal(file.evidence.at(-1)?.coverage, 'absent')
+  assert.equal(s.actions[action({ op: 'stack', threadId: 't0' })], undefined)
+  assert.deepEqual(s.stacks, [current])
+  assert(describe(s).gaps.some(x => x.includes('持锁线程栈')))
+  await run({ op: 'threads' })
+  assert(!options(file,'A','复查其他线程').some(o => o.action.threadId === 't0'))
+  reopen()
+  state.emptyStack = false
+  await run({ op: 'threads' }, true)
+  assert.equal(s.power?.value.threadId, 'g1:t1')
+  assert(options(file,'A','复查其他线程').some(o => o.action.threadId === 'g1:t1'))
+  await run({ op: 'stack', threadId: 'g1:t1' })
+  assert.equal(s.stacks.at(-1)?.value.frames.length, 1)
+  assert(!describe(s).gaps.some(x => x.includes('持锁线程栈')))
+})
 
 test('重开时直接点旧持锁线程会被阻止，第一页没有对象时不会借用同号线程', async t => {
   const { s, file, state, run, calls, reopen } = await setup(t)

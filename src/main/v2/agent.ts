@@ -109,7 +109,13 @@ export class Investigator {
         const candidate=nextLocal(file,turn)
         if(!candidate)break
         stalled=await take(candidate)?0:stalled+1
-        if(stalled>=3&&!nextLocal(file,turn)?.action.threadId){turn.stop='连续检查未获取可用的新记录，改由用户补充材料';break}
+        if(stalled>=3){
+          // 同一批栈可能全部缺页。已确认边界的未读续页和另一条未试线程仍是不同取证目标。
+          const next=nextLocal(file,turn)?.action
+          if(!next?.threadId&&!(next?.op==='threads'&&next.offset)){
+            turn.stop='连续检查未获取可用的新记录，改由用户补充材料';break
+          }
+        }
       }
       if(!turn.stop)turn.stop=turn.actions>=limits.actions?'本轮 8 项工具额度已用完':
         turn.actions?'当前问题的可用检查已完成，未重复已知查询':'没有需要执行的新检查，仅依据案件记录说明'

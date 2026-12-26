@@ -299,7 +299,7 @@ function putThreads(s:Sample,o:NativeThreads,item:Evidence,query?:Query) {
     throw new ThreadBindingError('线程编号与请求引用的对象地址冲突，拒绝合并本页')
   }
   // 完成全部一致性检查后再更新当前视图，错误响应只进入证据历史。
-  if(item.coverage==='partial'&&!threads.length){
+  if(!threads.length){
     item.coverage='absent'
     if(s.threads?.value.threads.length)return
   }
@@ -363,7 +363,7 @@ function assign(s:Sample,d:NativeResult,item:Evidence,command?:Query) {
         throw new ThreadBindingError('调试器返回了其他线程的栈，未采纳')
       }
       if(!specialStack(value.threadId))value.threadId=qualify(s,value.threadId)
-      if(!d.complete&&!value.frames.length){
+      if(!value.frames.length){
         // 调试器可成功执行取栈请求但未读到任何帧。不能用空结果替换已取得的栈。
         item.coverage='absent'
         break
@@ -552,6 +552,7 @@ export class Collector {
     signal.throwIfAborted()
     const s=requireSample(this.file,action.sample)
     const a=allowed(s,action,!!this.file.replay)
+    const previousGeneration=s.threadGeneration??0
     const key=actionKey(a)
     const prior=this.file.evidence.find(e=>e.id===s.actions[key]&&reusable(e))
     if(!prior)delete s.actions[key]
@@ -580,8 +581,16 @@ export class Collector {
       }
       entry=item
     }
-    // 失败只留下审计记录，既不覆盖已取得的证据，也不阻止之后重试。
+    // 失败不进入成功缓存。单独记录本代线程尝试，供自动调查跳过；手动重试仍直接执行。
     const staleStack=a.op==='stack'&&a.threadId&&!specialStack(a.threadId)&&!a.threadId.startsWith(generation(s))
+    if(entry.instance&&entry.coverage!=='cancelled'){
+      const generation=s.threadGeneration??0
+      // 连接时可能已重开进程。旧编号和旧游标的绑定失败不能记到新代。
+      if(a.op==='stack'&&a.threadId&&!specialStack(a.threadId)&&!staleStack&&previousGeneration===generation)
+        entry.threadProbe={generation,threadId:a.threadId}
+      if(a.op==='threads'&&(!a.offset||previousGeneration===generation))
+        entry.threadProbe={generation,offset:a.offset??0}
+    }
     if(staleStack)delete s.actions[key]
     else if(reusable(entry))s.actions[key]=entry.id
     // 若中断发生在栈后的符号复核，先同步已取得的栈，再向调查方传播取消。
