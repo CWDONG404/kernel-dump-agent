@@ -69,6 +69,8 @@ export class Investigator {
       note(choice.purpose)
       const result=await this.collector.run(choice.action,choice.purpose,active)
       if(result.source!=='existing') {
+        turn.modelNote=undefined
+        turn.modelRefs=undefined
         revise(file,result.sample+' · '+result.title)
         turn.hypotheses=hypotheses(file,ask.scope)
         journal.save()
@@ -175,11 +177,6 @@ export class Investigator {
         for(const item of items){
           const result=await take(item)
           if(result.source!=='existing'&&result.refs.some(r=>file.evidence.find(e=>e.id===r)?.coverage!=='failed'))added++
-        }
-        if(added){
-          // 之前的意见尚未看过最新记录。不可作为最终答案展示。
-          turn.modelNote=undefined
-          turn.modelRefs=undefined
         }
         staleRounds=added?0:staleRounds+1
         if(staleRounds>=2){turn.stop='连续两轮没有取得新记录，已停止';return}

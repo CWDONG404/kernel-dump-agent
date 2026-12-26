@@ -1,6 +1,8 @@
 import { type ChildProcessWithoutNullStreams, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { dirname } from 'node:path'
+import { mkdirSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname,join } from 'node:path'
 import { z } from 'zod'
 import type { NativeOp, NativeRequest, NativeResult } from '../../shared/v2/native'
 import { type FileIdentity, verifyStamp } from './files'
@@ -34,7 +36,7 @@ const shapes: Record<NativeOp,z.ZodType> = {
 }
 const envelope = z.object({ id:text, op:text, ok:z.boolean(), complete:z.boolean(), elapsedMs:z.number().nonnegative(), reason:text.optional(), output:text, data:z.unknown() })
 const MAX_FRAME = 8 * 1024 * 1024
-export interface BridgeOptions { exe: string; args?: string[]; timeout?: number; idle?: number }
+export interface BridgeOptions { exe: string; args?: string[]; timeout?: number; idle?: number; scratch?:string }
 type Frame = { id:string; op:NativeOp; finish:(value:NativeResult | Error)=>void }
 
 // stdout 只接受有序的 JSONL 帧。命令被中断后永远不复用旧管道或其隐式上下文。
@@ -51,6 +53,10 @@ export class Engine {
     for (const name of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'SystemDrive', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS']) {
       if (process.env[name]) env[name] = process.env[name]
     }
+    // DbgEng 缺少 LOCALAPPDATA 会在当前工作目录创建字面量目录。所有隐式临时目录与运行时分离。
+    const scratch=options.scratch??join(tmpdir(),'KernelDumpAgentV2','debugger')
+    mkdirSync(scratch,{recursive:true})
+    for(const key of ['LOCALAPPDATA','APPDATA','USERPROFILE','TEMP','TMP'])env[key]=scratch
     this.child = spawn(options.exe,options.args ?? ['--v2'],{
       env, cwd:dirname(options.exe), windowsHide:true, shell:false, stdio:'pipe'
     })

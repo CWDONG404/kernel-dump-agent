@@ -36,6 +36,9 @@ for(const tools of [true,false])test('模型规划 · '+(tools?'函数':'结构�
   const {collector,file,journal}=await practice()
   const {model,bodies,close}=await simulatedGateway(exercisePolicy,tools)
   t.after(close)
+  const capabilities=(await model.getSettings()).capabilities!
+  assert.equal(capabilities.tools,tools)
+  assert.equal(capabilities.structured,true)
   const previews:string[]=[]
   const agent=new Investigator(collector,{model,consent:async p=>{previews.push(p.payload);return true}})
   const turn=await agent.ask(base,fresh())
@@ -47,6 +50,7 @@ for(const tools of [true,false])test('模型规划 · '+(tools?'函数':'结构�
   assert.equal(previews.length,1)
   assert.equal(previews[0],bodies[0])
   for(const [i,sent] of file.sends.entries()){
+    assert.equal(sent.request.mode,tools?'tools':'structured')
     assert.equal(sent.status,'completed')
     assert.equal(journal.raw(sent.ref),bodies[i])
     assert.doesNotMatch(journal.raw(sent.ref),/AsterFlt|MARKER_42|待机恢复|2\.4\.8|26100|0xffff|counterexample|OrbitBus/i)
@@ -138,4 +142,19 @@ test('模型可以选择非固定顺序，别名必须区分同名 .sys 和 .dll
   const p=JSON.parse(JSON.parse(bodies[0]!).messages[1].content)
   const rows=p.samples[2].power.layers
   assert.notEqual(rows[0].module,rows[1].module)
+})
+test('同批第一个动作完成后取消，不保留补查之前的模型意见',async t=>{
+  const {collector,file}=await practice()
+  const {model,close}=await simulatedGateway(p=>({...exercisePolicy(p),select:p.choices.filter(x=>x.actions[0]?.op==='wait').map(o=>o.id)}))
+  t.after(close)
+  const ctrl=new AbortController()
+  const agent=new Investigator(collector,{model,consent:approved,update(turn){
+    if(turn.steps.some(s=>s.action?.op==='wait'))ctrl.abort()
+  }})
+  const turn=await agent.ask(base,ctrl.signal)
+  assert.match(turn.stop,/取消/)
+  assert.equal(turn.modelNote,undefined)
+  assert.equal(turn.modelRefs,undefined)
+  assert.equal(file.samples[1]!.waits?.value.state,'queued')
+  assert.equal(file.samples[2]!.waits,undefined)
 })

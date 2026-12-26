@@ -68,6 +68,8 @@ export interface Sample {
   threads?:Measure<NativeThreads>
   threadRefs?:Record<string,string>
   threadInstance?:string
+  // 同一符号代内也可能重启调试进程，原生 t0 等编号只能在签发它的实例使用。
+  threadGeneration?:number
   waits?:Measure<Waiting>
   symbols:SymbolCheck[]
   lookups:Measure<NativeLookup>[]
@@ -194,6 +196,7 @@ export interface ManualEntry {
   text:string
   state?:Disposition
   phase?:string
+  moduleId?:string
 }
 export interface Grant {
   configId:string
@@ -252,7 +255,7 @@ export interface Activity {
 }
 export interface PermissionPreview {
   id:string
-  kind:'model'|'pdb'|'image'
+  kind:'model'|'pdb'|'image'|'enhancement'|'probe'
   title:string
   detail:string
   payload:string
@@ -270,6 +273,8 @@ export interface Snapshot {
   error?:string
   engine:boolean
   dia:boolean
+  engineIssue?:string
+  early?:Finding[]
 }
 export const pairNames:Record<PairKind,string> = { duplicate:'文件完全重复', similar:'异常特征相似',joint:'疑似共同机制',separate:'存在反例 · 分查',unknown:'证据不足' }
 export const strengthNames:Record<Strength,string> = {direct:'现场已核',linked:'关联线索',limited:'证据有限',conflict:'记录冲突'}

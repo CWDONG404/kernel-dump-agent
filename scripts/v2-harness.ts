@@ -38,11 +38,11 @@ export async function simulatedGateway(policy:Simulate=exercisePolicy,tools=true
     }
     const body=String(init?.body)
     const data=JSON.parse(body)
-    if(body.includes('Synthetic connection check'))return reply('OK')
     const fn=data.tools?.[0]?.function
     if(fn?.name==='confirm_connection')return tools?reply({check:fn.parameters.properties.check.enum[0]},fn.name):reply('no-tools')
     const schema=data.response_format?.json_schema?.schema
     if(schema?.properties?.check)return reply({check:schema.properties.check.enum[0]})
+    if(body.includes('Synthetic connection check'))return reply('OK')
     bodies.push(body)
     const payload=policy(JSON.parse(data.messages[1].content))
     return payload instanceof Response?payload:reply(payload,fn?.name)

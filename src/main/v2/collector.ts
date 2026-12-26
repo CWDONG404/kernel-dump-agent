@@ -79,31 +79,125 @@ function putModules(s:Sample,items:NativeModule[],ref:string) {
   }
   s.modules=[...list.values()].sort((a,b)=>a.index-b.index)
 }
-function putThreads(s:Sample,o:NativeThreads,item:Evidence) {
-  if(!o.offset){s.threads=undefined;s.threadRefs={}}
-  const previous=s.threads?.value
-  if(o.offset&&(!previous||s.threadInstance!==item.instance||previous.nextOffset!==o.offset||previous.total!==o.total))throw new Error('分页线程的调试会话或边界发生变化，请重新枚举')
-  const threads=[...(previous?.threads??[]),...o.threads]
-  if(new Set(threads.map(t=>t.id)).size!==threads.length)throw new Error('线程编号重复，无法安全合并')
-  for(const t of o.threads)(s.threadRefs??={})[t.id]=item.id
+class ThreadBindingError extends Error {}
+const specialStack=(id?:string)=>!id||id==='current'||id==='exception'
+const generation=(s:Sample)=>s.threadGeneration?'g'+s.threadGeneration+':':''
+function qualify(s:Sample,id:string) {
+  if(!/^t\d{1,12}$/.test(id))throw new ThreadBindingError('调试器返回了无效线程编号')
+  return generation(s)+id
+}
+function addressKey(address?:string) {
+  if(!address||!/^0x[0-9a-f]{1,16}$/i.test(address))return
+  const value=BigInt(address)
+  return value?value.toString(16):undefined
+}
+function powerAddress(p?:NativeData['power']) {
+  return addressKey(p?.subtype===4?p.blockedThread:p?.requestThread)
+}
+
+// 保留原件、原始证据和历史判断。仅撤销旧实例签发的临时线程编号以及依赖这些编号的分页、栈和动作。
+function detachThreads(s:Sample) {
+  s.threadGeneration=(s.threadGeneration??0)+1
+  delete s.threads;delete s.threadRefs;delete s.threadInstance
+  s.stacks=s.stacks.filter(st=>specialStack(st.value.threadId))
+  if(s.power?.value.threadId) {
+    const {threadId:_,...value}=s.power.value
+    s.power={ref:s.power.ref,value}
+    delete s.actions[actionKey({sample:s.id,op:'power'})]
+  }
+  if(s.waits?.value.thread) {
+    const {thread:_,...value}=s.waits.value
+    s.waits={ref:s.waits.ref,value}
+  }
+  for(const key of Object.keys(s.actions)) {
+    const [op,,id]=key.split('|')
+    if(op==='threads'||op==='stack'&&!specialStack(id))delete s.actions[key]
+  }
+}
+
+function bindThreadQuery(s:Sample,query:Query,instance:string):Query {
+  if(query.op==='threads'&&Number(query.offset)>0&&
+    (s.threadInstance!==instance||s.threads?.value.nextOffset!==Number(query.offset))) {
+    throw new ThreadBindingError('调试会话或分页边界已变更，请从第一页重新枚举线程')
+  }
+  if(query.op!=='stack'||!query.threadId||specialStack(query.threadId))return query
+  const id=query.threadId
+  const known=s.threads?.value.threads.some(t=>t.id===id)||s.power?.value.threadId===id
+  const prefix=generation(s)
+  if(!known||instance!==s.threadInstance||!id.startsWith(prefix)||!/^t\d{1,12}$/.test(id.slice(prefix.length))) {
+    throw new ThreadBindingError('调试进程已重开，请重新枚举线程并核对对象地址')
+  }
+  return {...query,threadId:id.slice(prefix.length)}
+}
+
+function putThreads(s:Sample,o:NativeThreads,item:Evidence,query?:Query) {
+  const previous=o.offset?s.threads?.value:undefined
+  const rows=o.threads.map(t=>({...t,id:qualify(s,t.id)}))
+  const end=o.offset+rows.length
+  if(query?.op!=='threads'||Number(query.offset??0)!==o.offset||end>o.total||
+    (o.nextOffset===null?end!==o.total:end!==o.nextOffset||end<=o.offset||end>=o.total)||
+    (o.offset&&(!previous||s.threadInstance!==item.instance||previous.nextOffset!==o.offset||
+      previous.threads.length!==o.offset||previous.total!==o.total||previous.scope!==o.scope))) {
+    throw new ThreadBindingError('线程分页边界不一致，拒绝合并本页')
+  }
+  const threads=[...(previous?.threads??[]),...rows]
+  const identities=new Map(threads.map(t=>[addressKey(t.address),t.id]))
+  if(identities.has(undefined)||identities.size!==threads.length||new Set(threads.map(t=>t.id)).size!==threads.length) {
+    throw new ThreadBindingError('线程编号或对象地址重复、缺失，拒绝合并本页')
+  }
+  const p=s.power?.value
+  const address=powerAddress(p)
+  const rebound=address?identities.get(address):undefined
+  if(p?.threadId&&(rebound&&rebound!==p.threadId||threads.some(t=>t.id===p.threadId&&addressKey(t.address)!==address))) {
+    throw new ThreadBindingError('线程编号与请求引用的对象地址冲突，拒绝合并本页')
+  }
+  // 完成全部一致性检查后再更新当前视图，错误响应只进入证据历史。
+  if(!o.offset) {
+    s.threadRefs={}
+    for(const key of Object.keys(s.actions))if(key.startsWith('threads|'))delete s.actions[key]
+  }
+  for(const t of rows)(s.threadRefs??={})[t.id]=item.id
   s.threadInstance=item.instance
   s.threads={ref:item.id,value:{...o,offset:0,threads}}
+  if(s.power&&p&&rebound&&!p.threadId)s.power={ref:s.power.ref,value:{...p,threadId:rebound}}
 }
-function assign(s:Sample,d:NativeResult,item:Evidence) {
+function assign(s:Sample,d:NativeResult,item:Evidence,command?:Query) {
   if(!d.ok)return
   const ref=item.id
   switch(d.op){
     case 'open':s.open={ref,value:d.data as NativeData['open']};break
     case 'modules':putModules(s,(d.data as NativeData['modules']).modules,ref);break
-    case 'power':s.power={ref,value:d.data as NativeData['power']};break
+    case 'power':{
+      const value={...d.data as NativeData['power']}
+      if(value.threadId) {
+        const address=powerAddress(value)
+        const id=qualify(s,value.threadId)
+        if(!address||value.subtype!==subtype(s)||(value.subtype===4&&address!==addressKey(s.open?.value.args[2]))||
+          s.threads?.value.threads.some(t=>(id===t.id)!==(addressKey(t.address)===address))) {
+          throw new ThreadBindingError('电源请求的线程编号与对象地址不一致')
+        }
+        value.threadId=id
+        s.threadInstance=item.instance
+      }
+      s.power={ref,value}
+      break
+    }
     case 'fault':s.fault={ref,value:d.data as NativeData['fault']};break
     case 'stack':{
-      const value=d.data as NativeData['stack']
+      const value={...d.data as NativeData['stack']}
+      const expected=command?.op==='stack'?command.threadId??'current':undefined
+      // 回放可能将已验证的当前线程 t0 作为 current 返回。保留原文，按所选编号附加到独立槽位。
+      if(item.source==='replay'&&value.threadId==='current'&&expected&&
+        s.threads?.value.threads.some(t=>t.current&&t.id===expected))value.threadId=expected
+      if(value.threadId!==expected) {
+        throw new ThreadBindingError('调试器返回了其他线程的栈，未采纳')
+      }
+      if(!specialStack(value.threadId))value.threadId=qualify(s,value.threadId)
       s.stacks=s.stacks.filter(st=>st.value.threadId!==value.threadId)
       s.stacks.push({value,ref})
       break
     }
-    case 'threads':putThreads(s,d.data as NativeThreads,item);break
+    case 'threads':putThreads(s,d.data as NativeThreads,item,command);break
     case 'lookup':s.lookups.push({ref,value:d.data as NativeData['lookup']});break
     case 'reload':putModules(s,[(d.data as NativeData['reload']).module],ref);break
   }
@@ -131,7 +225,15 @@ export class Collector {
       op,title,instance,purpose,replaces,coverage:completeness,source:this.file.replay?'replay':'dbgeng',
       detail:detail+(result.reason&&result.reason!==detail?' · '+result.reason:''),elapsedMs:result.elapsedMs
     },{command:command??{op:'open'},response:result})
-    assign(s,result,item)
+    try {
+      assign(s,result,item,command)
+    }catch(error){
+      if(!(error instanceof ThreadBindingError))throw error
+      // 原始响应已由 Journal 保留。不能把拒绝合并的一次查询记为一条成功加一条失败。
+      item.coverage='failed'
+      item.detail=error.message
+      delete item.replaces
+    }
     return item
   }
   private async connect(s:Sample,signal:AbortSignal,initial=false) {
@@ -154,9 +256,10 @@ export class Collector {
       }
       const entry=this.record(s,initial?'open':'reopen',initial?'识别停止参数':'恢复调试会话',opened,engine.instance)
       if(!opened.ok)throw new Error(entry.detail)
-      if(!initial&&original)s.open=original
-      // 重新打开时保持原始停止参数证据的引用；历史线程编号不可直接投送到新进程。
-      if(s.threadInstance&&s.threadInstance!==engine.instance)delete s.actions[actionKey({sample:s.id,op:'threads'})]
+      if(!initial&&original) {
+        s.open=original
+        detachThreads(s)
+      }
     }
     return engine
   }
@@ -167,14 +270,14 @@ export class Collector {
     try {
       const engine=await this.connect(s,signal)
       instance=engine?.instance??'practice'
-      if(command.op==='stack'&&command.threadId&&!['current','exception'].includes(command.threadId)&&command.threadId!==s.power?.value.threadId&&instance!==s.threadInstance)throw new Error('调试进程已重开，请重新枚举线程并核对对象地址')
+      command=bindThreadQuery(s,command,instance)
       const result=engine?await engine.run(command,signal):await exerciseRead(s,command,signal,this.options.latency)
       if(engine)await verifyStamp(s.file)
       const item=this.record(s,op,title,result,instance,purpose,replaces,command)
       if(result.op==='stack'&&result.ok&&!(result.data as NativeData['stack']).contextRestored)this.options.pool?.close(s.id)
-      return {item,result}
+      return {item,result:item.coverage==='failed'&&result.ok?undefined:result}
     } catch(error) {
-      const item=this.journal.add(s.id,{op,title,purpose,replaces,instance,source:this.file.replay?'replay':'dbgeng',
+      const item=this.journal.add(s.id,{op,title,purpose,replaces:error instanceof ThreadBindingError?undefined:replaces,instance,source:this.file.replay?'replay':'dbgeng',
         detail:errorText(error),coverage:signal.aborted?'cancelled':'failed',elapsedMs:Date.now()-start},{command,error:errorText(error)})
       if(signal.aborted)throw error
       return {item,result:undefined}
@@ -199,7 +302,10 @@ export class Collector {
       const {item}=await this.read(s,command,a.op,title,signal,purpose,prior?.id)
       entry=item
     }
-    s.actions[key]=entry.id
+    // 跨实例拒绝的动作不占用新实例的去重键。失败页可沿已验证的边界再次读取。
+    const staleStack=a.op==='stack'&&a.threadId&&!specialStack(a.threadId)&&!a.threadId.startsWith(generation(s))
+    if(staleStack||a.op==='threads'&&entry.coverage==='failed')delete s.actions[key]
+    else s.actions[key]=entry.id
     return rowToStep(entry,false,a,purpose)
   }
   private async modules(s:Sample,signal:AbortSignal) {
@@ -289,6 +395,7 @@ export class Collector {
   private clear(s:Sample) {
     this.options.pool?.close(s.id)
     s.epoch++
+    s.threadGeneration=(s.threadGeneration??0)+1
     s.actions=s.actions.hash?{hash:s.actions.hash}:{}
     s.modules=[];s.moduleRefs={};s.stacks=[];s.lookups=[]
     delete s.power;delete s.fault;delete s.threads;delete s.threadRefs;delete s.threadInstance

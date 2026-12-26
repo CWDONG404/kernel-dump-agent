@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { current, stopCode, unique, type CaseFile, type GrantFields, type Sample, type Turn } from '../../shared/v2/case'
 import { moduleKey, subtype } from './judgment'
+import { actionKey } from './collector'
 import { goals, inScope, intent, options, type Option } from './reasoning'
 import { type ModelReply, type ModelRequest } from './models'
 
@@ -25,7 +26,8 @@ const version=(value?:string)=>value&&/^[\d. ,-]{1,50}$/.test(value)?value:undef
 
 // 固定流程一次选择一组同型检查；动态流程可按本轮新观察组合不同对象。两者逐个目标记账。
 export function menuFor(file:CaseFile,turn:Turn,remaining:number) {
-  const list=options(file,turn.scope,turn.goal)
+  const tried=new Set(turn.steps.flatMap(st=>st.action?[st.action.sample+'@'+actionKey(st.action)]:[]))
+  const list=options(file,turn.scope,turn.goal).filter(o=>!tried.has(o.action.sample+'@'+actionKey(o.action)))
   const menu:MenuItem[]=[]
   function add(items:Option[],description:string) {
     if(items.length&&items.length<=remaining)menu.push({id:'K'+(menu.length+1),items,description})

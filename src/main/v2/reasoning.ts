@@ -87,7 +87,9 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
   const goal=intent(turn.goal)
   if(!['disprove','threads','deeper','compare','symbols','participants'].includes(goal))return
   const selected=inScope(file,turn.scope)
+  const attempted=new Set(turn.steps.flatMap(st=>st.action?[actionKey(st.action)+'@'+st.action.sample]:[]))
   const candidates=options(file,turn.scope,turn.goal).filter(o=>{
+    if(attempted.has(actionKey(o.action)+'@'+o.action.sample))return false
     const s=selected.find(s=>s.id===o.action.sample)!
     // 本地规则对完全重复的文件只补查一次，显式指定单个样本时仍可查询。
     return !selected.some(t=>t.file.sha256&&s.file.sha256===t.file.sha256&&t.id<s.id)
