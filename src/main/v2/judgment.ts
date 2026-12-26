@@ -446,7 +446,8 @@ export function revise(file:CaseFile,trigger:string,extra:string[]=[]):Judgment 
   }
   if(prev&&!changes.length&&JSON.stringify([findings,pairs])===JSON.stringify([prev.findings,prev.pairs]))return prev
   if(!changes.length)changes.push('更新了依据，现有判断保持不变')
-  const result={version:(prev?.version??0)+1,at:new Date().toISOString(),trigger,changes,findings,pairs}
+  const result={version:(prev?.version??0)+1,evidenceCount:file.evidence.length,
+    at:new Date().toISOString(),trigger,changes,findings,pairs}
   file.judgments.push(result)
   return result
 }

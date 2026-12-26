@@ -40,8 +40,9 @@ export interface Prompt {
 }
 function Transcript({ turn, working = false }: { turn: Turn; working?: boolean }) {
   const [open, setOpen] = useState(false)
-  const { go } = useCase()
+  const { modal, judgment } = useCase()
   const changed = turn.endVersion !== turn.startVersion
+  const old = !!judgment && turn.endVersion < judgment.version
   const newSteps = turn.steps.filter((s) => s.source === 'new' || s.source === 'replay')
   const historical = turn.steps.filter((s) => s.source === 'existing')
   return (
@@ -105,10 +106,16 @@ function Transcript({ turn, working = false }: { turn: Turn; working?: boolean }
         <p className="thinking">根据新记录核对当前解释…</p>
       ) : (
         <>
-          {changed && (
-            <button className="revision-link" onClick={() => go('versions')}>
+          {(changed || old) && (
+            <button
+              className="revision-link"
+              title="对照判断及引用变化"
+              onClick={() => modal('revision', String(old ? turn.endVersion : turn.startVersion))}
+            >
               <History size={14} />
-              判断已更新 · v{turn.startVersion} → v{turn.endVersion}
+              {old
+                ? '当时 v' + turn.endVersion + ' · 当前 v' + judgment.version
+                : '判断已更新 · v' + turn.startVersion + ' → v' + turn.endVersion}
               <ChevronRight size={13} />
             </button>
           )}

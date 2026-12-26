@@ -1045,7 +1045,7 @@ export function Compare() {
 }
 
 export function Versions() {
-  const { file } = useCase()
+  const { file, modal } = useCase()
   if (!file.judgments.length) return <Empty title="尚未形成判断版本" detail="获取第一批现场证据后可查看变化。" />
   return (
     <div className="scroll page-content versions">
@@ -1056,6 +1056,17 @@ export function Versions() {
             <div className="inline wrap">
               <h3>{j.trigger}</h3>
               {!i && <Hint tone="ok">当前</Hint>}
+              {file.judgments.length > 1 && (
+                <Button
+                  size="xs"
+                  kind="soft"
+                  icon={GitCompareArrows}
+                  data-testid={'diff-v' + j.version}
+                  onClick={() => modal('revision', String(i ? j.version : file.judgments.at(-2)!.version))}
+                >
+                  {i ? '与当前对照' : '与上一版对照'}
+                </Button>
+              )}
               <time>{stamp(j.at)}</time>
             </div>
             <ul className="bullets">

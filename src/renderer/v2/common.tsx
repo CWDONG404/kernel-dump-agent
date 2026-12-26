@@ -52,6 +52,7 @@ export function onlyPair(pair: Pick<Pair, 'left' | 'right'> | undefined): AskSco
   return pair && pairScopes.find((id) => id === pair.left + pair.right)
 }
 export type DialogName =
+  | 'revision'
   | 'history'
   | 'rename'
   | 'settings'

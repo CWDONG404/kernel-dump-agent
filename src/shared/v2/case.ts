@@ -149,6 +149,8 @@ export interface Pair {
 }
 export interface Judgment {
   version:number
+  /** 该版形成时的追加式记录数。旧版没有边界时只对比引用，不按时间猜测。 */
+  evidenceCount?:number
   at:string
   trigger:string
   changes:string[]

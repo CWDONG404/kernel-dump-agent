@@ -50,6 +50,7 @@ import {
   type DialogSpec
 } from './common'
 import { CaseList, DemoLauncher } from './Home'
+import { RevisionDiff } from './RevisionDiff'
 import { ModuleView, ToolView } from './Evidence'
 import { modelModeLabel, Settings } from './Settings'
 
@@ -929,6 +930,7 @@ export function Dialog({
     )
   }
   if (name === 'rename') return <Rename />
+  if (name === 'revision') return <RevisionDiff initial={Number(value)} />
   if (name === 'tool') return <ToolView moduleId={value} target={target} />
   if (name === 'module') return <ModuleView id={value} target={target} />
   if (name === 'manual') return <Manual initial={target} />
