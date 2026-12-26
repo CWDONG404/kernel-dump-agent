@@ -326,6 +326,164 @@
     gap: 8px;
   }
 }
+.canvas {
+  overflow: clip;
+}
+.graph-toggle,
+.graph-jumps button {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 7px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+}
+.graph-toggle:hover,
+.graph-jumps button:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.graph-toggle.enabled {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.graph-locator,
+.graph-jumps {
+  position: absolute;
+  padding: 6px;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--bar) 93%, transparent);
+  box-shadow: 0 3px 10px #06081121;
+  backdrop-filter: blur(10px);
+}
+.graph-locator {
+  right: 14px;
+  top: 12px;
+}
+.graph-jumps {
+  left: 14px;
+  top: 12px;
+  display: flex;
+  flex-direction: column;
+  padding: 3px;
+}
+.graph-jumps button {
+  font: 600 12px var(--mono);
+  min-width: 26px;
+  height: 26px;
+}
+.graph-locator svg {
+  display: block;
+  cursor: crosshair;
+  touch-action: none;
+}
+.graph-locator path {
+  stroke: var(--wire);
+  stroke-width: 7;
+  opacity: 0.65;
+}
+.graph-locator rect {
+  fill: var(--node);
+}
+.graph-locator rect.level-missing {
+  fill: var(--amber);
+}
+.graph-locator rect.level-conflict {
+  fill: var(--red);
+}
+.graph-locator rect.selected {
+  stroke: var(--bright);
+  stroke-width: 24;
+}
+.graph-locator .location {
+  fill: color-mix(in srgb, var(--accent) 16%, transparent);
+  stroke: var(--accent);
+  stroke-width: 1.4;
+  vector-effect: non-scaling-stroke;
+}
+.sample-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  border-top: 1px dashed var(--edge);
+}
+.sample-band b {
+  position: absolute;
+  top: 0;
+  left: 50px;
+  transform: translateY(-50%);
+  padding: 0 10px;
+  color: var(--muted);
+  background: var(--well);
+  font-size: 12px;
+  font-weight: 500;
+}
+.origin,
+.arrow {
+  fill: var(--wire);
+  cursor: pointer;
+}
+.route-label {
+  cursor: pointer;
+}
+.route-label text {
+  font-size: 12px;
+  fill: color-mix(in srgb, var(--wire) 61%, var(--text));
+  font-weight: 500;
+}
+.route-label rect {
+  fill: var(--well);
+}
+.edge.hot .route-label rect {
+  fill: color-mix(in srgb, var(--wire) 15%, var(--well));
+}
+.graph-node.tracked {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--node) 22%, transparent);
+}
+.graph-node.changed .node-kind:after {
+  content: '';
+  width: 6px;
+  height: 6px;
+  background: var(--green);
+  border-radius: 100%;
+}
+.graph-node small {
+  color: var(--muted);
+}
+.inspect-data .edge-endpoints button {
+  max-width: 38%;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  display: block;
+}
+@container work (max-width:960px) {
+  .graph-toggle > span {
+    display: none;
+  }
+  .graph-toolbar {
+    gap: 7px;
+  }
+}
+@container work (max-width:580px) {
+  .legend {
+    display: none;
+  }
+  .graph-toolbar .search-input {
+    min-width: 70px;
+  }
+  .graph-toolbar .button:last-child {
+    display: none;
+  }
+}
 @container work (max-width:660px) {
   .legend {
     gap: 6px;

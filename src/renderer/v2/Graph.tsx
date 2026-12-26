@@ -13,6 +13,8 @@ import {
   HardDrive,
   Layers,
   Link2,
+  Tags,
+  ScanSearch,
   Maximize,
   MemoryStick,
   Minus,
@@ -29,6 +31,7 @@ import {
   type LucideIcon
 } from 'lucide-react'
 import { buildGraph, type GraphNode, type NodeKind, type GraphLevel } from '../../shared/v2/graph'
+import { layoutGraph, W, H, type Scene, type Placed, type Position } from '../../shared/v2/layout'
 import { Button, cn, Empty, Hint, Refs, useCase, type Tone } from './common'
 
 const types: Record<NodeKind, [string, LucideIcon, string]> = {
@@ -54,72 +57,77 @@ const levels: Record<GraphLevel, [string, Tone]> = {
   hypothesis: ['待验证', 'info'],
   missing: ['证据缺口', 'attention']
 }
-const W = 188,
-  H = 78,
-  GAP = 72,
-  STEP = 166
-type Position = { x: number; y: number }
-const pos = (node: GraphNode) => node as GraphNode & Position
-function layout(nodes: GraphNode[]) {
-  const cols = [...new Set(nodes.map((n) => n.column))].sort()
-  const counts = cols.map((c) => nodes.filter((n) => n.column === c).length)
-  const tallest = Math.max(1, ...counts)
-  const placed = cols.flatMap((c, i) => {
-    const items = nodes.filter((n) => n.column === c)
-    const offset = ((tallest - items.length) * STEP) / 2
-    return items.map((n, j) => ({ ...n, x: 50 + i * (W + GAP), y: 66 + offset + j * STEP }))
-  })
-  return {
-    placed,
-    map: new Map(placed.map((n) => [n.id, n])),
-    height: 132 + (tallest - 1) * STEP + H,
-    width: 100 + cols.length * (W + GAP) - GAP
-  }
-}
-function rounded(vertices: number[][], radius = 11) {
-  const points = vertices.map((v) => ({ x: v[0]!, y: v[1]! }))
-  let d = 'M' + points[0]!.x + ',' + points[0]!.y
-  function toward(v: Position, t: Position) {
-    const dx = t.x - v.x,
-      dy = t.y - v.y
-    const f = Math.min(0.5, radius / Math.max(0.01, Math.hypot(dx, dy)))
-    return v.x + f * dx + ',' + (v.y + f * dy)
-  }
-  for (let i = 1; i < points.length - 1; i++) {
-    const p = points[i]!
-    d += ' L' + toward(p, points[i - 1]!) + ' Q' + p.x + ',' + p.y + ' ' + toward(p, points[i + 1]!)
-  }
-  const end = points.at(-1)!
-  return d + ' L' + end.x + ',' + end.y
-}
-function route(a: GraphNode & Position, b: GraphNode & Position, index: number) {
-  const forward = b.x > a.x
-  const x = a.x + (forward || a.x === b.x ? W : 0),
-    y = a.y + H / 2
-  const tx = b.x + (forward ? 0 : W),
-    ty = b.y + H / 2
-  if (a.x === b.x) return `M ${x} ${y} C ${x + 48} ${y} ${tx + 48} ${ty} ${tx} ${ty}`
-  if (Math.abs(a.x - b.x) <= W + GAP) return `M ${x} ${y} C ${(tx + x) / 2} ${y} ${(tx + x) / 2} ${ty} ${tx} ${ty}`
-  const direction = forward ? 1 : -1
-  const lane = Math.floor(index % 4)
-  const my =
-    ty === y
-      ? y + (a.kind === 'queue' ? 1 : -1) * (H / 2 + 24 + lane * 4)
-      : y + Math.sign(ty - y) * (H / 2 + 17 + lane * 5)
-  return rounded([
-    [x, y],
-    [x + direction * (20 + lane * 6), y],
-    [x + direction * (20 + lane * 6), my],
-    [tx - direction * (18 + lane * 7), my],
-    [tx - direction * (18 + lane * 7), ty],
-    [tx, ty]
-  ])
-}
 type Camera = Position & { z: number }
+type Size = { w: number; h: number }
+
+function Navigator({
+  scene,
+  size,
+  camera,
+  selection,
+  pan
+}: {
+  scene: Scene
+  size: Size
+  camera: Camera
+  selection?: string
+  pan: (camera: Camera) => void
+}) {
+  const { width, height, paths, placed } = scene
+  const { z, x, y } = camera
+  const unit = Math.min(142 / width, (size.h < 400 ? 102 : 164) / height)
+  function move(e: PointerEvent<SVGSVGElement>) {
+    const r = e.currentTarget.getBoundingClientRect()
+    const cx = ((e.clientX - r.left) / r.width) * width,
+      cy = ((e.clientY - r.top) / r.height) * height
+    pan({ z, x: size.w / 2 - cx * z, y: size.h / 2 - cy * z })
+  }
+  return (
+    <div className="graph-locator">
+      <svg
+        data-testid="graph-locator"
+        aria-label="图谱全景，点选或拖动以定位"
+        role="img"
+        viewBox={'0 0 ' + width + ' ' + height}
+        width={width * unit}
+        height={height * unit}
+        onPointerDown={(e) => {
+          e.stopPropagation()
+          e.currentTarget.setPointerCapture(e.pointerId)
+          move(e)
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) move(e)
+        }}
+      >
+        {paths.map((e) => (
+          <path key={e.id} d={e.path} className={'edge-' + e.level} fill="none" />
+        ))}
+        {placed.map((n) => (
+          <rect
+            key={n.id}
+            x={n.x}
+            y={n.y}
+            width={W}
+            height={H}
+            rx={13}
+            className={cn('color-' + types[n.kind][2], 'level-' + n.level, n.id === selection && 'selected')}
+          />
+        ))}
+        <rect x={-x / z} y={-y / z} width={size.w / z} height={size.h / z} rx={8} className="location" />
+      </svg>
+    </div>
+  )
+}
+
 export function Graph() {
-  const { file, scope, go, select, agentOpen, showAgent } = useCase()
+  const { file, scope, go, select, agentOpen, showAgent, pairKey, modal } = useCase()
   const [mode, setMode] = useState<'focus' | 'detail'>('focus')
   const [selection, setSelection] = useState<string>()
+  const manual = useRef(false)
+  const [labels, setLabels] = useState(true)
+  const [latest, setLatest] = useState(false)
+  const [overview, setOverview] = useState(false)
   const [focus, setFocus] = useState<string>()
   const [hover, setHover] = useState<string>()
   const [filter, setFilter] = useState('')
@@ -135,28 +143,47 @@ export function Graph() {
       ...graph.edges.filter((e) => e.from === node || e.to === node).flatMap((e) => [e.to, e.from])
     ])
   }
-  const pick = focus ? related(focus) : undefined
-  const visible = graph.nodes.filter((n) => !pick || pick.has(n.id))
-  const view = layout(visible)
-  const edges = graph.edges.filter((e) => view.map.has(e.from) && view.map.has(e.to))
+  const view = useMemo(() => {
+    const pick = focus && graph.nodes.some((n) => n.id === focus) ? related(focus) : undefined
+    const visible = graph.nodes.filter((n) => !pick || pick.has(n.id))
+    return layoutGraph(visible, graph.edges)
+  }, [graph, focus])
+  const { placed: visible, paths: edges } = view
   const selected = view.map.get(selection ?? '')
   const selectedEdge = edges.find((e) => e.id === selection)
   const active = hover ?? selection
   const activeEdge = edges.find((e) => e.id === active)
   const highlight = activeEdge ? new Set([activeEdge.from, activeEdge.to]) : active ? related(active) : null
+  const recent = new Set(
+    file.turns
+      .at(-1)
+      ?.steps.filter((s) => s.source === 'new' || s.source === 'replay')
+      .flatMap((s) => s.refs) ?? []
+  )
+  const changed = (entry: { refs: string[] }) => entry.refs.some((id) => recent.has(id))
   const query = filter.trim().toLowerCase()
   const matches = (n: GraphNode) =>
     [n.title, n.subtitle, n.detail, ...n.refs].join(' ').toLowerCase().includes(query)
   const hits = visible.filter(matches)
-  const fit = useCallback(() => {
-    const z = Math.max(0.13, Math.min(1.18, size.w / view.width, size.h / view.height))
-    setCamera({ x: (size.w - view.width * z) / 2, y: (size.h - view.height * z) / 2, z })
-  }, [size.h, size.w, view.height, view.width])
+  const fit = useCallback(
+    (whole = false) => {
+      if (!size.w || !size.h) return
+      const wide = Math.min(1.16, size.w / view.width)
+      const all = Math.max(0.08, Math.min(wide, (size.h - 46) / view.height))
+      const detailed = !whole && mode === 'detail' && !focus
+      const z = detailed ? Math.max(0.84, wide) : all
+      const x = Math.max(0, (size.w - view.width * z) / 2)
+      const y = Math.max(0, (size.h - 40 - view.height * z) / 2)
+      setCamera({ x, y, z })
+    },
+    [size.h, size.w, view.height, view.width, mode, focus]
+  )
   useEffect(() => {
     setSelection(undefined)
     setFocus(undefined)
     setHover(undefined)
     setFilter('')
+    setLatest(false)
   }, [scope, file.id, mode])
   useEffect(() => {
     if (!root.current) return
@@ -166,9 +193,27 @@ export function Graph() {
     ro.observe(root.current)
     return () => ro.disconnect()
   }, [graph.nodes.length > 0])
-  useEffect(() => fit(), [fit, focus, mode, scope])
+  useEffect(() => {
+    manual.current = false
+    setOverview(false)
+  }, [scope, file.id, focus, mode])
+  useEffect(() => {
+    if (!manual.current) fit(overview)
+  }, [fit, overview, scope, file.id])
+  const clipped =
+    view.height * camera.z > size.h + 1 ||
+    view.width * camera.z > size.w + 1 ||
+    camera.y < -2 ||
+    camera.x < -2 ||
+    camera.x + view.width * camera.z > size.w + 2 ||
+    camera.y + view.height * camera.z > size.h + 2
+  function pan(c: Camera) {
+    manual.current = true
+    setCamera(c)
+  }
   const zoom = useCallback(
     (factor: number, x = size.w / 2, y = size.h / 2) => {
+      manual.current = true
       setCamera((c) => {
         const z = Math.max(0.13, Math.min(2.1, c.z * factor))
         return { z, x: x - ((x - c.x) * z) / c.z, y: y - ((y - c.y) * z) / c.z }
@@ -182,6 +227,7 @@ export function Graph() {
     const wheel = (e: WheelEvent) => {
       e.preventDefault()
       const r = el.getBoundingClientRect()
+      manual.current = true
       if (e.shiftKey || Math.abs(e.deltaX) > 4) setCamera((c) => ({ ...c, x: c.x - (e.deltaX || e.deltaY) }))
       else zoom(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top)
     }
@@ -189,7 +235,11 @@ export function Graph() {
     return () => el.removeEventListener('wheel', wheel)
   }, [zoom])
   function begin(e: PointerEvent<HTMLDivElement>) {
-    if ((e.button !== 0 && e.button !== 1) || (e.target as Element).closest('button,path[data-edge],input')) return
+    if (
+      (e.button !== 0 && e.button !== 1) ||
+      (e.target as Element).closest('button,[data-edge],.graph-locator,.edge,input')
+    )
+      return
     e.currentTarget.setPointerCapture(e.pointerId)
     drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, start: camera }
     setDragging(true)
@@ -197,7 +247,7 @@ export function Graph() {
   function move(e: PointerEvent<HTMLDivElement>) {
     const d = drag.current
     if (!d || d.pointer !== e.pointerId) return
-    setCamera({ ...d.start, x: d.start.x + e.clientX - d.x, y: d.start.y + e.clientY - d.y })
+    pan({ ...d.start, x: d.start.x + e.clientX - d.x, y: d.start.y + e.clientY - d.y })
   }
   function end(e: PointerEvent<HTMLDivElement>) {
     const d = drag.current
@@ -206,9 +256,9 @@ export function Graph() {
     setDragging(false)
     drag.current = null
   }
-  function center(n: GraphNode) {
+  function center(n: Placed) {
     const z = Math.max(1, camera.z)
-    setCamera({ z, x: size.w / 2 - (pos(n).x + W / 2) * z, y: size.h / 2 - (pos(n).y + H / 2) * z })
+    pan({ z, x: size.w / 2 - (n.x + W / 2) * z, y: size.h / 2 - (n.y + H / 2) * z })
     setSelection(n.id)
   }
   function matchNext() {
@@ -216,6 +266,27 @@ export function Graph() {
     const next = hits[(i + 1) % hits.length]
     if (next) center(view.map.get(next.id)!)
   }
+  function jump(n: Placed) {
+    const z = Math.min(1.1, Math.max(0.84, size.w / view.width))
+    const y = Math.min((size.h - 44) * 0.42, (n.y + H / 2) * z) - (n.y + H / 2) * z
+    pan({ x: Math.max(0, (size.w - view.width * z) / 2), y, z })
+    setSelection(n.id)
+  }
+  function ensure(n: Placed) {
+    const x = camera.x + n.x * camera.z,
+      y = camera.y + n.y * camera.z
+    if (x < 0 || x + W * camera.z > size.w || y < 0 || y + H * camera.z > size.h - 45) center(n)
+  }
+  const pair =
+    selected?.kind === 'comparison'
+      ? file.judgments.at(-1)?.pairs.find((p) => selected.id === 'graph-all-pair-' + p.left + '-' + p.right)
+      : undefined
+  const moduleItem =
+    selected?.kind === 'module' && selected.target !== 'all'
+      ? file.samples
+          .find((s) => s.id === selected.target)
+          ?.modules.find((m) => 'graph-' + selected.target + '-module-' + m.id === selected.id)
+      : undefined
   const info = selected ?? selectedEdge
   if (!graph.nodes.length)
     return (
@@ -241,13 +312,34 @@ export function Graph() {
           {graph.omitted ? ' · 另有 ' + graph.omitted + ' 项未展开' : ''}
         </span>
         <div className="grow" />
+        {recent.size > 0 && visible.some(changed) && (
+          <button
+            className={cn('graph-toggle', latest && 'enabled')}
+            aria-pressed={latest}
+            onClick={() => setLatest(!latest)}
+            aria-label="突出最近补查"
+            title="高亮最近一轮补查所涉及的记录"
+          >
+            <ScanSearch size={15} />
+            <span>最近补查</span>
+          </button>
+        )}
+        <button
+          className={cn('graph-toggle', labels && 'enabled')}
+          aria-pressed={labels}
+          onClick={() => setLabels(!labels)}
+          title="显示连线文字"
+          aria-label="显示连线文字"
+        >
+          <Tags size={15} />
+        </button>
         <label className="search-input">
           <Search size={15} />
           <input
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') matchNext()
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) matchNext()
             }}
             placeholder="查找节点或编号"
           />
@@ -264,12 +356,20 @@ export function Graph() {
       <div
         className={cn('canvas', dragging && 'dragging')}
         ref={root}
+        role="region"
+        aria-label="故障证据关系，可用方向键移动"
+        tabIndex={0}
         onPointerDown={begin}
         onPointerMove={move}
         onPointerUp={end}
         onPointerCancel={end}
         style={{ backgroundPosition: camera.x + 'px ' + camera.y + 'px' }}
         onKeyDown={(e) => {
+          const direction = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key]
+          if (direction) {
+            e.preventDefault()
+            pan({ ...camera, x: camera.x + direction[0]! * 70, y: camera.y + direction[1]! * 70 })
+          }
           if (e.key === 'Escape') {
             setSelection(undefined)
             setFocus(undefined)
@@ -284,20 +384,55 @@ export function Graph() {
             transform: `translate(${camera.x}px,${camera.y}px) scale(${camera.z})`
           }}
         >
+          {mode === 'detail' &&
+            view.bands.length > 1 &&
+            view.bands.map((b) => (
+              <div key={b.id} className="sample-band" style={{ top: b.y, height: b.height }}>
+                <b>样本 {b.id}</b>
+              </div>
+            ))}
           <svg
             viewBox={`0 0 ${view.width} ${view.height}`}
             width={view.width}
             height={view.height}
             className="paths"
           >
-            {edges.map((e, i) => {
-              const a = view.map.get(e.from)!,
-                b = view.map.get(e.to)!
+            {edges.map((e) => {
               const hot = active === e.id || active === e.from || active === e.to
-              const d = route(a, b, i)
+              const d = e.path
+              const from = e.points[0]!,
+                to = e.points.at(-1)!
+              const previous = e.points.at(-2)!
+              const angle = to.x === previous.x ? (to.y > previous.y ? 90 : -90) : to.x > previous.x ? 0 : 180
+              const label = e.caption
               return (
-                <g key={e.id} className={cn('edge', 'edge-' + e.level, !!active && !hot && 'dim', hot && 'hot')}>
+                <g
+                  key={e.id}
+                  className={cn(
+                    'edge',
+                    'edge-' + e.level,
+                    ((!!active && !hot) || (!active && latest && !changed(e))) && 'dim',
+                    (hot || (latest && changed(e))) && 'hot'
+                  )}
+                  onMouseEnter={() => setHover(e.id)}
+                  onMouseLeave={() => setHover(undefined)}
+                  onClick={() => setSelection(e.id)}
+                >
                   <path d={d} fill="none" className="wire" />
+                  <circle cx={from.x} cy={from.y} r={2.7} className="origin" />
+                  <path
+                    className="arrow"
+                    transform={`translate(${to.x} ${to.y}) rotate(${angle})`}
+                    d="M0 0l-8 -4v8Z"
+                  />
+                  {label && labels && camera.z >= 0.57 && (
+                    <g className="route-label" transform={`translate(${label.x},${label.y})`} aria-hidden>
+                      <rect x={-label.width / 2} y={-10} width={label.width} height={20} rx={5} />
+                      <text textAnchor="middle" y={4}>
+                        {e.label}
+                      </text>
+                    </g>
+                  )}
                   <path
                     d={d}
                     fill="none"
@@ -305,13 +440,16 @@ export function Graph() {
                     strokeWidth={15}
                     data-edge={e.id}
                     role="button"
-                    aria-label={e.label}
+                    aria-label={view.map.get(e.from)!.title + ' · ' + e.label + ' · ' + view.map.get(e.to)!.title}
                     tabIndex={0}
-                    onClick={() => setSelection(e.id)}
-                    onMouseEnter={() => setHover(e.id)}
-                    onMouseLeave={() => setHover(undefined)}
+                    onFocus={(event) => {
+                      if (event.currentTarget.matches(':focus-visible')) ensure(view.map.get(e.to)!)
+                    }}
                     onKeyDown={(event) => {
-                      if (event.key === 'Enter') setSelection(e.id)
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault()
+                        setSelection(e.id)
+                      }
                     }}
                   >
                     <title>{e.label + ' · ' + e.detail}</title>
@@ -322,7 +460,10 @@ export function Graph() {
           </svg>
           {view.placed.map((n) => {
             const [label, Icon, hue] = types[n.kind]
-            const dim = (highlight && !highlight.has(n.id)) || (!!query && !matches(n))
+            const dim =
+              (highlight && !highlight.has(n.id)) ||
+              (!!query && !matches(n)) ||
+              (!highlight && latest && !changed(n))
             return (
               <button
                 key={n.id}
@@ -333,6 +474,8 @@ export function Graph() {
                   'color-' + hue,
                   'level-' + n.level,
                   selection === n.id && 'selected',
+                  latest && changed(n) && 'changed',
+                  n.kind === 'comparison' && pairKey === n.title.replace(' / ', '') && !selection && 'tracked',
                   dim && 'dim',
                   !!query && matches(n) && 'found'
                 )}
@@ -340,6 +483,9 @@ export function Graph() {
                 onMouseEnter={() => setHover(n.id)}
                 onMouseLeave={() => setHover(undefined)}
                 onClick={() => setSelection(n.id)}
+                onFocus={(event) => {
+                  if (event.currentTarget.matches(':focus-visible')) ensure(n)
+                }}
                 onDoubleClick={() => center(n)}
                 title={n.detail}
               >
@@ -360,13 +506,35 @@ export function Graph() {
           </Button>
         )}
         {activeEdge && <div className="edge-caption">{activeEdge.label}</div>}
+        {clipped && !focus && size.h > 195 && (
+          <Navigator scene={view} size={size} camera={camera} selection={selection} pan={pan} />
+        )}
+        {mode === 'detail' && view.bands.length > 1 && !focus && (
+          <div className="graph-jumps">
+            {view.bands.map((b) => (
+              <button type="button" key={b.id} title={'定位样本 ' + b.id} onClick={() => jump(b.anchor)}>
+                {b.id}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="canvas-buttons">
           <Button kind="ghost" size="sm" title="缩小" icon={Minus} onClick={() => zoom(0.82)} />
           <button onClick={() => zoom(1 / camera.z)} title="原始大小">
             {Math.round(camera.z * 100)}%
           </button>
           <Button kind="ghost" size="sm" title="放大" icon={Plus} onClick={() => zoom(1.22)} />
-          <Button kind="ghost" size="sm" title="适应窗口" icon={Maximize} onClick={fit} />
+          <Button
+            kind="ghost"
+            size="sm"
+            title="适应窗口"
+            icon={Maximize}
+            onClick={() => {
+              manual.current = false
+              setOverview(true)
+              fit(true)
+            }}
+          />
         </div>
         <div className="legend">
           {Object.entries(levels)
@@ -384,10 +552,31 @@ export function Graph() {
       <div className="inspection">
         {info ? (
           <div className="inspect-data">
-            <div className="inline">
+            <div className="inline wrap">
               <Hint tone={levels[info.level][1]}>{levels[info.level][0]}</Hint>
               <b>{selected?.title ?? selectedEdge?.label}</b>
               <div className="grow" />
+              {pair && (
+                <Button
+                  size="sm"
+                  kind="soft"
+                  icon={ArrowLeftRight}
+                  onClick={() => go('compare', 'all', pair.left + pair.right)}
+                >
+                  对比 {pair.left} / {pair.right}
+                </Button>
+              )}
+              {selected && moduleItem && selected.target !== 'all' && (
+                <Button
+                  size="sm"
+                  kind="soft"
+                  onClick={() =>
+                    modal('module', moduleItem.id, selected.target === 'all' ? undefined : selected.target)
+                  }
+                >
+                  核对模块
+                </Button>
+              )}
               {selected && (
                 <Button
                   icon={Focus}
@@ -408,9 +597,13 @@ export function Graph() {
             {selectedEdge && (
               <div className="inline edge-endpoints">
                 <Link2 size={14} />
-                {view.map.get(selectedEdge.from)?.title}
+                <button className="link" onClick={() => center(view.map.get(selectedEdge.from)!)}>
+                  {view.map.get(selectedEdge.from)?.title}
+                </button>
                 <ArrowRight size={14} />
-                {view.map.get(selectedEdge.to)?.title}
+                <button className="link" onClick={() => center(view.map.get(selectedEdge.to)!)}>
+                  {view.map.get(selectedEdge.to)?.title}
+                </button>
               </div>
             )}
             <p>{info.detail}</p>
@@ -421,7 +614,7 @@ export function Graph() {
             <MousePointer2 size={20} />
             <div>
               <b>选择节点或连线，查看它的依据</b>
-              <p>拖动画布平移，滚轮缩放，双击定位。观察到的关联不能单独证明因果。</p>
+              <p>拖动平移，滚轮缩放，双击定位。箭头从记录指向它描述的对象，不能单独证明因果。</p>
             </div>
           </div>
         )}
