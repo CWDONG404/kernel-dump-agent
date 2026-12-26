@@ -21,6 +21,29 @@ const host:Host={
   choose:async()=>[],output:async()=>true,locate:()=>{},license:async()=>{},enhance:async()=>undefined
 }
 const keyring={seal:(s:string)=>Buffer.from(s),open:(b:Uint8Array)=>Buffer.from(b).toString()}
+test('复测历史准确记录范围、实际结果和次数，不把缺失或蓝屏改写为未复现',async t=>{
+  const w=new Workspace('',new Vault<CaseFile,IndexRow>(':memory:'),new ModelGateway({directory:''}),host,()=>{})
+  t.after(()=>w.close())
+  assert.ok((await w.request({op:'demo',branch:'similar'})).ok)
+  const file=w.snapshot().file!
+  const original=current(file)!.pairs
+  const common={build:'内部构建号',scene:'实验机编号',note:'私有材料',runs:12}
+  for(const [outcome,target,text] of [
+    ['pass','A','样本 A · 到达目标未复现 12 次'],
+    ['crash','B','样本 B · 复现蓝屏 12 次'],
+    ['notReached','C','样本 C · 未到达目标路径 12 次'],
+    ['missing','all','全案 · 结果缺失 12 次']
+  ] as const){
+    const trial=await w.request({op:'trial',entry:{...common,target,outcome}})
+    assert.ok(trial.ok)
+    const change=current(file)!.changes.join(' ')
+    assert.ok(change.includes(text),change)
+    assert.ok(change.includes(trial.ref!))
+    assert.doesNotMatch(change,/单次|内部构建号|实验机编号|私有材料/)
+    assert.deepEqual(current(file)!.pairs,original)
+  }
+  assert.equal((await w.request({op:'trial',entry:{...common,target:'all',outcome:''}})).ok,false)
+})
 test('案件闭环 · 初查、联合补证、复测、历史重开、独立报告与删除',async t=>{
   const dir=await mkdtemp(join(tmpdir(),'kda-workspace-'))
   let copied='',exported=''

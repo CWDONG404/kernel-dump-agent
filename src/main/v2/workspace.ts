@@ -324,7 +324,9 @@ export class Workspace {
         const entry=journal.add(r.entry.target,{op:'experiment',title:'复测记录',detail:r.entry.build+' · '+r.entry.scene+' · '+r.entry.runs+' 次',
           source:'manual',coverage:'complete'},r.entry)
         file.experiments.push({...r.entry,id:randomUUID(),at:entry.at,ref:entry.id})
-        revise(file,'记录复测',['新增复测 '+entry.id+'，保留历史故障判断，单次未复现不足以判定修复'])
+        const target=r.entry.target==='all'?'全案':'样本 '+r.entry.target
+        const outcome={pass:'到达目标未复现',crash:'复现蓝屏',notReached:'未到达目标路径',missing:'结果缺失'}[r.entry.outcome]
+        revise(file,'记录复测',[target+' · '+outcome+' '+r.entry.runs+' 次 · '+entry.id+'，保留原判断'])
         return {ref:entry.id,detail:'复测记录已保存'}
       }
       if(r.op==='manual')return {ref:this.manual(r.entry),detail:'已单独标记为人工补证'}
