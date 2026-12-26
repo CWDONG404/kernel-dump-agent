@@ -5,12 +5,13 @@ import type { Scenario } from './material'
 export interface Options {
   native: boolean
   publicCache: boolean
+  review?: boolean
   repeat: number
   pin?: string
   local?: Loopback
 }
 export function options(args: string[]): Options {
-  const extras = ['--native', '--public-cache']
+  const extras = ['--native', '--public-cache', '--blind-review']
   const invalid = () => new Error('只允许内置合成样本。参数无效，请检查 --repeat、--pin 或本机授权参数。')
   if (args.includes('--manifest') || extras.some((key) => args.filter((a) => a === key).length > 1)) throw invalid()
   const remaining: string[] = []
@@ -31,6 +32,7 @@ export function options(args: string[]): Options {
   return {
     native: publicCache || args.includes('--native'),
     publicCache,
+    review:args.includes('--blind-review'),
     repeat: args.includes('--repeat') ? parsed.repeat : 1,
     pin: parsed.pin,
     local: parsed.local

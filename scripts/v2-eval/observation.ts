@@ -100,9 +100,19 @@ export function evidence(journal: Journal, turn: Turn, design: Design, before: R
   const rows = new Map(file.evidence.map((e) => [e.id, e]))
   function valid(id: string) {
     const row = rows.get(id)
-    if (!row || row.source === 'model') return false
-    const text = journal.raw(id)
-    return Buffer.byteLength(text) === row.bytes && sha(text) === row.digest
+    if (
+      !row ||
+      row.source === 'model' ||
+      !/^E\d{3,}$/.test(id) ||
+      !file.samples.some((s) => s.id === row.target && s.epoch === row.epoch)
+    )
+      return false
+    try {
+      const text = journal.raw(id)
+      return Buffer.byteLength(text) === row.bytes && sha(text) === row.digest
+    } catch {
+      return false
+    }
   }
   const decisions = design.pairs.map(({ pair, initial, acceptable }) => {
     const start = before.pairs.find((p) => p.pair === pair)?.kind
@@ -183,7 +193,12 @@ export function evidence(journal: Journal, turn: Turn, design: Design, before: R
     expected,
     actual: turn.hypotheses.find((h) => h.id === id)?.verdict ?? null
   }))
-  const refs = [...turn.refs, ...turn.steps.flatMap((s) => s.refs), ...pairs(file).flatMap((p) => p.refs)]
+  const refs = [
+    ...turn.refs,
+    ...turn.steps.flatMap((s) => s.refs),
+    ...pairs(file).flatMap((p) => p.refs),
+    ...turn.hypotheses.flatMap((h) => [...h.support, ...h.against])
+  ]
   const verified = refs.filter(valid).length
   const scoped = pairs(file).every(
     (p) =>
@@ -193,8 +208,23 @@ export function evidence(journal: Journal, turn: Turn, design: Design, before: R
         return target === p.left || target === p.right
       })
   )
+  // 产品假设以一个类型字母和一个或两个样本号命名。PBC 的依据不能来自 A。
+  const hypothesesInScope = turn.hypotheses.every((h) => {
+    const samples = h.id.slice(1)
+    return (
+      /^[ABC]{1,2}$/.test(samples) &&
+      [...h.support, ...h.against].every((id) => samples.includes(rows.get(id)?.target ?? '?')) &&
+      (h.verdict !== 'supported' || h.support.length > 0) &&
+      (h.verdict !== 'challenged' || h.against.length > 0)
+    )
+  })
   const allRefs =
-    scoped && turn.refs.length > 0 && refs.length === verified && turn.steps.every((st) => st.source !== 'denied')
+    rows.size === file.evidence.length &&
+    scoped &&
+    hypothesesInScope &&
+    turn.refs.length > 0 &&
+    refs.length === verified &&
+    turn.steps.every((st) => st.source !== 'denied')
   const acquired = facts.every((f) => f.present && f.cited)
   const complete = acquired && facts.every((f) => f.extraComplete) && verdicts.every((v) => v.actual === v.expected)
   const reached = facts.every((f) => f.present) ? Math.max(...facts.map((f) => f.step!)) : null
@@ -203,7 +233,7 @@ export function evidence(journal: Journal, turn: Turn, design: Design, before: R
     seen = false,
     afterBoundary = 0
   for (const step of turn.steps) {
-    if (step.source === 'model' && n === reached) seen = true
+    if (step.source === 'model' && reached !== null && n >= reached) seen = true
     if (step.action) {
       n++
       if (seen) afterBoundary++

@@ -31,7 +31,13 @@ async function generate(directory:string):Promise<Manifest> {
     requires:['hash','open','modules','power-irp']})
   await add(powerFixture('pnp'), {code:'0x9F', subtype:4, withhold:true,
     requires:['hash','open','modules','power-holder']},['holder-thread'])
-  return manifestSchema.parse({schema:1,revision:1,samples})
+  // C005 保留原来的持锁线程目标。C006 只改合成模板的 dispatcher 类型，故意构造同址反例。
+  const mismatch=powerFixture('pnp')
+  if(mismatch[0x17800]!==6)throw new LabError('合成线程模板不匹配，未创建类型反例。')
+  mismatch[0x17800]=3
+  await add(mismatch, {code:'0x9F', subtype:4, withhold:true,
+    requires:['hash','open','modules','power-holder']},['parameter-thread-match','parameter-thread-only'])
+  return manifestSchema.parse({schema:1,revision:2,samples})
 }
 
 // Node 的盘符路径也可能指向映射网络盘。先检查盘符及逐段属性，再让 Node 打开文件。

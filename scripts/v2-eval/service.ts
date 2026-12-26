@@ -9,6 +9,8 @@ interface Packet extends Omit<SyntheticInput, 'samples'> {
   source: string
   limits: SyntheticInput['limits'] & { requestsIncludingThis: number }
   samples: (SyntheticInput['samples'][number] & {
+    queue?: { binding?: string; owner?: string; source?: string }
+    attempts: { op: string; ref: string; coverage: string }[]
     fault?: { ref: string; targetClass?: string; targetMapping?: string; targetModule?: string; module?: string }
     power?: {
       ref: string
@@ -48,7 +50,16 @@ export function choose(packet: SyntheticInput): Plan {
 function visible(s: Packet['samples'][number]) {
   const f = s.fault,
     p = s.power
-  if (s.queue) return { sample: s.sample, ref: s.queue.ref, fact: s.queue.state }
+  if (s.queue) {
+    const q = s.queue
+    const attempt = s.attempts.find((a) => a.op === 'wait' && a.ref === q.ref)
+    const bound =
+      q.binding === 'linked' && q.owner && attempt?.coverage === 'complete' && ['queued', 'forwarded'].includes(q.state)
+    const gap =
+      q.binding === 'unknown' && q.state === 'unknown' && ['absent', 'partial'].includes(attempt?.coverage ?? '')
+    if (q.source === 'replay' && (bound || gap)) return { sample: s.sample, ref: q.ref, fact: q.state }
+    return
+  }
   if (f?.targetClass === 'kernel' && f.targetMapping === 'unique' && f.targetModule && f.targetModule !== f.module)
     return { sample: s.sample, ref: f.ref, fact: 'image' }
   if (f?.targetClass === 'zero') return { sample: s.sample, ref: f.ref, fact: 'zero' }

@@ -21,7 +21,7 @@ const root = z.discriminatedUnion('kind', [
 export const facts = [
   'open', 'hash', 'modules', 'fault', 'unique-ip', 'context-match', 'context-conflict', 'unmapped-ip',
   'power-irp', 'power-holder', 'triage', 'active-layer', 'current-stack', 'exception-stack',
-  'thread-list', 'holder-thread', 'all-threads', 'other-stack', 'field', 'matched-pdb'
+  'thread-list', 'parameter-thread-match', 'parameter-thread-only', 'holder-thread', 'all-threads', 'other-stack', 'field', 'matched-pdb'
 ] as const
 export type Fact = typeof facts[number]
 const sample = z.strictObject({
@@ -42,7 +42,8 @@ const sample = z.strictObject({
   if (s.site && (s.withhold || s.code === '0x9F')) return false
   const required = [...s.requires,...s.followup]
   if (new Set(required).size !== required.length) return false
-  if (required.some(x => x === 'power-holder' || x === 'holder-thread') && s.subtype !== 4) return false
+  if (required.some(x => ['power-holder','holder-thread','parameter-thread-match','parameter-thread-only'].includes(x)) && s.subtype !== 4) return false
+  if (required.includes('parameter-thread-only') && required.includes('holder-thread')) return false
   if (required.some(x => x === 'power-irp' || x === 'active-layer') && s.subtype !== 3) return false
   if (s.code === '0x9F' && required.some(x => ['unique-ip','fault','context-match','context-conflict','unmapped-ip'].includes(x))) return false
   if (s.site && required.some(x => x === 'unmapped-ip' || x === 'context-conflict')) return false
@@ -60,7 +61,7 @@ export type Manifest = z.infer<typeof manifestSchema>
 export type Strategy = 'initial' | 'local' | 'B+' | 'D3'
 export type Loopback = { endpoint:string; model:string }
 export type Options = { repeat:number; pin?:string } & (
-  { mode:'generated'; local?:Loopback } | { mode:'manifest'; path:string }
+  { mode:'generated'; local?:Loopback; publicCache?:true } | { mode:'manifest'; path:string }
 )
 
 /** 严格解析。任何拼写错误、重复参数或清单与模型混用，在读取任何材料之前拒绝。 */
@@ -69,9 +70,9 @@ export function parseArgs(args:string[]):Options {
   const values = new Map<string,string>()
   for (let i=0; i<args.length; i++) {
     const name = args[i]!
-    if (!['--local-model','--model','--allow-synthetic','--manifest','--repeat','--pin'].includes(name) ||
+    if (!['--local-model','--model','--allow-synthetic','--manifest','--repeat','--pin','--public-cache'].includes(name) ||
         values.has(name)) throw invalid()
-    const value = name === '--allow-synthetic' ? 'yes' : args[++i]
+    const value = name === '--allow-synthetic' || name === '--public-cache' ? 'yes' : args[++i]
     if (!value || value.startsWith('--')) throw invalid()
     values.set(name, value)
   }
@@ -80,14 +81,16 @@ export function parseArgs(args:string[]):Options {
   if (!/^(?:[1-9]|10)$/.test(n) || (pin && !digest.safeParse(pin).success)) throw invalid()
   const common = {repeat:Number(n), pin}
   const path = values.get('--manifest')
+  const cache = values.has('--public-cache') ? { publicCache:true as const } : {}
+  if(path && cache.publicCache)throw invalid()
   const endpoint = values.get('--local-model'), model = values.get('--model')
   if (values.has('--allow-synthetic') || endpoint || model) {
     if (path || !values.has('--allow-synthetic') || !model || !/^[a-z0-9_.:@/-]{1,200}$/i.test(model) ||
         !endpoint || !/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/v1$/.test(endpoint) ||
         !URL.canParse(endpoint) || new URL(endpoint).href !== endpoint) throw invalid()
-    return {mode:'generated', local:{endpoint,model}, ...common}
+    return {mode:'generated', local:{endpoint,model}, ...common,...cache}
   }
-  if (!path) return {mode:'generated', ...common}
+  if (!path) return {mode:'generated', ...common,...cache}
   try {
     if (!/\.json$/i.test(path)) throw invalid()
     return {mode:'manifest', path:localPath(path), ...common}

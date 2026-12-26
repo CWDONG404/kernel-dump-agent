@@ -94,6 +94,7 @@ test('H7 三个分支的初始匿名事实一致，三对全部核对，未知�
   assert.equal(result.passed, 12)
   assert.equal(result.samePaths, 6)
   assert.equal(result.summary.h7Blind, true)
+  assert.equal(result.summary.h7RequestBlind, true)
   assert.deepEqual(result.summary.samePath, { hits: 6, total: 6, ratio: 1 })
   for (const row of result.rows) {
     assert.equal(row.calls, 2)
@@ -113,6 +114,7 @@ test('H7 三个分支的初始匿名事实一致，三对全部核对，未知�
     assert.equal(row.inputTokens, null)
     assert.equal(row.outputTokens, null)
     assert.equal(row.cost, null)
+    assert.equal(row.tokenBudget, 'unverified')
     assert.deepEqual(row.trace, ['B.wait', 'C.wait'])
     if (row.scenario === 'partial') assert.equal(row.facts[1]!.coverage, 'partial')
   }
@@ -155,7 +157,29 @@ test('过早交卷和模型没有引用新增记录分开计分，命中本地�
   const { row } = await replay((packet) => ({ ...choose(packet), refs: [packet.samples[0]!.ref] }))
   assert(row.correct && row.acquired && row.allRefs && row.audited)
   assert(!row.pass && !row.citesRequired)
+  assert(!row.correctStop)
+  assert.equal(row.stopKind, 'uncited')
   assert.equal(row.cited.byPlanner, 0)
+})
+
+test('同样本同操作却替换了模块编号，动作审计不能只按 sample.op 通过', async () => {
+  const { collector } = await practice()
+  const original = collector.run.bind(collector)
+  collector.run = (action, ...rest) =>
+    original(action.op === 'module' ? { ...action, moduleId: action.moduleId === 'm2' ? 'm1' : 'm2' } : action, ...rest)
+  const service = await simulatedGateway((packet) => {
+    const plan = choose(packet)
+    if (plan.select.length) plan.select.push(packet.choices.find((k) => k.actions[0]?.op === 'module')!.id)
+    return plan
+  })
+  try {
+    const row = await runTrial(collector, service.model, counter!, 'D3', 1)
+    assert(row.trace.some((t) => t.endsWith('.module')))
+    assert(row.acquired && row.correct)
+    assert(!row.audited && !row.pass)
+  } finally {
+    await service.close()
+  }
 })
 
 test('拒绝未来证据，空路径不作为双方一致，分母为零时报告 null', async () => {
@@ -165,6 +189,42 @@ test('拒绝未来证据，空路径不作为双方一致，分母为零时报�
   assert(!b.row.audited && !b.row.pass && !b.row.allRefs)
   assert.equal(b.row.stopKind, 'invalid')
   assert.deepEqual(summarize([a.row, b.row]).samePath, { hits: 0, total: 0, ratio: null })
+  const c = await replay(choose)
+  assert.equal(summarize([a.row, c.row]).paired[0]!.result, 'invalid')
+})
+
+test('同一策略的 H7 首轮必须整包一致，不能仅因摘要里删去菜单就认定没有泄露分支', async () => {
+  const result = await experiment([])
+  const retained = result.rows[2]!.contexts[0]!
+  retained.sha256 = 'a'.repeat(64)
+  assert.equal(summarize(result.rows).h7RequestBlind, false)
+  assert.throws(() => summarize([...result.rows, ...result.rows]), /一次/)
+})
+
+test('结构复核只取首轮，隐去策略、真值、路径、模型文本和评测答案，钥匙与卡片分开', async () => {
+  const result = await experiment(['--blind-review', '--repeat', '2'])
+  assert.throws(() => options(['--blind-review', '--blind-review']))
+  const { blindReview } = await import('../scripts/v2-eval/review')
+  result.rows[0]!.stop = 'C:\\PRIVATE_CANARY\\secret.dmp'
+  const { deck, key } = blindReview(result.rows)
+  assert.equal(deck.cards.length, 6)
+  assert.equal(deck.id, key.id)
+  assert.equal(new Set(deck.cards.map((card) => card.id)).size, 6)
+  assert.deepEqual([...deck.cards.map((c) => c.id)].sort(), Object.keys(key.entries).sort())
+  assert.equal(Object.values(key.entries).filter((item) => item.strategy === 'D3').length, 3)
+  assert.doesNotMatch(
+    JSON.stringify(deck),
+    /PRIVATE_CANARY|counterexample|similar|partial|B\+|D3|\.dmp|\.sys|interpretation|expected|scenario|strategy|pass|correctStop|test-double/
+  )
+  for (const card of deck.cards) {
+    assert.equal(card.rounds.length, 2)
+    assert.deepEqual(card.rounds[0]?.selected, ['B.wait', 'C.wait'])
+    assert.deepEqual(card.rounds[1]?.selected, [])
+    assert.equal(card.rounds[1]?.observed.length, 3)
+    assert.equal(card.review.sufficient, null)
+  }
+  result.rows[0]!.menu[0]!.refs.push('PRIVATE_CANARY')
+  assert.throws(() => blindReview(result.rows), /复核/)
 })
 
 test('获取事实后继续安排检查视为过晚停止，同批已排定的额外动作单列成本', async () => {
@@ -187,6 +247,41 @@ test('获取事实后继续安排检查视为过晚停止，同批已排定的�
   assert.equal(same.row.extraActions, 1)
   assert.equal(same.row.afterBoundary, 0)
   assert(same.row.pass)
+})
+
+test('同批最后一项超出必要事实，不能掩盖下一批继续追查', async () => {
+  let calls = 0
+  const { row } = await replay((packet) => {
+    const output = choose(packet)
+    if (++calls <= 2) output.select.push(packet.choices.find((k) => k.actions[0]?.op === 'threads')!.id)
+    return output
+  })
+  assert.deepEqual(row.trace, ['B.wait', 'C.wait', 'B.threads', 'C.threads'])
+  assert.equal(row.extraActions, 2)
+  assert.equal(row.afterBoundary, 1)
+  assert.equal(row.stopKind, 'late')
+  assert(row.correct && row.acquired && !row.correctStop && !row.pass)
+})
+
+test('反向解释也能通过工具契约，不能把它计为模型正确率', async () => {
+  const { row } = await replay((packet) => ({
+    ...choose(packet),
+    interpretation: 'B 已向下转交，C 仍排队，两份现场完全一致。'
+  }))
+  assert(row.pass)
+  assert.equal(Reflect.get(row, 'semanticAssessment'), null)
+  assert.equal(Reflect.get(row, 'contractPassed'), true)
+  assert.doesNotMatch(JSON.stringify(row), /B 已向下转交/)
+})
+
+test('假设引用不能伪造或混进不属于该样本对的记录', async () => {
+  const { journal, turn, before, file } = await replay(choose)
+  const p = turn.hypotheses.find((h) => h.id === 'PBC')!
+  p.support.push('E999')
+  assert.equal(evidence(journal, turn, counter!, before).allRefs, false)
+  p.support.pop()
+  p.support.push(file.samples[0]!.open!.ref)
+  assert.equal(evidence(journal, turn, counter!, before).allRefs, false)
 })
 
 test('不同批次执行同样的目标动作，原子路径相同，调用次数和批次路径不同', async () => {
@@ -257,4 +352,48 @@ test('单次输出超过上限必须失败，部分用量缺失不能掩盖已�
   assert.equal(row.billed[1]?.inputTokens, 25000)
   assert(!row.budget && !row.pass)
   assert.equal(row.stopKind, 'budget-overrun')
+})
+
+test('只回报总量也可证明超过上限，不能按零消耗放过或反推出输入输出', async () => {
+  const { row } = await replay((packet) => {
+    const value = choose(packet)
+    if (value.select.length) return value
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: 'tool_calls',
+            message: {
+              role: 'assistant',
+              tool_calls: [
+                {
+                  type: 'function',
+                  function: { name: 'submit_plan', arguments: JSON.stringify(value) }
+                }
+              ]
+            }
+          }
+        ],
+        usage: { total_tokens: 30000 }
+      }),
+      { headers: { 'Content-Type': 'application/json' } }
+    )
+  })
+  assert.equal(row.inputTokens, null)
+  assert.equal(row.outputTokens, null)
+  assert.equal(row.budget, false)
+  assert.equal(row.correctStop, false)
+})
+
+test('H7 三种反事实只占一个设计族，重复增加试次而不扩大首轮分母', async () => {
+  const result = await experiment(['--repeat', '2'])
+  const sample = Reflect.get(result.summary, 'sampleSize')
+  assert.deepEqual(sample, { trials: 12, pairedTrials: 6, scenarios: 3, designFamilies: 1, realIncidents: 0 })
+  for (const strategy of result.summary.byStrategy) {
+    const primary = Reflect.get(strategy, 'firstRound')
+    assert.deepEqual(primary.contract, { hits: 3, total: 3, ratio: 1 })
+    assert.deepEqual(primary.allVariants, { hits: 1, total: 1, ratio: 1 })
+    assert.deepEqual(primary.insufficientStop, { hits: 1, total: 1, ratio: 1 })
+    assert.equal(strategy.pass.total, 6)
+  }
 })

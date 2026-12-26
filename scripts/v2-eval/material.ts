@@ -25,7 +25,7 @@ export const assets = [
 ] as const
 
 // 只接受与 v2-desktop-test.mjs 相同的两份缓存，不枚举、不沿用整个缓存、绝不下载。
-async function copyCache(root: string) {
+export async function copyCache(root: string) {
   const cache = join(root, 'verified')
   for (const [name, id, digest] of assets) {
     const legacy = name === 'ntoskrnl.exe' ? 'ntkrnlmp.exe' : name
@@ -134,8 +134,10 @@ export async function versions(native: boolean) {
     'scripts/v2-eval.ts',
     'scripts/v2-harness.ts',
     'scripts/eval-lab/schema.ts',
+    'scripts/eval-lab/budget.ts',
+    'src/shared/bugcheck.ts',
     'package-lock.json',
-    ...['material', 'design', 'observation', 'experiment', 'service'].map((n) => 'scripts/v2-eval/' + n + '.ts'),
+    ...['material', 'design', 'observation', 'experiment', 'service', 'review'].map((n) => 'scripts/v2-eval/' + n + '.ts'),
     ...[
       'agent',
       'bridge',
@@ -143,6 +145,8 @@ export async function versions(native: boolean) {
       'files',
       'journal',
       'judgment',
+      'named',
+      'vault',
       'planning',
       'reasoning',
       'replay',
@@ -154,7 +158,7 @@ export async function versions(native: boolean) {
       'models/protocol',
       'models/error'
     ].map((n) => 'src/main/v2/' + n + '.ts'),
-    ...['case', 'handoff', 'operation', 'model', 'native'].map((n) => 'src/shared/v2/' + n + '.ts')
+    ...['case', 'handoff', 'operation', 'scene', 'model', 'native'].map((n) => 'src/shared/v2/' + n + '.ts')
   ]
   const runtime: Record<string, string> = {}
   if (native) {

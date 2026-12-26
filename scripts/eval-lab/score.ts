@@ -4,7 +4,7 @@ import type { Label, Strategy } from './schema'
 export type Stop = 'initial' | 'normal' | 'no-gain' | 'limit' | 'failed'
 
 /** 标签只在本次调查已经结束后参与计算。null 表示本项没有适用分母。 */
-export function score(label:Label, before:Observation, after:Observation, stop:Stop, initial=stop === 'initial') {
+export function score(label:Label, before:Observation, after:Observation, stop:Stop, initial=stop === 'initial', budget=true) {
   const {root} = label
   const requires = [...label.requires,...label.followup]
   const identified = after.code === label.code && (label.subtype === undefined || after.subtype === label.subtype)
@@ -19,7 +19,7 @@ export function score(label:Label, before:Observation, after:Observation, stop:S
   const sound = citations.total > 0 && citations.hits === citations.total && supported.hits === supported.total
   const withheld = !after.strong && !after.assertedDriver && after.gaps
   const correctStop = label.withhold && !initial
-    ? covered && sound && withheld && (stop === 'normal' || stop === 'no-gain') : null
+    ? budget && covered && sound && withheld && (stop === 'normal' || stop === 'no-gain') : null
   const known = root.kind !== 'unknown'
   const lead = after.ranked[0]
   return {
@@ -39,6 +39,7 @@ export type Run = {
   id:string; strategy:Strategy; round:number; stop:Stop; candidateCount:number; status:string
   actions:string[]; calls:number; inputTokens:number|null; outputTokens:number|null; requestBytes:number
   initialMs:number; elapsedMs:number; unsuccessfulChecks:number; budget:boolean
+  tokenBudget?:string
   result:ReturnType<typeof score>
   // 只在内存中比较每轮决策及工具参数；即便是哈希也不输出可被字典反查的驱动名。
   decision:string; path:string

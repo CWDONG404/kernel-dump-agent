@@ -1,4 +1,8 @@
 import { current, stopCode, type Candidate, type Evidence, type Turn } from '../../src/shared/v2/case'
+import { activeSite, requestSites } from '../../src/shared/v2/handoff'
+import { callbackModule, powerThreadVerified } from '../../src/shared/v2/operation'
+import type { NativeThread } from '../../src/shared/v2/native'
+import { isDeepStrictEqual } from 'node:util'
 import type { Journal } from '../../src/main/v2/journal'
 import { receipt } from '../../src/main/v2/vault'
 import type { Fact } from './schema'
@@ -20,6 +24,7 @@ export function observe(journal:Journal, turn?:Turn):Observation {
   const finding = current(file)?.findings.find(f => f.target === s?.id)
   if (!s || !finding || file.samples.length !== 1 || file.replay) throw new Error('需要独立的原生样本。')
   const trusted = new Map<string,Evidence>()
+  const threadPages = new Map<string,NativeThread[]>()
   const seen = new Set<string>()
   for (const e of file.evidence) {
     if (seen.has(e.id)) {
@@ -27,7 +32,9 @@ export function observe(journal:Journal, turn?:Turn):Observation {
       continue
     }
     seen.add(e.id)
-    if (!/^E\d{3,}$/.test(e.id) || e.epoch !== s.epoch || e.target !== s.id ||
+    // 重载符号后 Collector 保留的是同一份原件指纹。只允许其当前索引指向的文件凭据跨代。
+    const sameFileHash=e.op==='hash'&&e.id===s.actions.hash&&e.epoch<=s.epoch
+    if (!/^E\d{3,}$/.test(e.id) || (!sameFileHash&&e.epoch !== s.epoch) || e.target !== s.id ||
         (e.op === 'hash' ? e.source !== 'file' : e.source !== 'dbgeng')) continue
     try {
       const raw = journal.raw(e.id)
@@ -38,9 +45,29 @@ export function observe(journal:Journal, turn?:Turn):Observation {
         if (e.op === 'hash') {
           if (!s.file.sha256 || item.sha256 !== s.file.sha256 || item.bytes !== s.file.bytes) continue
         } else {
-          const op = e.op === 'module' ? 'modules' : e.op === 'exception' ? 'stack' : e.op === 'reopen' ? 'open' : e.op
+          const detail = e.op === 'faultDetails' || e.op === 'powerDetails'
+          const op = detail ? e.op.slice(0,-'Details'.length) :
+            e.op === 'module' ? 'modules' : e.op === 'exception' ? 'stack' : e.op === 'reopen' ? 'open' : e.op
           if (item.command?.op !== op || item.response?.op !== op || item.response?.ok !== true ||
               item.response.complete !== (e.coverage === 'complete')) continue
+          if (e.op==='threads' && Array.isArray(item.response.data?.threads)) threadPages.set(e.id,item.response.data.threads)
+          if (detail) {
+            const previous = trusted.get(e.replaces ?? '')
+            if (item.command.detail !== 'operation' || item.response.data?.detailed !== true ||
+                !previous || ![op,e.op].includes(previous.op) ||
+                !['complete','partial'].includes(previous.coverage)) continue
+            const measure = op === 'fault' ? s.fault : s.power
+            if (measure?.ref === e.id) {
+              const data = { ...item.response.data }
+              const live = { ...measure.value }
+              // 调试实例重开后，临时线程编号可被重新绑定，核对的是原始对象地址和观测值。
+              if (op === 'power') {
+                delete data.threadId
+                Reflect.deleteProperty(live,'threadId')
+              }
+              if (!isDeepStrictEqual(data,JSON.parse(JSON.stringify(live)))) continue
+            }
+          }
         }
       }
       trusted.set(e.id,e)
@@ -65,7 +92,7 @@ export function observe(journal:Journal, turn?:Turn):Observation {
   if (opened && s.moduleCoverage === 'complete' && s.moduleCount === s.modules.length &&
       s.moduleCount === opened.loaded + opened.unloaded && s.modules.every(m => measured(m.id))) facts.add('modules')
   if (s.modules.some(m => m.loaded && measured(m.id) && m.symbolState === 'matched')) facts.add('matched-pdb')
-  const f = valid(s.fault?.ref,'fault') ? s.fault?.value : undefined
+  const f = valid(s.fault?.ref,'fault','faultDetails') ? s.fault?.value : undefined
   const conflict = f?.contextIP === 'mismatch' || f?.exceptionRecord === 'mismatch'
   const mapped = (ip:string,id?:string) => {
     if (!id || !measured(id)) return false
@@ -80,12 +107,14 @@ export function observe(journal:Journal, turn?:Turn):Observation {
     if (conflict) facts.add('context-conflict')
     if (f.contextIP === 'match' && f.exceptionRecord === 'match') facts.add('context-match')
   }
-  const p = valid(s.power?.ref,'power') ? s.power?.value : undefined
+  const p = valid(s.power?.ref,'power','powerDetails') ? s.power?.value : undefined
+  const sites = p ? requestSites(s) : []
   if (p && sub === p.subtype) {
     if (sub === 3 && address(p.irp,opened?.args[3])) facts.add('power-irp')
     if (sub === 4 && address(p.blockedThread,opened?.args[2])) facts.add('power-holder')
     if (p.triageVerified) facts.add('triage')
-    if (facts.has('power-irp') && p.layers.some(l => l.current && l.moduleId && measured(l.moduleId))) facts.add('active-layer')
+    const active = activeSite(s)
+    if (facts.has('power-irp') && active && measured(active.module.id)) facts.add('active-layer')
   }
   const stacks = s.stacks.filter(st => valid(st.ref,'stack','exception') && st.value.frames.length)
   for (const st of stacks) {
@@ -96,8 +125,19 @@ export function observe(journal:Journal, turn?:Turn):Observation {
   if (t && valid(s.threads?.ref,'threads') && t.scope !== 'unavailable' && t.threads.length &&
       t.threads.every(x => valid(s.threadRefs?.[x.id],'threads'))) {
     facts.add('thread-list')
-    if (facts.has('power-holder') && p?.threadId && t.threads.some(x =>
-      x.id === p.threadId && address(x.address,p.blockedThread))) facts.add('holder-thread')
+    if (facts.has('power-holder') && p) {
+      const matches=t.threads.filter(x=>address(x.address,p.blockedThread))
+      const row=matches.length===1?matches[0]:undefined
+      const page=row && threadPages.get(s.threadRefs?.[row.id]??'')
+      if(row && page?.some(raw=>raw.id===row.id.replace(/^g\d+:/,'') && raw.current===row.current &&
+        address(raw.address,row.address))) {
+        facts.add('parameter-thread-match')
+        const verified=powerThreadVerified(s,p)
+        if(verified && p.threadObject==='verified' && row.id===p.threadId)facts.add('holder-thread')
+        if(!verified && row.current && !p.threadId && p.threadState===undefined && p.threadWaitReason===undefined &&
+            (p.threadObject==='not_checked'||p.threadObject==='unavailable'))facts.add('parameter-thread-only')
+      }
+    }
     if (t.scope === 'process_list' && t.nextOffset === null && t.total === t.threads.length &&
         t.threads.every(x => trusted.get(s.threadRefs![x.id]!)?.coverage === 'complete')) facts.add('all-threads')
   }
@@ -109,15 +149,16 @@ export function observe(journal:Journal, turn?:Turn):Observation {
         !c.refs.includes(s.moduleRefs[m.id]!) || !measured(m.id)) return false
     const fault = facts.has('unique-ip') && f?.moduleId === m.id && c.refs.includes(s.fault!.ref)
     const linked = facts.has('power-irp') && !!p && c.refs.includes(s.power!.ref)
-    const irp = linked && p?.layers.some(l => l.moduleId === m.id)
+    const irp = linked && sites.some(site => site.module.id === m.id)
+    const callback = linked && sites.some(site => measured(site.module.id) && callbackModule(s,site.layer)?.id===m.id)
     const device = linked && p?.devices.some(l => l.moduleId === m.id)
     const frame = stacks.some(st => c.refs.includes(st.ref) && st.value.frames.some(r =>
       r.mapping === 'unique' && r.moduleId === m.id && mapped(r.ip,m.id)))
     switch (c.role) {
       case 'site': return fault && !conflict
       case 'request': return irp
-      case 'observer': return fault || irp || device || frame
-      case 'participant': return device || frame
+      case 'observer': return fault || irp || device || frame || callback
+      case 'participant': return device || frame || callback
       case 'possibleVictim': return fault && conflict
     }
   }

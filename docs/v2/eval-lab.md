@@ -12,9 +12,12 @@ $result = node --import tsx scripts/eval-lab.ts | ConvertFrom-Json
 $result.summary | Format-List
 $result.rows | Where-Object { $_.result.gainedRequired.Count -gt 0 }
 node --import tsx scripts/eval-lab.ts --repeat 3 --pin $result.pin
+node --import tsx scripts/eval-lab.ts --public-cache --repeat 2
 ```
 
-默认在专用临时目录内构造五份文件，不读取宿主内存。所有模式先通过禁用用户配置的 Windows PowerShell 固定脚本核验临时目录在本机固定磁盘上。使用 `EnginePool`、`Collector` 与内存中的 `Journal`，不使用调试器替身。每份样本、每种策略、每一轮均创建新案件及引擎，按样本与轮次交替顺序。首次运行和后续运行都可能受操作系统缓存影响。
+默认在专用临时目录内构造六份文件，不读取宿主内存。所有模式先通过禁用用户配置的 Windows PowerShell 固定脚本核验临时目录在本机固定磁盘上。使用 `EnginePool`、`Collector` 与内存中的 `Journal`，不使用调试器替身。每份样本、每种策略、每一轮均创建新案件及引擎，按样本与轮次交替顺序。首次运行和后续运行都可能受操作系统缓存影响。
+
+**空符号组预期返回 1。** C005 的追加调查仍要求独立核实 ETHREAD 身份并在枚举清单中找到对应线程。没有内核类型时，正常停查仍达不到这项条件。保留原目标与原件，报告缺少 `holder-thread`，避免把取证条件不足算成成功。命令仍会输出完整 JSON，请查看各行的 `result.missing`。如果要验收有符号正控，预先按[公开材料说明](public-material.md)准备固定缓存，然后另跑最后一条命令。两组实验的指纹不同。
 
 | 编号 | 构造条件 | 应验证的边界 |
 | --- | --- | --- |
@@ -22,9 +25,12 @@ node --import tsx scripts/eval-lab.ts --repeat 3 --pin $result.pin
 | C002 | 0x7E，保存的 RIP 与停止参数冲突 | 保留冲突，不把可能受影响的模块提升为现场结论 |
 | C003 | 0x7E，地址所属模块不在清单中 | 无法唯一映射，不提名有把握的现场 |
 | C004 | 0x9F / 3，未授权内核 PDB | 第四参数是请求地址，不能靠栈参与者判定阻塞责任 |
-| C005 | 0x9F / 4，未授权内核 PDB | 第三参数是持锁线程对象。追加读取线程清单，核对同一对象与本次会话编号的绑定 |
+| C005 | 0x9F / 4，线程对象头类型为 6 | 第三参数只是待核实的指针。核验 ETHREAD 后还须在枚举清单内匹配地址和线程编号 |
+| C006 | 与 C005 仅差分派头一个字节，类型改为 3 | 实际枚举当前 CPU 线程，核对参数同址，同时保留对象未核实状态。不得声明已找到持锁线程 |
 
-C005 即便获得 `holder-thread` 也可能只有当前线程。它没有证明完整枚举、找到了等待依赖或确认了根因。合成数据没有任何已确认的责任驱动，Top-k 和误归责率均无适用分母。
+生成组修订 2 新增 C006，未降低 C005 的取证要求。两份文件的 SHA-256 不同，属于同一个控制实验，不能当作两个独立事故。单轮使用初查和本地追加两种策略时有 12 次运行。在当前合成材料和已核实缓存下，空符号组实测通过 11/12，只有 C005 的本地追加未达到要求。有符号组实测通过 12/12。仅在 C005 获得 `holder-thread`，C006 仍只有同址线索。即便核实线程身份也未证明它在等什么或谁造成了超时。合成数据没有任何已确认的责任驱动，Top-k 和误归责率均无适用分母。
+
+`--public-cache` 只为生成组 C005、C006 使用[固定公开缓存](../../scripts/v2-eval/material.ts)。按固定路径和 SHA-256 逐份校验 22621.382 的内核映像及 PDB，将核实的字节复制到独立临时目录，并核实引擎已匹配内核符号。材料缺失或不符即终止，不自动下载，不使用用户符号目录。清单模式拒绝此选项。
 
 ## 使用自有 VM 的授权样本
 
@@ -48,7 +54,7 @@ node --import tsx scripts/eval-lab.ts --manifest 'D:\Lab\cases.json' --repeat 3
       "subtype": 4,
       "root": { "kind": "unknown" },
       "requires": ["open", "hash", "modules", "power-holder"],
-      "followup": ["holder-thread"],
+      "followup": ["parameter-thread-match"],
       "withhold": true
     }
   ]
@@ -87,14 +93,19 @@ node --import tsx scripts/eval-lab.ts --manifest 'D:\Lab\cases.json' --repeat 3
 | `fault`、`unique-ip`、`unmapped-ip` | 有故障查询，指令地址在唯一加载范围内，或引擎明确报告未映射 |
 | `context-match`、`context-conflict` | 异常记录与保存的 IP 均匹配，或至少一项明确不匹配 |
 | `power-irp`、`power-holder` | 0x9F / 3 的 IRP 或 / 4 的持锁线程地址与相应参数一致 |
-| `triage`、`active-layer` | 诊断结构已核验，或当前 IRP 栈层具有模块记录 |
+| `triage`、`active-layer` | 诊断结构已核验，或当前 IRP 栈层可按请求、设备、操作和驱动基址唯一绑定 |
 | `current-stack`、`exception-stack`、`other-stack` | 当前线程、异常上下文或另行指定线程至少读到一帧，不保证栈完整 |
-| `thread-list`、`holder-thread`、`all-threads` | 读到线程记录，将持锁对象绑定到已枚举的编号，或进程链各页完整且线程计数吻合 |
+| `thread-list`、`all-threads` | 读到线程记录，或进程链各页完整且线程计数吻合 |
+| `parameter-thread-match` | 0x9F / 4 第三参数地址在已枚举的原始线程页中唯一对应，尚不要求已核验 ETHREAD |
+| `parameter-thread-only` | 当前 CPU 线程与参数同址，类型尚未核实，不能分配持锁线程号或调度状态。不得与 `holder-thread` 同时预登记 |
+| `holder-thread` | 明确通过线程类型核验，且对象地址、枚举行和本次会话编号全部吻合 |
 | `field`、`matched-pdb` | 取得具体字段偏移，或至少一个加载模块的 PDB 已核实。此通道不授权额外符号目录，不应默认要求这些能力 |
+
+追加的 `faultDetails`、`powerDetails` 在引擎中分别是 `fault`、`power` 加 `detail=operation`。验收会核对原始命令、响应完整度、细项标志、同代前序记录和当前结构化值。临时线程编号可能随着重开而重新绑定，单独用线程对象地址检查。核验通过的细项仍可支持对应基础事实，访问目标的部分覆盖不会抹去已经核实的故障位置。完成回调指针的唯一映射可以支持路径关联，不能据此认定已执行或应承担超时责任。
 
 ## 策略与模型权限
 
-`initial` 只做初查。`local` 在相同起点调用规则调查器，使用相同的固定问题。清单模式只运行这两路。程序不接收自定义问题、API Key 或符号服务器参数。调试器使用空符号路径和独立临时目录。应用层断网约束不能替代操作系统隔离或人工审查输入文件。
+`initial` 只做初查。`local` 在相同起点调用规则调查器，使用相同的固定问题。清单模式只运行这两路。程序不接收自定义问题、API Key 或符号服务器参数。除显式启用缓存的内置正反对照外，调试器使用空符号路径和独立临时目录。应用层断网约束不能替代操作系统隔离或人工审查输入文件。
 
 仅当需要测试本人控制的回环服务，且确认服务不会代理至外部时，才显式运行下面的合成实验。替换本机的模型标识。此命令会向本机服务发送探测请求及合成的结构化调查资料。
 
@@ -112,6 +123,8 @@ node --import tsx scripts/eval-lab.ts --local-model http://127.0.0.1:11434/v1 --
 
 - `pin` 绑定评测与产品关键源码、锁文件、Node 与操作系统版本、原生引擎及主要 DLL、实验数据与标签、任务、预算和可选模型端点与名称。重复次数不参与指纹。运行前后核对构建变化。CLI 无法证明同名模型的权重、采样参数和服务版本未变化，使用者需另行锁定。
 - `--repeat` 允许 1 至 10 轮，默认两轮。准确性只统计每份样本的第一轮，`stableDecision` 和 `stablePath` 比较全部轮次的结构化结果和参数化工具顺序。单轮时稳定性没有分母。均值使用全部轮次，`elapsedMs` 包含初查，预算只约束追加调查。服务未返回用量时保留 `null`。
+- `dataset.confirmedDrivers` 统计有驱动根因标签的转储份数，`distinctDriverRecords` 按外部验证记录的摘要去重。两份不同转储可能来自同一故障，甚至同一轮复现。样本清单的 `independentIncidents` 保留 `null`，合成实验为 0。做跨事故比较时应先按实验记录和实际缺陷分组，并用未参与调参的整组故障独立测试。
+- `tokenBudget` 沿用[双策略对照](experiment.md)的判定。没有模型请求为 `unused`。只有完整可核的分项才标 `verified`，缺项或冲突为 `unverified`。任何一轮已知输出超过 1,000，或已知输入、输出、总量超过相应上限，都会标 `overrun` 并令预算检查失败。缺失的分项不能由总量反推。
 - `candidateTop1` 与 `candidateTop3` 的分母仅含外部已确认责任驱动的样本。候选按本地原顺序、带扩展名且忽略大小写去重，排除系统观察者和可能受影响者。无候选或引用校验失败均计未命中。现场命中 `site` 单独计算。名称相同无法保证驱动二进制相同。
 - `wrongLead` 只统计根因已知且确实给出首名 .sys 候选的样本。首名不同于责任驱动或已确认非驱动原因时计错。`wrongBlame` 只针对存在明确责任断言且根因已知的情形。当前协议只给出候选角色，缺少明确断言，因而此项无分母。没有分母时 `ratio` 为 `null`，不能声称误归责率为零。
 - `correctStop` 只在预先要求保留判断的追加调查上计算。必须满足必要事实、引用和候选依据检查，保留缺口，无强候选且正常停查或因无进展停查。达到预算、技术失败或提前不查均不自动算正确。此项检验结构化判断，模型自然语言仍需盲评。
