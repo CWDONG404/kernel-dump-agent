@@ -112,7 +112,7 @@ export interface NativeThread {
 
 export interface NativeThreads extends NativePage {
   threads: NativeThread[]
-  scope: 'process_list' | 'current_only' | 'unavailable'
+  scope: 'process_list' | 'current_only' | 'known_only' | 'unavailable'
 }
 
 export interface NativePowerLayer {
@@ -136,6 +136,7 @@ export interface NativePower {
   currentLocation?: number
   stackCount?: number
   blockedThread?: string
+  requestThread?: string
   threadId?: string
   timeoutSeconds?: number
   triageVerified?: boolean

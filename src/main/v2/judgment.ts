@@ -1,0 +1,254 @@
+import { BUGCHECK_NAMES } from '../../shared/bugcheck'
+import {
+  current, displayAddress, pairNames, stopCode, unique,
+  type Candidate, type CaseFile, type Finding, type Judgment, type Pair, type Sample, type Strength
+} from '../../shared/v2/case'
+import type { NativeModule } from '../../shared/v2/native'
+
+export const folded=(n:string)=>n.toLowerCase().replace(/\.(sys|exe|dll)$/,'')
+export const isSystemPath=(n:string)=>/^(nt|ntkrnlmp|ntoskrnl|hal|wdf01000|fltmgr|ndis|storport|pci|acpi|dxgkrnl|win32kfull|win32kbase|ntfs|tcpip|classpnp|usbhub3|ksecdd|verifier|kernelbase)$/.test(folded(n))
+export const exceptionFamily=(code:number)=>code===0x7e||code===0x1000007e
+export const faultFamily=(code:number)=>exceptionFamily(code)||[0xa,0xd1,0x3b,0x1e,0x50].includes(code)
+export const subtype=(s:Sample)=>s.open?.value.code===0x9f?Number(s.open.value.args[0]):undefined
+export const resolveModule=(s:Sample,id?:string)=>s.modules.find(m=>m.loaded&&m.id===id)
+const problemSummary:Record<number,string> = {
+  1:'内核返回路径中的 APC 状态不一致', 10:'在过高的中断级别访问了不可用的内存',
+  0x1a:'内存管理器检测到内部不一致', 0x1e:'内核模式异常未被处理',
+  0x3b:'系统服务执行时出现异常', 0x50:'系统访问了无效的非分页内存地址',
+  0x7a:'内核数据页无法从存储设备读入', 0xc2:'内核内存池操作不符合约束',
+  0xd1:'驱动程序在不允许的中断级别访问内存', 0xef:'关键系统进程意外终止',
+  0xf4:'系统关键进程或线程意外终止', 0x101:'处理器未及时响应时钟中断',
+  0x124:'硬件错误架构报告了不可恢复的错误',0x133:'DPC 看门狗检测到超时',
+  0x139:'内核检测到关键数据结构受损',0x154:'存储组件遇到意外异常'
+}
+function explanation(s:Sample) {
+  const code=s.open!.value.code
+  if(exceptionFamily(code)) return '系统线程遇到未处理的异常'
+  if(code===0x9f) {
+    if(subtype(s)===3) return '电源状态切换时，设备请求长时间没有完成'
+    if(subtype(s)===4) return '电源切换等待即插即用同步时超时'
+    return '驱动程序的电源状态转换出现异常'
+  }
+  return problemSummary[code]??'内核检测到无法继续运行的错误'
+}
+function uncertainty(m?:NativeModule) {
+  if (!m) return '未获得可核对的模块记录'
+  if (m.symbolState==='mismatch') return m.name+' 的符号标识不匹配，不采用该名称推断函数行为'
+  if (m.symbolState!=='matched') return m.name+' 尚未核实 PDB，函数与类型信息需复查'
+  if (!m.hasTypes) return m.name+' 未证实有可用的类型信息'
+  return ''
+}
+export function describe(s:Sample):Finding {
+  const base=s.open
+  if(!base) return {
+    target:s.id,code:'—',name:'',headline:s.status==='opening'?'正在读取转储':'未能读取故障现场',
+    summary:s.error??'等待本机调试引擎返回结果。',location:'',level:'limited',
+    candidates:[],gaps:[s.error??'尚未取得停止码'],next:'检查文件来源和调试组件后重试。',refs:[]
+  }
+  const code=base.value.code, id=stopCode(code), name=BUGCHECK_NAMES[id.toLowerCase()]??'UNKNOWN_BUGCHECK'
+  const gaps:string[]=[], refs=[base.ref]
+  const candidates:Candidate[]=[]
+  let level:Strength='limited',location='',summary='当前只能确认停止条件。',next='核对当前栈、相关模块和停止参数，再选择专业调查路径。'
+  const add=(m:NativeModule | undefined,info:Omit<Candidate,'name'|'version'|'moduleId'>)=>{
+    if(!m||candidates.some(c=>c.moduleId===m.id)) return
+    candidates.push({...info,name:m.name,version:m.version,moduleId:m.id,refs:unique([...info.refs,s.moduleRefs[m.id]])})
+  }
+  if(code===0x9f) {
+    const p=s.power?.value, sub=subtype(s), w=s.waits?.value
+    if(s.power) refs.push(s.power.ref)
+    if(sub===3) {
+      location=displayAddress(base.value.args[3])
+      summary='第 4 参数指向受阻的电源 IRP。确定请求所在位置后，还需要查清谁在等谁。'
+      next='核对当前请求栈位置与设备栈，再寻找交接记录、完成回调和等待线程。'
+      if(!p?.layers.some(l=>l.current&&l.moduleId)) gaps.push('尚未定位请求的当前栈层，不能把设备栈的任一成员当作阻塞方')
+      if(p?.irp&&p.layers.some(l=>l.current&&l.moduleId)) level='linked'
+      if(!w || w.state==='unknown') gaps.push('没有覆盖请求交接时刻的完整记录')
+      if(w&&s.waits) {
+        refs.push(s.waits.ref)
+        const origin=w.origin==='manual'?'人工记录称':'合成事件显示'
+        if(w.state==='queued') {
+          summary=origin+'请求仍在发送前队列中。优先检查该队列的未完成依赖。'
+          next='复核请求与队列的绑定和唤醒条件，排查上游依赖与超时取消路径。'
+        } else if(w.state==='forwarded') {
+          summary=origin+'请求已交给下层。仅由上层未发送来解释超时，与这条记录冲突。'
+          next='检查下层操作和完成回调，同时保留上层改变时序的可能。'
+        } else {
+          summary+=' '+w.basis
+          next='补充同一事件的在途记录，或在下轮复测中保留请求交接时间线。'
+        }
+      }
+      const rows=[...(p?.layers??[])].sort((a,b)=>Number(b.current)-Number(a.current))
+      for(const layer of [...rows,...p?.devices??[]]){
+        const m=resolveModule(s,layer.moduleId)
+        if(!m) continue
+        const isInIRP=rows.includes(layer)
+        const held=w?.state==='queued'&&w.owner&&folded(w.owner)===folded(m.name)
+        const why=held?'发送前队列记录与本机受阻请求相符。':isInIRP&&layer.current?'当前 IRP 栈位置关联该模块的设备。':
+          isInIRP?'该设备出现在此请求的栈位置。':'设备栈包含该模块，请求是否经过该层仍待核实。'
+        add(m,{role:isSystemPath(m.name)?'observer':isInIRP?'request':'participant',
+          level:held||isInIRP&&layer.current?'linked':'limited',reason:why,
+          against:w?.state==='forwarded'&&w.owner&&folded(m.name)===folded(w.owner)?'交接记录反驳了请求留在本层的解释。':'栈位置不能说明谁应完成请求，调用方也可能正在等待下层。',
+          next,refs:unique([s.power?.ref,held||w?.state==='forwarded'?s.waits?.ref:null])})
+      }
+    } else if(sub===4) {
+      location=displayAddress(base.value.args[2])
+      summary='第 3 参数指向持有 PnP 锁的线程，需检查这条线程的等待对象。'
+      if(p?.blockedThread) level='linked'
+      if(!p?.threadId||!s.stacks.some(st=>st.value.threadId===p.threadId)) gaps.push('尚未取得可核验的持锁线程栈')
+      next='检查持有 PnP 锁的线程，核对阻塞依赖，不按 IRP 超时解释。'
+    } else gaps.push('此电源子类型不适用阻塞 IRP 或 PnP 锁规则')
+    if(!p?.triageVerified&&(sub===3||sub===4)) gaps.push('电源诊断结构未被核实，可能受符号或页面覆盖限制')
+  } else if(faultFamily(code)) {
+    const f=s.fault?.value
+    if(s.fault) refs.push(s.fault.ref)
+    const m=resolveModule(s,f?.moduleId)
+    const contradiction=f?.exceptionRecord==='mismatch'||f?.contextIP==='mismatch'
+    const corroborated=exceptionFamily(code)&&f?.contextIP==='match'&&f.exceptionRecord==='match'
+    const uniqueIP=f?.mapping==='unique'&&!!m&&BigInt(f.ip)>=BigInt(m.base)&&BigInt(f.ip)<BigInt(m.end)
+    const symbol=!!m&&m.symbolState==='matched'?f?.symbol:''
+    location=uniqueIP&&m?(symbol||m.name+(f?.rva?' + '+displayAddress(f.rva):'')):displayAddress(f?.ip)
+    if(contradiction) {
+      level='conflict'
+      summary='停止参数、异常记录或保存的指令地址互相矛盾。暂缓归属判断。'
+      gaps.push('现场记录不一致，需要分别核对异常和上下文')
+    } else if(uniqueIP&&m) {
+      level=corroborated?'direct':'linked'
+      const access=f?.access?({read:'读',write:'写',execute:'执行'}[f.access]+'访问，'):''
+      summary=access+'参数中的指令地址落在 '+m.name+' 的加载范围内。'+(corroborated?'上下文和异常记录均相符。':'仍需独立核实故障前的调用路径。')
+    } else gaps.push('指令地址没有唯一、完整的模块范围匹配')
+    next=exceptionFamily(code)?'检查异常上下文栈、指令操作数和对象生存期，排除更早的内存破坏。':'核查访问对象的来源、上下文和此前的释放路径。'
+    if(exceptionFamily(code)&&!corroborated&&!contradiction) gaps.push('异常记录和上下文尚未全部印证该地址')
+    if(uniqueIP&&m) add(m,{role:contradiction?'possibleVictim':isSystemPath(m.name)?'observer':'site',level,
+      reason:contradiction?'参数地址在模块范围内，但保存的现场互相冲突。':'故障指令地址唯一映射到此模块。'+(corroborated?'另有两项现场核验。':''),
+      against:'发生异常的代码可能使用了上游传入的坏对象，现场位置不能证明损坏来源。',next,refs:[...refs]})
+  } else if(code===0x124) {
+    summary='WHEA 捕获了错误，栈中的上报路径无法定位故障部件。'
+    next='结合第 2 参数所指的错误记录和同机硬件事件日志定位错误源。'
+  } else if(code===0x133) {
+    summary=Number(base.value.args[0])===0?'单次 DPC 或 ISR 执行超过允许时间。':'需要区分累计高 IRQL 停留和单次超时。'
+    next='结合各处理器调用栈和下一轮时序跟踪，避免仅凭超时采样点归责。'
+  }
+  const preferred=s.power?.value.threadId??'exception'
+  const stacks=[...s.stacks].sort((a,b)=>Number(b.value.threadId===preferred)-Number(a.value.threadId===preferred))
+  for(const stack of stacks) {
+    const thread=stack.value.threadId
+    if(!['exception','current',preferred].includes(thread))continue
+    if(stack.value.truncated)gaps.push('调用栈只覆盖已读部分，尾部未完整展开')
+    for(const frame of stack.value.frames){
+      if(frame.mapping!=='unique'||candidates.length>=10) continue
+      const m=resolveModule(s,frame.moduleId)
+      add(m,{role:m&&isSystemPath(m.name)?'observer':'participant',level:'limited',
+        reason:(thread==='exception'?'异常现场':thread==='current'?'当前线程':'持锁线程')+'栈的第 '+frame.index+' 帧在此模块内。',
+        against:'栈帧仅表示调用路径的一部分，不能单独作为责任证据。',
+        next:'查清该帧与故障对象、请求或等待条件之间是否有直接联系。',refs:[stack.ref]})
+    }
+  }
+  const ranks={direct:0,linked:1,conflict:2,limited:3}
+  candidates.sort((a,b)=>ranks[a.level]-ranks[b.level]||Number(a.role==='observer')-Number(b.role==='observer'))
+  const lead=candidates[0]
+  if(lead) {
+    const limit=uncertainty(resolveModule(s,lead.moduleId))
+    if(limit)gaps.push(limit)
+    refs.push(...lead.refs)
+  } else gaps.push('当前没有可指名的模块证据')
+  if(s.moduleCoverage!=='complete') gaps.push('模块清单覆盖不全')
+  if(s.error)gaps.unshift(s.error)
+  return {target:s.id,code:id,name,headline:explanation(s),summary,location,level,candidates,gaps:unique(gaps),next,refs:unique(refs)}
+}
+
+export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
+  const left=findings.find(f=>f.target===a.id)!,right=findings.find(f=>f.target===b.id)!
+  const refs=unique([a.open?.ref,b.open?.ref,a.power?.ref,b.power?.ref,a.fault?.ref,b.fault?.ref,a.waits?.ref,b.waits?.ref])
+  const pair:Pair={left:a.id,right:b.id,kind:'unknown',reason:'可比较的故障事实不足。',common:[],conflicts:[],missing:[],refs,
+    next:'保留为两个样本，补齐现场和复现条件。'}
+  if (a.file.sha256&&a.file.sha256===b.file.sha256&&a.file.bytes===b.file.bytes&&a.actions.hash&&b.actions.hash) {
+    pair.refs=[a.actions.hash,b.actions.hash]
+    return {...pair,kind:'duplicate',reason:'文件长度与完整 SHA-256 均一致。',next:'只记一次独立故障，保留两份原件及来源。'}
+  }
+  if(!a.open||!b.open){pair.missing.push('至少一个样本没有可读的停止参数');return pair}
+  const code=a.open.value.code
+  const sameCode=code===b.open.value.code||exceptionFamily(code)&&exceptionFamily(b.open.value.code)
+  if(sameCode) pair.common.push(left.code===right.code?left.code:'系统线程异常系列')
+  else pair.conflicts.push(left.code+' 与 '+right.code+' 的停止机制不同，仍可能有共同上游')
+  const overlap=left.candidates.filter(c=>c.role!=='observer'&&right.candidates.some(r=>folded(r.name)===folded(c.name)))
+  for(const c of overlap.slice(0,3)) {
+    const other=right.candidates.find(r=>folded(r.name)===folded(c.name))!
+    pair.common.push('路径中均有 '+c.name)
+    pair.refs=unique([...pair.refs,...c.refs,...other.refs])
+    if(c.version&&other.version&&c.version!==other.version) pair.conflicts.push(c.name+' 版本不同，不足以判断修复成败')
+  }
+  if([left.level,right.level].includes('conflict')){
+    pair.conflicts.push('至少一份异常现场自身存在冲突')
+    return {...pair,reason:'先解决单份现场的矛盾，再比较归属。'}
+  }
+  if(!sameCode) return {...pair,reason:overlap.length?'不同停止码只有共同参与模块，缺少共同机制证据。':'停止机制不同，缺少能联系两个现场的直接证据。'}
+  if(code===0x9f) {
+    if(subtype(a)!==subtype(b))return {...pair,reason:'电源故障的参数子型不同，不能仅因停止码相同而合并。'}
+    if(subtype(a)!==3)return {...pair,reason:'同为电源故障，缺少可以对齐的等待依赖。'}
+    const x=a.waits?.value, y=b.waits?.value
+    const aa=a.power?.value, bb=b.power?.value
+    if(!aa?.irp||!bb?.irp||!aa.layers.length||!bb.layers.length){
+      pair.missing.push('没有两边可核对的 IRP 栈记录')
+      return pair
+    }
+    pair.common.push('均为阻塞电源 IRP')
+    const compareAt='核对两台设备各自请求的发送前队列和下层交接记录。'
+    if(x?.state==='unknown'||y?.state==='unknown') {
+      pair.missing.push(...[a,b].filter(s=>s.waits?.value.state==='unknown').map(s=>s.id+' 缺少交接区间'))
+      return {...pair,reason:'交接记录存在缺口。未观察到交接不能证明请求仍留在队列。',next:'保持关联，补抓完整交接区间。'}
+    }
+    if(x&&y&&x.phase&&x.phase===y.phase&&overlap.length) {
+      const prefix=x.origin==='manual'||y.origin==='manual'?'根据待复核的人工标注，':''
+      if(x.state!==y.state) {
+        pair.conflicts.push((x.state==='queued'?a.id:b.id)+' 在发送前等待，'+(x.state==='forwarded'?a.id:b.id)+' 已交给下层')
+        return {...pair,kind:'separate',reason:prefix+'同一阶段观察到不同的交接状态，反驳“都停在发送前”的解释。',
+          next:'分开复现两条等待路径，仍需排查共同的上游时序。'}
+      }
+      if(x.state==='queued'&&y.state==='queued'&&x.owner&&y.owner&&folded(x.owner)===folded(y.owner)&&overlap.some(c=>folded(c.name)===folded(x.owner!))){
+        pair.common.push('同一操作阶段的发送前队列依赖')
+        return {...pair,kind:'joint',reason:prefix+'各自的请求都关联到相同过滤层的发送前队列，等待条件相符。',
+          next:'优先合查，分别验证队列唤醒条件和修复后表现，暂不合并缺陷。'}
+      }
+    }
+    if(x&&y&&x.phase!==y.phase) pair.missing.push('两份交接记录的操作阶段尚未对齐')
+    if(!x||!y)pair.missing.push('仍需逐机核实请求交接状态')
+    return {...pair,kind:overlap.length?'similar':'unknown',reason:overlap.length?'受阻请求与参与路径相似，不能据此推断同一阻塞方。':'同一超时子型，缺少共同的请求路径。',next:compareAt}
+  }
+  if(faultFamily(code)){
+    const x=a.fault?.value, y=b.fault?.value
+    const m=resolveModule(a,x?.moduleId), n=resolveModule(b,y?.moduleId)
+    if(!x||!y||!m||!n||x.mapping!=='unique'||y.mapping!=='unique') { pair.missing.push('存在未唯一映射的指令地址'); return pair }
+    const sameBin=!!m.timestamp&&m.timestamp===n.timestamp&&m.size===n.size&&(!m.checksum||!n.checksum||m.checksum===n.checksum)&&(!m.pdbKey||!n.pdbKey||m.pdbKey===n.pdbKey)
+    const sameSite=!!x.rva&&x.rva===y.rva&&sameBin&&folded(m.name)===folded(n.name)
+    if(sameSite&&(!x.access||!y.access||x.access===y.access)&&(!exceptionFamily(code)||Number(BigInt(a.open.value.args[0]!)&0xffffffffn)===Number(BigInt(b.open.value.args[0]!)&0xffffffffn))){
+      pair.common.push('模块映像标识相近，故障 RVA 一致')
+      return {...pair,kind:'similar',reason:'故障位置相符。相同的访问点可能接收多种来源的异常对象。',next:'比较异常对象来源和上一层调用者，按相同复现条件交叉验证。'}
+    }
+    pair.missing.push('缺少相同映像与可对齐的故障偏移')
+  }
+  return {...pair,reason:'停止码或参与路径相似，不能单凭共现判断为重复缺陷。'}
+}
+
+export function revise(file:CaseFile,trigger:string,extra:string[]=[]):Judgment {
+  const prev=current(file)
+  const findings=file.samples.map(describe)
+  const pairs=file.samples.flatMap((s,i)=>file.samples.slice(i+1).map(t=>compare(s,t,findings)))
+  const changes:string[]=[...extra]
+  for(const row of pairs) {
+    const old=prev?.pairs.find(p=>p.left===row.left&&p.right===row.right)
+    if(old?.kind!==row.kind)changes.push(row.left+' / '+row.right+' · '+(old?pairNames[old.kind]+' → ':'')+pairNames[row.kind])
+    else if(old.reason!==row.reason)changes.push(row.left+' / '+row.right+' · '+row.reason)
+  }
+  for(const row of findings) {
+    const old=prev?.findings.find(f=>f.target===row.target)
+    if(!old)changes.push(row.target+' · '+row.code+' '+row.headline)
+    else if(old.summary!==row.summary||old.level!==row.level)changes.push(row.target+' · '+row.summary)
+    else if(old.location!==row.location)changes.push(row.target+' · 位置更新为 '+row.location)
+    else if(old.next!==row.next||old.gaps.join()!==row.gaps.join())changes.push(row.target+' · 待核实事项已更新')
+  }
+  if(prev&&!changes.length&&JSON.stringify([findings,pairs])===JSON.stringify([prev.findings,prev.pairs]))return prev
+  if(!changes.length)changes.push('更新了依据，现有判断保持不变')
+  const result={version:(prev?.version??0)+1,at:new Date().toISOString(),trigger,changes,findings,pairs}
+  file.judgments.push(result)
+  return result
+}

@@ -27,7 +27,7 @@ const shapes: Record<NativeOp,z.ZodType> = {
   modules: z.looseObject({...page,modules:z.array(moduleShape).max(1024),missing:z.array(count),loaded:count,unloaded:count}),
   fault: z.looseObject(location),
   stack: z.looseObject({threadId:text,frames:z.array(z.looseObject({...location,index:count,stack:addr,returnAddress:addr})).max(256),truncated:z.boolean(),contextRestored:z.boolean()}),
-  threads: z.looseObject({...page,scope:z.enum(['process_list','current_only','unavailable']),threads:z.array(z.looseObject({id:text,address:addr,current:z.boolean()})).max(512)}),
+  threads: z.looseObject({...page,scope:z.enum(['process_list','current_only','known_only','unavailable']),threads:z.array(z.looseObject({id:text,address:addr,current:z.boolean()})).max(512)}),
   power: z.looseObject({subtype:count,layers:z.array(layer),devices:z.array(layer)}),
   lookup: z.looseObject({moduleId:text,kind:z.enum(['export','type','field','symbol']),name:text}),
   reload: z.looseObject({ module:moduleShape,symbolPath:text })

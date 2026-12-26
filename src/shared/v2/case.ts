@@ -1,0 +1,295 @@
+import type { NativeFault, NativeLookup, NativeModule, NativeOpen, NativePower, NativeStack, NativeThreads } from './native'
+import type { ModelReceipt, ModelRequestPreview } from './model'
+
+export const targets = ['A','B','C'] as const
+export type Target = typeof targets[number]
+export type Scope = Target | 'all'
+export type EvidenceSource = 'dbgeng' | 'replay' | 'manual' | 'file' | 'symbols' | 'model'
+export type Coverage = 'complete'|'partial'|'absent'|'failed'|'cancelled'
+export interface Evidence {
+  id:string
+  target:Scope
+  op:string
+  title:string
+  detail:string
+  at:string
+  epoch:number
+  source:EvidenceSource
+  coverage:Coverage
+  elapsedMs:number
+  bytes:number
+  digest:string
+  instance?:string
+  purpose?:string
+  replaces?:string
+}
+export interface FileInfo {
+  path:string
+  name:string
+  bytes:number
+  modified:number
+  stamp:string
+  sha256:string
+}
+export interface Measure<T> { ref:string; value:T }
+export type Disposition = 'queued'|'forwarded'|'unknown'
+export interface Waiting {
+  state:Disposition
+  phase:string
+  thread?:string
+  basis:string
+  owner?:string
+  origin:'replay'|'manual'
+}
+export type Replay = 'counterexample'|'similar'|'partial'
+export interface SymbolCheck {
+  at:string
+  moduleId:string
+  ref:string
+  before?:NativeModule
+  after?:NativeModule
+  status:string
+  detail:string
+}
+export interface Sample {
+  id:Target
+  file:FileInfo
+  epoch:number
+  status:'opening'|'ready'|'partial'|'failed'|'cancelled'
+  error?:string
+  open?:Measure<NativeOpen>
+  fault?:Measure<NativeFault>
+  modules:NativeModule[]
+  moduleRefs:Record<string,string>
+  moduleCount?:number
+  moduleCoverage?:Coverage
+  stacks:Measure<NativeStack>[]
+  power?:Measure<NativePower>
+  threads?:Measure<NativeThreads>
+  threadRefs?:Record<string,string>
+  threadInstance?:string
+  waits?:Measure<Waiting>
+  symbols:SymbolCheck[]
+  lookups:Measure<NativeLookup>[]
+  roots:string[]
+  publicSymbols:boolean
+  publicRoots?:string[]
+  // 优先级、去重只在本样本的同一符号代内生效。
+  actions:Record<string,string>
+}
+export type Role = 'site'|'request'|'participant'|'observer'|'possibleVictim'
+export type Strength = 'direct'|'linked'|'limited'|'conflict'
+export interface Candidate {
+  name:string
+  moduleId?:string
+  version?:string
+  role:Role
+  level:Strength
+  reason:string
+  against:string
+  next:string
+  refs:string[]
+}
+export interface Finding {
+  target:Target
+  code:string
+  name:string
+  headline:string
+  summary:string
+  location:string
+  level:Strength
+  candidates:Candidate[]
+  gaps:string[]
+  next:string
+  refs:string[]
+}
+export type PairKind = 'duplicate'|'similar'|'joint'|'separate'|'unknown'
+export interface Pair {
+  left:Target
+  right:Target
+  kind:PairKind
+  reason:string
+  common:string[]
+  conflicts:string[]
+  missing:string[]
+  refs:string[]
+  next:string
+}
+export interface Judgment {
+  version:number
+  at:string
+  trigger:string
+  changes:string[]
+  findings:Finding[]
+  pairs:Pair[]
+}
+export interface Hypothesis {
+  id:string
+  title:string
+  prediction:string
+  verdict:'open'|'supported'|'challenged'|'blocked'
+  support:string[]
+  against:string[]
+  next:string
+}
+export type Strategy = 'D3'|'B+'
+export type InvestigationAction = 'threads'|'stack'|'fault'|'power'|'module'|'exception'|'lookup'|'wait'
+export interface Action {
+  sample:Target
+  op:InvestigationAction
+  threadId?:string
+  moduleId?:string
+  name?:string
+  field?:string
+  kind?:NativeLookup['kind']
+  offset?:number
+}
+export interface Step {
+  sample:Scope
+  title:string
+  purpose:string
+  outcome:string
+  source:'existing'|'new'|'model'|'denied'|'replay'
+  refs:string[]
+  ms:number
+  action?:Action
+}
+export interface Turn {
+  id:string
+  at:string
+  goal:string
+  scope:Scope
+  method:'local'|'model'
+  strategy:Strategy
+  startVersion:number
+  endVersion:number
+  hypotheses:Hypothesis[]
+  steps:Step[]
+  answer:string
+  refs:string[]
+  stop:string
+  modelName?:string
+  calls:number
+  actions:number
+  elapsedMs:number
+  modelNote?:string
+  modelRefs?:string[]
+  plan?:string[]
+  bytes?:number
+}
+export interface Experiment {
+  id:string
+  at:string
+  build:string
+  scene:string
+  runs:number
+  outcome:'pass'|'crash'|'notReached'|'missing'
+  note:string
+  target:Scope
+  ref:string
+}
+export interface ManualEntry {
+  sample:Target
+  title:string
+  text:string
+  state?:Disposition
+  phase?:string
+}
+export interface Grant {
+  configId:string
+  provider:string
+  endpoint:string
+  model:string
+  scope:Target[]
+  fields:GrantFields
+  created:string
+  expires:string
+  remaining:number
+  byteBalance:number
+  pause:boolean
+}
+export type GrantFields = { names:boolean; versions:boolean; question:boolean }
+export type GrantInput = { fields:GrantFields; requests:number; bytes:number; pause:boolean }
+export interface SendRecord {
+  ref:string
+  request:Omit<ModelRequestPreview,'body'>
+  receipt?:ModelReceipt
+  status:'sending'|'unknown'|'completed'|'failed'|'cancelled'
+  sentAt:string
+}
+export interface CaseFile {
+  schema:2
+  id:string
+  title:string
+  created:string
+  updated:string
+  samples:Sample[]
+  evidence:Evidence[]
+  judgments:Judgment[]
+  turns:Turn[]
+  experiments:Experiment[]
+  replay?:Replay
+  grant?:Grant
+  sends:SendRecord[]
+  notices:string[]
+}
+export interface IndexRow {
+  id:string
+  title:string
+  updated:string
+  replay?:Replay
+  codes:string[]
+  count:number
+  version:number
+  summary:string
+}
+export interface Activity {
+  label:string
+  target:Scope
+  at:string
+  done?:number
+  total?:number
+}
+export interface PermissionPreview {
+  id:string
+  kind:'model'|'pdb'|'image'
+  title:string
+  detail:string
+  payload:string
+  destination:string
+  budget?:string
+}
+export interface Snapshot {
+  file:CaseFile|null
+  history:IndexRow[]
+  locked:number
+  temporary:boolean
+  task?:Activity
+  preview?:PermissionPreview
+  draft?:Turn
+  error?:string
+  engine:boolean
+  dia:boolean
+}
+export const pairNames:Record<PairKind,string> = { duplicate:'文件完全重复', similar:'异常特征相似',joint:'疑似共同机制',separate:'存在反例 · 分查',unknown:'证据不足' }
+export const strengthNames:Record<Strength,string> = {direct:'现场已核',linked:'关联线索',limited:'证据有限',conflict:'记录冲突'}
+export const roleNames:Record<Role,string> = {site:'故障位置',request:'请求经过',participant:'栈内参与',observer:'系统路径',possibleVictim:'可能受影响'}
+export const coverageNames:Record<Coverage,string> = {complete:'范围完整',partial:'部分可读',absent:'未保存',failed:'失败',cancelled:'中断'}
+export const symbolNames:Record<NativeModule['symbolState'],string> = {
+  not_attempted:'未尝试',deferred:'延迟加载',not_found:'未找到',mismatch:'标识不符',exports:'仅导出',
+  matched:'已匹配',unverified:'未独立核实',error:'加载失败',unloaded:'已卸载'
+}
+export const actionNames:Record<InvestigationAction,string> = {
+  threads:'枚举线程',stack:'读取线程栈',fault:'核验异常现场',power:'追查电源请求',
+  module:'核对模块',exception:'展开异常上下文',lookup:'查询符号',wait:'查找队列与交接记录'
+}
+export const current = (file:CaseFile) => file.judgments.at(-1)
+export const stopCode = (n:number) => '0x'+n.toString(16).toUpperCase()
+export const displayAddress = (value?:string) => value ? value.replace(/^0x0+(?=[0-9a-f])/i,'0x') : '—'
+export const unique = (xs:(string|undefined|null)[]) => [...new Set(xs.filter((x):x is string=>!!x))]
+export const sourceNames:Record<EvidenceSource,string> = {dbgeng:'DbgEng',replay:'合成回放',manual:'人工补充',file:'文件核验',symbols:'符号核验',model:'发送记录'}
+export function formatSize(n:number) {
+  if (!n) return '0 B'
+  const i = Math.max(0,Math.min(4,Math.floor(Math.log(n)/Math.log(1024))))
+  return (n/(1024**i)).toFixed(i>0?1:0)+' '+['B','KB','MB','GB','TB'][i]
+}
