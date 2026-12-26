@@ -142,6 +142,7 @@ export async function versions(native: boolean) {
       'agent',
       'bridge',
       'collector',
+      'reload-dependencies',
       'files',
       'journal',
       'judgment',
@@ -159,7 +160,7 @@ export async function versions(native: boolean) {
       'models/protocol',
       'models/error'
     ].map((n) => 'src/main/v2/' + n + '.ts'),
-    ...['case', 'handoff', 'operation', 'scene', 'model', 'native'].map((n) => 'src/shared/v2/' + n + '.ts')
+    ...['case', 'handoff', 'operation', 'scene', 'model', 'native', 'lab', 'stack', 'symbols'].map((n) => 'src/shared/v2/' + n + '.ts')
   ]
   const runtime: Record<string, string> = {}
   if (native) {

@@ -6,6 +6,7 @@ import { filePath, hashFile, localDirectory, verifyStamp } from './files'
 import { Journal, requireSample } from './journal'
 import { contextFamily, faultFamily, revise, subtype } from './judgment'
 import { exerciseOpen, exerciseRead, exerciseWait } from './replay'
+import { lookupWindow, reloadDependencies } from './reload-dependencies'
 import { bindHandoff, requestSites } from '../../shared/v2/handoff'
 import { accessStatus, canFaultDetails, canPowerDetails, mappedModule, nullExecution, pdoCheck,
   powerThreadVerified, targetLabel, threadLabel } from '../../shared/v2/operation'
@@ -791,9 +792,11 @@ export class Collector {
     const previousWaits=s.waits
     const refs=s.moduleRefs
     const changes:string[]=[]
-    const selection=[...new Set(ids)]
+    const requested=new Set(ids)
+    // 撤权和历史视图恢复只服从本次明确给出的范围。绝不沿用原目录或打开旧 PDB 路径。
+    const dependencies=permissionsChanged?undefined:reloadDependencies(s)
     const earlier=s.open.value.code
-    if(selection.some(id=>!old.get(id)?.loaded))throw new Error('只能重新加载已核实且处于加载状态的模块')
+    for(const id of requested)if(!old.get(id)?.loaded)throw new Error('只能重新加载已核实且处于加载状态的模块')
     this.clear(s)
     // connect 使用原有元数据核对全部停止参数、构建和模块数量，必须由新进程返回新的打开记录。
     s.open=original
@@ -815,15 +818,26 @@ export class Collector {
         (before.pdbGuid!==fresh.pdbGuid||before.pdbAge!==fresh.pdbAge))
         throw new Error('重载后的模块映像或预期 PDB 身份发生变化')
     }
+    // 新会话中有些模块会自动命中，有些在第一次展开之前仍处于延迟状态。
+    // 仅补载未匹配的依赖，防止栈上没有该映像时丢失已核实的故障位置或 IRP 类型。
+    const selection=[...requested]
+    for(const id of dependencies?.keys()??[]){
+      if(!requested.has(id)&&current.get(id)?.symbolState!=='matched')selection.push(id)
+    }
     for(const [i,id] of selection.entries()){
       const before=old.get(id)!
       const m=s.modules.find(m=>m.id===id)
       if(!m||!sameImage(before,m)) throw new Error('模块映像身份发生变化，停止本次重载')
-      this.progress(s.id,'加载 '+m.name,i,selection.length)
-      const {item,result}=await this.read(s,{op:'reload',moduleId:id},'reload','重载 '+m.name,signal,reason,refs[id])
+      const explicit=requested.has(id)
+      const labelPrefix=explicit?'重载 ':'恢复依赖符号 · '
+      this.progress(s.id,labelPrefix+m.name,i,selection.length)
+      const purpose=explicit?reason:'新会话尚未匹配此前核实的现场或查询依赖，使用本次授权目录重新验证'
+      const {item,result}=await this.read(s,{op:'reload',moduleId:id},'reload',labelPrefix+m.name,signal,purpose,refs[id])
       if(!result?.ok)throw new Error(item.detail)
       const after=s.modules.find(mod=>mod.id===id)
-      if(!permissionsChanged&&before.symbolState==='matched'&&after?.symbolState!=='matched')
+      // 可选的历史查询没有恢复时保留新证据并标记部分完成。核心依赖丢失则由外层原子回滚。
+      if(!permissionsChanged&&before.symbolState==='matched'&&after?.symbolState!=='matched'&&
+        (explicit||dependencies?.get(id)==='scene'))
         throw new Error(m.name+' 未能恢复先前已匹配的符号')
       const label=after?symbolNames[after.symbolState]:'未知'
       s.symbols.push({at:item.at,moduleId:id,ref:item.id,before,after,status:label,detail:item.detail})
@@ -839,7 +853,7 @@ export class Collector {
     if(faultDetails&&canFaultDetails(s))await recheck({sample:s.id,op:'faultDetails'})
     if(previousThread)await recheck({sample:s.id,op:'threads'})
     const keys=new Set<string>()
-    for(const entry of lookup.slice(-16).reverse()){
+    for(const entry of lookup.slice(-lookupWindow).reverse()){
       const {moduleId,kind,name,field}=entry.value
       const action:Action={sample:s.id,op:'lookup',moduleId,kind,name,field}
       const key=actionKey(action)

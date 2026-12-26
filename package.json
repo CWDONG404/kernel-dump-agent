@@ -21,7 +21,7 @@
     "eval:lab": "node --import tsx scripts/eval-lab.ts",
     "test:legacy": "electron-vite build --config electron.legacy.config.ts && node scripts/smoke-ui.mjs",
     "test:engine": "node scripts/v2-native-smoke.mjs && node --import tsx scripts/test-v2-collector.mjs && node --import tsx --test tests/v2-lab.integration.ts tests/v2-cli.integration.ts",
-    "test:public-cache": "node scripts/v2-native-smoke.mjs --public-cache && node scripts/v2-operations.mjs --public-cache",
+    "test:public-cache": "node scripts/v2-native-smoke.mjs --public-cache && node scripts/v2-operations.mjs --public-cache && node scripts/v2-reload.mjs",
     "test:operations": "node scripts/v2-operations.mjs",
     "test:report": "node scripts/v2-report-standalone.mjs",
     "test:restore": "pwsh.exe -NoProfile -File scripts/test-restore-dbgeng.ps1",
