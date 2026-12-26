@@ -315,6 +315,9 @@ kbd {
     transform: rotate(360deg);
   }
 }
+.toast-dismiss { min-width:0; text-align:left; white-space:pre-wrap;overflow-wrap:anywhere; }
+.toast-dismiss svg { flex:none; }
+.toast .ref {flex:none;align-self:center}
 .collapsed .sidebar .recent-item, .collapsed.start .nav-heading {
   display:none;
 }

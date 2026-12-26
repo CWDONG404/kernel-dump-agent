@@ -22,6 +22,8 @@ import {
   Target as TargetIcon
 } from 'lucide-react'
 import { compareHandoff, handoff } from '../../shared/v2/handoff'
+import { framePosition, idDisplay, stackChoice, threadMatches } from '../../shared/v2/stack'
+import { threadLabel } from '../../shared/v2/operation'
 import { RequestLayer, AccessFacts, PowerFacts, operationFacts } from './Operation'
 import { argumentLabels } from '../../shared/bugcheck'
 import {
@@ -459,15 +461,14 @@ function Scene({ s }: { s: Sample }) {
   )
 }
 export function StackView({ s }: { s: Sample }) {
-  const { send, busy, modal, raw } = useCase()
+  const { send, busy, modal, raw, file } = useCase()
   const [id, setId] = useState('')
-  const selected =
-    s.stacks.find((v) => v.value.threadId === id) ??
-    s.stacks.find((v) => v.value.threadId === 'exception') ??
-    s.stacks[0]
+  const [filter, search] = useState('')
+  const [showAddresses, addresses] = useState(false)
+  const { selected, labels, missing } = stackChoice(s, id)
+  const source = file.evidence.find((e) => e.id === selected?.ref)
   const pages = s.threads?.value
-  const labels = (thread: string) =>
-    thread === 'exception' ? '异常上下文' : thread === 'current' ? '当前线程' : thread
+  const threads = pages?.threads.filter((t) => threadMatches(t, filter))
   const [limit, setLimit] = useState(12)
   const classes =
     pages?.scope === 'current_only'
@@ -488,48 +489,75 @@ export function StackView({ s }: { s: Sample }) {
         </Button>
       }
     >
+      {missing && <Note tone="attention">未取得{missing}的可用栈帧。其他调用栈不能代替这一现场。</Note>}
       {selected ? (
         <>
           <div className="inline wrap stack-picker">
             <div className="segmented">
-              {s.stacks.map((st) => (
-                <button
-                  key={st.ref}
-                  className={selected.ref === st.ref ? 'selected' : ''}
-                  onClick={() => {
-                    setId(st.value.threadId)
-                    setLimit(12)
-                  }}
-                >
-                  {labels(st.value.threadId)}
-                </button>
-              ))}
+              {s.stacks
+                .filter((st) => st.value.frames.length)
+                .map((st) => (
+                  <button
+                    key={st.ref}
+                    className={selected.ref === st.ref ? 'selected' : ''}
+                    onClick={() => {
+                      setId(st.ref)
+                      setLimit(12)
+                    }}
+                  >
+                    {labels(st.value.threadId)}
+                  </button>
+                ))}
             </div>
             <Refs ids={[selected.ref]} />
+            <div className="grow" />
+            <button className="link" aria-pressed={showAddresses} onClick={() => addresses(!showAddresses)}>
+              {showAddresses ? '收起栈指针' : '栈指针与返回地址'}
+            </button>
           </div>
           <div className="stack-frame-list">
-            {selected.value.frames.slice(0, limit).map((f) => (
-              <button
-                className="stack-frame"
-                key={f.index}
-                title={f.module ?? f.ip}
-                onClick={() => (f.moduleId ? modal('module', f.moduleId, s.id) : raw(selected.ref))}
-              >
-                <span>{f.index.toString(16).padStart(2, '0')}</span>
-                <span className="mono">{displayAddress(f.ip)}</span>
-                <strong className="mono">
-                  {f.symbol ?? (f.module ? f.module + ' + ' + displayAddress(f.rva) : '未映射')}
-                </strong>
-                <ArrowUpRight size={13} />
-              </button>
-            ))}
+            {selected.value.frames.slice(0, limit).map((f) => {
+              const position = framePosition(s, f)
+              return (
+                <button
+                  className="stack-frame"
+                  key={f.index}
+                  title={position.relative ?? f.ip}
+                  onClick={() =>
+                    position.moduleId ? modal('module', position.moduleId, s.id) : raw(selected.ref)
+                  }
+                >
+                  <span>{f.index.toString(16).padStart(2, '0')}</span>
+                  <span className="mono">{displayAddress(f.ip)}</span>
+                  <strong className="mono">
+                    {position.label}
+                    {position.note && <small>{position.note}</small>}
+                  </strong>
+                  <ArrowUpRight size={13} />
+                  {showAddresses && (
+                    <span className="stack-addresses">
+                      SP {displayAddress(f.stack)}　　 返回地址 {displayAddress(f.returnAddress)}
+                    </span>
+                  )}
+                </button>
+              )
+            })}
             {selected.value.frames.length > limit && (
               <Button size="sm" kind="ghost" onClick={() => setLimit(limit + 32)}>
                 展开后续帧
               </Button>
             )}
-            {(selected.value.truncated || selected.value.frames.length === 1) && (
-              <small>展开不完整，仍可能有其他调用者。</small>
+            {(selected.value.truncated ||
+              source?.coverage !== 'complete' ||
+              selected.value.frames.length === 1) && (
+              <small>
+                {selected.value.truncated
+                  ? '调用栈已截断。'
+                  : selected.value.frames.length === 1
+                    ? '仅取得一帧。'
+                    : '调用栈仅部分可读。'}
+                仍可能有其他调用者。
+              </small>
             )}
           </div>
         </>
@@ -542,6 +570,15 @@ export function StackView({ s }: { s: Sample }) {
             <b>{classes}</b>
             <Refs ids={[s.threads!.ref]} />
             <div className="grow" />
+            {pages.threads.length > 0 && (
+              <input
+                type="search"
+                aria-label="筛选已读线程"
+                placeholder="对象地址或 pid:4"
+                value={filter}
+                onChange={(e) => search(e.target.value)}
+              />
+            )}
             {pages.nextOffset !== null && (
               <Button size="sm" disabled={busy || !!s.symbolSnapshot} onClick={() => query(pages.nextOffset!)}>
                 下一页
@@ -549,18 +586,32 @@ export function StackView({ s }: { s: Sample }) {
             )}
           </div>
           <div className="thread-scroll scroll">
-            {pages.threads.map((t) => (
+            {threads?.map((t) => (
               <div key={t.id} className="thread-row">
-                <b className="mono">{t.id}</b>
-                <span className="mono">{displayAddress(t.address)}</span>
+                <button
+                  className="link mono"
+                  title="查看该线程所在的原始页"
+                  onClick={() => raw(s.threadRefs?.[t.id] ?? s.threads!.ref)}
+                >
+                  {t.id}
+                </button>
+                <div>
+                  <span className="mono">{displayAddress(t.address)}</span>
+                  {t.process && (
+                    <small title="进程对象" className="mono">
+                      进程 {displayAddress(t.process)}
+                    </small>
+                  )}
+                  {(t.pid || t.tid) && (
+                    <small className="mono">
+                      PID {idDisplay(t.pid)} · TID {idDisplay(t.tid)}
+                    </small>
+                  )}
+                </div>
                 <span>
-                  {t.current
-                    ? '当前线程'
-                    : t.state === 5
-                      ? '等待中'
-                      : t.state === undefined
-                        ? '未知'
-                        : '状态 ' + t.state}
+                  {t.id === s.power?.value.threadId ? labels(t.id).split(' · ')[0] + ' · ' : ''}
+                  {t.current ? '当前 · ' : ''}
+                  {threadLabel(t.state, t.waitReason) ?? '状态未知'}
                 </span>
                 <Button
                   size="xs"
@@ -568,13 +619,17 @@ export function StackView({ s }: { s: Sample }) {
                   disabled={busy || !!s.symbolSnapshot}
                   onClick={async () => {
                     const r = await send({ op: 'tool', action: { sample: s.id, op: 'stack', threadId: t.id } })
-                    if (r.ok) setId(t.id)
+                    if (r.ok && r.ref) {
+                      setId(r.ref)
+                      setLimit(12)
+                    }
                   }}
                 >
                   取栈 <ChevronRight size={13} />
                 </Button>
               </div>
             ))}
+            {!!filter && !threads?.length && <small>当前已读页中无匹配的线程。</small>}
           </div>
         </div>
       )}
@@ -641,7 +696,7 @@ function SingleOverview({ row, s }: { row: Finding; s: Sample }) {
       <Block title="故障现场" icon={Cpu} tail={<Refs ids={[s.open.ref]} />}>
         <Scene s={s} />
       </Block>
-      <StackView s={s} key={s.id} />
+      <StackView s={s} key={s.id + ':' + s.epoch} />
       {row.gaps.length > 0 && (
         <Block
           title="尚未确定"

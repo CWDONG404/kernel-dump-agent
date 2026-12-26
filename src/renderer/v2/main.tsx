@@ -28,7 +28,16 @@ import {
   Sun,
   X
 } from 'lucide-react'
-import { askTargets, current, stopCode, type Scope, type AskScope, type Snapshot } from '../../shared/v2/case'
+import {
+  askTargets,
+  coverageNames,
+  current,
+  stopCode,
+  type Scope,
+  type AskScope,
+  type Snapshot,
+  type Sample
+} from '../../shared/v2/case'
 import type { CommandResult, Request } from '../../shared/v2/desktop'
 import type { ModelSettings } from '../../shared/v2/model'
 import {
@@ -271,7 +280,7 @@ function Sidebar() {
     </nav>
   )
 }
-function collectionState(s: import('../../shared/v2/case').Sample) {
+function collectionState(s: Sample) {
   if (s.symbolSnapshot) return '仅历史证据，需重载符号'
   return {
     ready: '初查范围完整',
@@ -491,7 +500,7 @@ function Workbench() {
   const [settings, setSettings] = useState<ModelSettings>()
   const [drag, setDrag] = useState(false)
   const [size, resize] = useState(Number(readOption('dock')) || 0)
-  const [message, setMessage] = useState<{ text: string; tone: Tone }>()
+  const [message, setMessage] = useState<{ text: string; tone: Tone; ref?: string; caseId?: string }>()
   const [dropFiles, setDropFiles] = useState<File[]>()
   const width = useWidth()
   const file = state?.file
@@ -535,7 +544,16 @@ function Workbench() {
   async function dispatch(job: Promise<CommandResult>, op?: Request['op']): Promise<CommandResult> {
     try {
       const result = await job
-      if (result.detail) toast(result.detail, result.ok ? 'ok' : 'bad')
+      if (result.coverage) {
+        const { coverage, ref, detail } = result
+        const tone = coverage === 'complete' ? 'ok' : coverage === 'failed' ? 'bad' : 'attention'
+        setMessage({
+          text: [coverageNames[coverage], detail].filter(Boolean).join(' · '),
+          tone,
+          ref,
+          caseId: file?.id
+        })
+      } else if (result.detail) toast(result.detail, result.ok ? 'ok' : 'bad')
       if (result.ok) {
         if (op && ['rename', 'open', 'demo', 'labSample', 'home', 'remove'].includes(op)) close()
       }
@@ -753,18 +771,31 @@ function Workbench() {
         {state.preview && <Consent key={state.preview.id} data={state.preview} />}
         {(error || message) && (
           <Feedback>
-            <button
-              role="status"
-              className={'toast ' + (error ? 'bad' : message?.tone)}
-              onClick={() => {
-                if (error) void send({ op: 'dismiss' })
-                setMessage(undefined)
-              }}
-            >
-              {error || message?.tone === 'bad' ? <CircleAlert size={16} /> : <Check size={16} />}
-              <span>{error || message?.text}</span>
-              <X size={14} />
-            </button>
+            <div role="status" className={'toast inline ' + (error ? 'bad' : message?.tone)}>
+              <button
+                className="toast-dismiss"
+                aria-label="关闭提示"
+                onClick={() => {
+                  if (error) void send({ op: 'dismiss' })
+                  setMessage(undefined)
+                }}
+              >
+                {error || message?.tone !== 'ok' ? <CircleAlert size={16} /> : <Check size={16} />}
+                <span>{error || message?.text}</span>
+                <X size={14} />
+              </button>
+              {!error && message?.ref && file?.id === message.caseId && !ids && !popup && (
+                <button
+                  className="ref"
+                  onClick={() => {
+                    raw(message.ref)
+                    setMessage(undefined)
+                  }}
+                >
+                  {message.ref}
+                </button>
+              )}
+            </div>
           </Feedback>
         )}
       </div>
