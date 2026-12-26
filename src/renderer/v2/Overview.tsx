@@ -1195,6 +1195,7 @@ export function Versions() {
 export function Lab() {
   const { file, modal, target, busy } = useCase()
   const entries = file.evidence.filter((e) => e.source === 'manual' && e.op === 'manual')
+  const replaced = new Map(entries.filter((e) => e.replaces).map((e) => [e.replaces, e.id]))
   return (
     <div className="scroll page-content lab">
       <div className="lab-heading">
@@ -1258,19 +1259,34 @@ export function Lab() {
           </p>
         ) : (
           <div className="trial-list">
-            {[...entries].reverse().map((e) => (
-              <div key={e.id}>
-                <div className="inline">
-                  <Badge id={e.target} />
-                  <strong>{e.title}</strong>
-                  <div className="grow" />
-                  <Refs ids={[e.id]} />
+            {[...entries].reverse().map((e) => {
+              const s = file.samples.find((item) => item.id === e.target && item.waits?.ref === e.id)
+              const live = s?.waits?.value
+              const mark = live?.origin === 'manual' && live.state !== 'unknown'
+              const newer = replaced.get(e.id)
+              return (
+                <div key={e.id}>
+                  <div className="inline">
+                    <Badge id={e.target} />
+                    <strong>{e.title}</strong>
+                    {newer ? <Hint>历史标注 · 后续见 {newer}</Hint> : mark && s ? (
+                      <Hint tone="attention">{s.symbolSnapshot ? '仅历史可见' : outcome(s)}</Hint>
+                    ) : null}
+                    <div className="grow" />
+                    {mark && s && !newer && (
+                      <Button size="sm" disabled={busy} onClick={() => modal('manual', undefined, s.id)}
+                        data-testid={'review-handoff-' + s.id}>
+                        核对或撤回
+                      </Button>
+                    )}
+                    <Refs ids={[e.id]} />
+                  </div>
+                  <small>
+                    {stamp(e.at)} · {e.detail}
+                  </small>
                 </div>
-                <small>
-                  {stamp(e.at)} · {e.detail}
-                </small>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </Block>

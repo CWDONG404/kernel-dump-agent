@@ -97,9 +97,16 @@ test('人工入口拒绝同名多实例和一驱动多层，保留仅记录原�
   assert((await manual('C', 'queued')).ok)
   assert.equal(pair(file).kind, 'joint')
   assert.match(pair(file).reason, /仍需确认/)
-  assert((await manual('C', 'unknown')).ok)
+  const latest = c.waits!.ref
+  assert.equal((await manual('C', 'unknown')).ok, false, '旧入口没有案件和原记录编号，不能撤回方向')
+  assert.equal(c.waits!.ref, latest)
+  assert((await w.request({ op: 'withdrawHandoff', caseId: file.id, sample: 'C', ref: latest })).ok)
   assert.equal(pair(file).kind, 'unknown')
   assert.equal(hypothesis(file).verdict, 'blocked')
+  assert.equal(packet(file).match.comparable, false)
+  assert.equal(packet(file).c.queue.state, 'unknown')
+  assert.equal(packet(file).c.queue.owner, undefined)
+  assert.equal(packet(file).c.queue.slot, undefined)
 })
 
 test('附加链重叠不能代替请求槽归属，操作不同也不能互作反证', async () => {

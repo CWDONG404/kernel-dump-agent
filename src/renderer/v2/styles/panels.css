@@ -285,8 +285,19 @@
   padding: 0 0 0 12px;
 }
 .model-note > span {
+  display: block;
+  font-weight: 600;
   color: var(--accent);
-  font-size: 12px;
+  font-size: 12.5px;
+}
+.model-note > small {
+  display: block;
+  color: var(--muted);
+  line-height: 1.65;
+  margin-top: 2px;
+}
+.model-note:has(.claim-review.disputed) > span {
+  color: var(--amber);
 }
 .model-note p {
   margin: 6px 0;

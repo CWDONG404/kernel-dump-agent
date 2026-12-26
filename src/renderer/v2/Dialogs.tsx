@@ -27,12 +27,11 @@ import { bindHandoff } from '../../shared/v2/handoff'
 import {
   current,
   handoffId,
-  type Disposition,
   type PermissionPreview,
   type Scope,
   type Target
 } from '../../shared/v2/case'
-import type { ReportOptions, ReportPreview, TrialInput } from '../../shared/v2/desktop'
+import type { ManualInput, ReportOptions, ReportPreview, Request, TrialInput } from '../../shared/v2/desktop'
 import {
   Button,
   Empty,
@@ -331,9 +330,27 @@ function Manual({ initial }: { initial?: Target }) {
   const s = file.samples.find((x) => x.id === id)!
   const [title, rename] = useState('WinDbg 核验记录')
   const [text, input] = useState('')
-  const [state, setState] = useState<Disposition | ''>('')
+  const [state, setState] = useState<NonNullable<ManualInput['state']> | ''>('')
   const [moduleId, setModule] = useState('')
   const [phase, setPhase] = useState('')
+  const [confirmation, setConfirmation] = useState<Extract<Request, { op: 'withdrawHandoff' }>>()
+  const [receipt, setReceipt] = useState<{ caseId: string; sample: Target; prior: string; ref: string }>()
+  const direction = s.waits?.value.state === 'queued' || s.waits?.value.state === 'forwarded' ? s.waits : undefined
+  const annotation = direction?.value.origin === 'manual' ? direction : undefined
+  const replayEvent = direction?.value.origin === 'replay'
+  const confirming = confirmation?.caseId === file.id && confirmation.sample === id && confirmation.ref === annotation?.ref
+  const withdraw = async () => {
+    if (!confirming || busy) return
+    const result = await send(confirmation)
+    setConfirmation(undefined)
+    if (result.ok && result.ref) {
+      setReceipt({ caseId: file.id, sample: id, prior: confirmation.ref, ref: result.ref })
+      // 保留用户尚未提交的原文，避免保存原文时顺带重新标注刚撤回的方向。
+      setState('')
+      setModule('')
+      setPhase('')
+    }
+  }
   const layers = s.power?.value.layers
   const modules = s.modules.filter((m) => {
     if (!layers?.some((l) => l.moduleId === m.id)) return false
@@ -345,6 +362,7 @@ function Manual({ initial }: { initial?: Target }) {
     }
   })
   const checks = windbgChecks(s.open?.value)
+  const canMark = !!s.power?.value.irp && modules.length > 0 && !s.symbolSnapshot && !replayEvent
   const submit = async () => {
     const result = await send({
       op: 'manual',
@@ -368,7 +386,7 @@ function Manual({ initial }: { initial?: Target }) {
           <Button
             icon={Check}
             kind="solid"
-            disabled={busy || !text.trim() || !title.trim() || (!!state && (!moduleId || !phase.trim()))}
+            disabled={busy || confirming || !text.trim() || !title.trim() || (!!state && (!canMark || !moduleId || !phase.trim()))}
             onClick={submit}
           >
             保存补证
@@ -380,10 +398,12 @@ function Manual({ initial }: { initial?: Target }) {
         <div className="form-pair">
           <Field label="关联样本">
             <select
-              disabled={!!text}
+              disabled={!!text || busy}
               value={id}
               onChange={(e) => {
                 pick(e.target.value as Target)
+                setConfirmation(undefined)
+                setReceipt(undefined)
                 setModule('')
                 setState('')
                 setPhase('')
@@ -400,6 +420,55 @@ function Manual({ initial }: { initial?: Target }) {
             <input maxLength={100} value={title} onChange={(e) => rename(e.target.value)} />
           </Field>
         </div>
+        {annotation && (
+          <Note tone={confirming ? 'attention' : 'info'}>
+            <div className="button-row" data-testid="manual-handoff">
+              <strong>样本 {id} · 人工标注</strong>
+              <Refs ids={[annotation.ref]} />
+              <span>{annotation.value.state === 'queued' ? '发送前仍在等待' : '已交给下层'}</span>
+              <div className="grow" />
+              {confirming ? (
+                <>
+                  <Button size="sm" disabled={busy} onClick={() => setConfirmation(undefined)}>
+                    保留标注
+                  </Button>
+                  <Button
+                    size="sm"
+                    kind="danger"
+                    aria-describedby="withdraw-explanation"
+                    data-testid="confirm-withdraw-handoff"
+                    disabled={busy}
+                    onClick={withdraw}
+                  >
+                    确认撤回
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  data-testid="withdraw-handoff"
+                  disabled={busy}
+                  onClick={() => setConfirmation({ op: 'withdrawHandoff', caseId: file.id, sample: id, ref: annotation.ref })}
+                >
+                  撤回交接标注
+                </Button>
+              )}
+            </div>
+            {confirming && (
+              <p id="withdraw-explanation" role="status">
+                当前交接方向将改为未知，重新计算判断。原始记录与历史版本保留，表单中的原文不会随本次撤回提交。
+              </p>
+            )}
+          </Note>
+        )}
+        {receipt?.caseId === file.id && receipt.sample === id && receipt.ref === s.waits?.ref && (
+          <Note tone="ok">
+            <div className="button-row" role="status" data-testid="withdrawn-handoff">
+              样本 {id} 已撤回 {receipt.prior} 的交接方向，当前方向未知。撤回记录
+              <Refs ids={[receipt.ref]} />
+            </div>
+          </Note>
+        )}
         {file.replay ? (
           <Note tone="attention">这是教学材料，没有对应本机原件。手工记录也只适用于本次合成练习。</Note>
         ) : (
@@ -460,20 +529,23 @@ function Manual({ initial }: { initial?: Target }) {
             onChange={(e) => input(e.target.value)}
           />
         </Field>
-        {!!s.power?.value.irp && !modules.length && (
+        {replayEvent ? (
+          <Note>已取得合成交接事件。可保存原始观察，不能用人工标注替代或撤回该事件。</Note>
+        ) : s.symbolSnapshot ? (
+          <Note>当前仅保留上次符号视图。可保存原始观察，重新加载符号后再标注方向。</Note>
+        ) : !!s.power?.value.irp && !modules.length && (
           <Note>此现场尚不能唯一绑定电源请求、设备和模块。可先保存原始观察，暂不标注交接方向。</Note>
         )}
-        {!!s.power?.value.irp && modules.length > 0 && (
+        {canMark && (
           <>
             <Field
               label="为本次 IRP 交接标注方向"
               desc="只有相同操作阶段才具有可比性。请提供可核对的依据，单凭设备栈次序无法确定交接。"
             >
-              <select value={state} onChange={(e) => setState(e.target.value as Disposition | '')}>
+              <select value={state} onChange={(e) => setState(e.target.value as typeof state)}>
                 <option value="">仅保存原文</option>
                 <option value="queued">发送前仍在等待</option>
                 <option value="forwarded">已交给下层</option>
-                <option value="unknown">撤回先前方向，保留未知</option>
               </select>
             </Field>
             {state && (

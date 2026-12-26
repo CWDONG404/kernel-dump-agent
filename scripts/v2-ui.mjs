@@ -73,15 +73,27 @@ async function check(d, scale) {
     await page.waitForFunction((n) => document.querySelectorAll('dialog[open]').length < n, before)
   }
   const resize = async (w, h) => {
-    await app.evaluate(
-      ({ BrowserWindow }, [w, h]) => {
-        const b = BrowserWindow.getAllWindows()[0]
-        if (b.isMaximized()) b.unmaximize()
-        b.setContentSize(w, h)
-      },
-      [w, h]
-    )
-    await page.waitForFunction(([w, h]) => Math.abs(innerWidth - w) < 2 && Math.abs(innerHeight - h) < 2, [w, h])
+    // 始终操作当前页面所属的窗口。Windows 如果仍在切换还原状态，前一次调整可能未被采用。
+    const win = await app.browserWindow(page)
+    try {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const measured = await win.evaluate((b, [w, h]) => {
+          if (b.isMaximized()) b.unmaximize()
+          b.setContentSize(w, h)
+          return b.getContentSize()
+        }, [w, h])
+        try {
+          await page.waitForFunction(([w, h]) => Math.abs(innerWidth - w) < 2 && Math.abs(innerHeight - h) < 2,
+            [w, h], { timeout: 2500 })
+          return
+        } catch (error) {
+          if (error.name !== 'TimeoutError' || attempt === 2) throw error
+          console.warn('调整窗口未生效，再次定位原窗口', { w, h, measured, attempt })
+        }
+      }
+    } finally {
+      await win.dispose()
+    }
   }
   const screen = async (name, delay = 225) => {
     if (delay) await page.waitForTimeout(delay)
@@ -1106,6 +1118,40 @@ async function check(d, scale) {
       .first()
       .evaluate((el) => el.scrollIntoView({ block: 'center' }))
     await screen('operation-power')
+    await btn('WinDbg 接管').click()
+    const field = page.locator('dialog textarea')
+    await field.fill('合成用户核对 · 当前交接需要撤回')
+    await page.getByLabel('为本次 IRP 交接标注方向').selectOption('queued')
+    await page.getByLabel('本次请求所在栈层').selectOption({ index: 1 })
+    await page.getByRole('textbox', { name: '操作阶段', exact: true }).fill('合成请求')
+    await btn('保存补证').click()
+    const marked = await d.waitForState((s) => !s.task && s.file.samples[0].waits?.value.state === 'queued')
+    const oldMark = marked.file.samples[0].waits
+    await test('review-handoff-A').click()
+    assert((await test('manual-handoff').innerText()).includes(oldMark.ref))
+    const draft = '尚未提交的合成补证草稿'
+    await field.fill(draft)
+    await test('withdraw-handoff').click()
+    assert(await btn('保存补证').isDisabled())
+    await btn('保留标注').click()
+    assert.equal((await d.snapshot()).file.evidence.length, marked.file.evidence.length)
+    await test('withdraw-handoff').click()
+    await test('confirm-withdraw-handoff').click()
+    await test('withdrawn-handoff').waitFor()
+    const cleared = await d.waitForState((s) => !s.task && s.file.samples[0].waits?.value.state === 'unknown')
+    const replacement = cleared.file.samples[0].waits
+    assert.equal(cleared.file.evidence.find((e) => e.id === replacement.ref).replaces, oldMark.ref)
+    const receipt = await d.raw(cleared.file.id, replacement.ref)
+    assert.equal(JSON.parse(receipt).withdrawn.ref, oldMark.ref)
+    assert(!receipt.includes(draft))
+    assert.equal(await field.inputValue(), draft)
+    const withdrawal = await test('withdrawn-handoff').innerText()
+    assert(withdrawal.includes(oldMark.ref) && withdrawal.includes(replacement.ref))
+    await close()
+    assert.equal(await test('review-handoff-A').count(), 0)
+    assert((await page.locator('.trial-list').innerText()).includes('历史标注 · 后续见 ' + replacement.ref))
+    await screen('handoff-withdrawn')
+    result('人工交接 · 取消、确认撤回、独立记录和未提交草稿分离')
     await key('Control+n')
     await test('home').waitFor()
     await drag([trials[6].path])

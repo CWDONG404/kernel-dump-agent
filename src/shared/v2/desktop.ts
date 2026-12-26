@@ -6,6 +6,8 @@ export interface ReportOptions {names?:boolean;versions?:boolean;notes?:boolean}
 export interface ReportPreview {html:string;summary:string;version:number;token:string}
 export type InvestigationInput={scope:AskScope;goal:string;method:'local'|'model';strategy:Strategy;grant?:GrantInput}
 export type TrialInput=Omit<Experiment,'id'|'ref'|'at'>
+// 历史记录仍可含 unknown。新标注只能给出方向，撤回必须明确指向被取代的记录。
+export type ManualInput=Omit<ManualEntry,'state'>&{state?:Exclude<ManualEntry['state'],'unknown'>}
 /** 只引用当前案内已授权的本地目录，不接受任意文件路径或公共缓存。 */
 export type RootSelection={
   op:'reuseRoot';caseId:string;sample:Target;source:Target;index:number;sourceEpoch:number;epoch:number
@@ -21,7 +23,8 @@ export type Request =
   | {op:'consent';id:string;allow:boolean}
   | {op:'configure';profile:SaveModelSettings}
   | {op:'ask';input:InvestigationInput}
-  | {op:'manual';entry:ManualEntry}
+  | {op:'manual';entry:ManualInput}
+  | {op:'withdrawHandoff';caseId:string;sample:Target;ref:string}
   | {op:'trial';entry:TrialInput}
   | {op:'tool';action:Action}
   | {op:'addRoot'|'addPdb'|'download'|'retry'|'fingerprint'|'relink'|'locate';sample:Target}

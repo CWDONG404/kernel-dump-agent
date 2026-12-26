@@ -128,7 +128,7 @@ function Transcript({ turn, working = false }: { turn: Turn; working?: boolean }
           {turn.modelNote && (
             <div className="model-note">
               <span>模型意见 · {contested ? '与记录可能冲突' : '需复核'}</span>
-              <small>模型只看到授权内容。引证可定位，语义仍需核对。</small>
+              <small>模型只看过授权内容。请对照原文核实解释。</small>
               {turn.modelChecks?.length ? (
                 <div className={cn('claim-review', contested && 'disputed')} data-testid="claim-review">
                   <strong>

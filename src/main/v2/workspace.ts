@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import {
   askTargets, current, type CaseFile, type IndexRow, type PermissionPreview, type Snapshot, type Activity,
-  type Target, type ManualEntry, type Turn
+  type Target, type Turn
 } from '../../shared/v2/case'
-import type { Request, ReportOptions, ReportPreview, CommandResult } from '../../shared/v2/desktop'
+import type { Request, ReportOptions, ReportPreview, CommandResult, ManualInput } from '../../shared/v2/desktop'
 import { type ModelGateway } from './models'
 import { type Vault } from './vault'
 import { Journal, addSample, newCase, requireSample, summary } from './journal'
@@ -41,7 +41,8 @@ export const requestShape=z.discriminatedUnion('op',[
   })}),
   z.strictObject({op:z.literal('ask'),input:investigationInput}),
   z.strictObject({op:z.literal('manual'),entry:z.strictObject({sample,title:text(100),text:text(256*1024),
-    state:z.enum(['unknown','queued','forwarded']).optional(),phase:text(64).optional(),moduleId:z.string().regex(/^m\d+$/).optional()})}),
+    state:z.enum(['queued','forwarded']).optional(),phase:text(64).optional(),moduleId:z.string().regex(/^m\d+$/).optional()})}),
+  z.strictObject({op:z.literal('withdrawHandoff'),caseId:id,sample,ref:z.string().regex(/^E\d{3,12}$/)}),
   z.strictObject({op:z.literal('trial'),entry:z.strictObject({target:z.enum(['all','A','B','C']),build:text(100),scene:text(128),
     note:z.string().trim().max(2048),runs:z.int().min(1).max(1000000),outcome:z.enum(['pass','crash','notReached','missing'])})}),
   z.strictObject({op:z.literal('tool'),action:actionShape}),
@@ -266,19 +267,46 @@ export class Workspace {
   drop(paths:string[],append:boolean){
     return this.busy('验证文件头',signal=>this.importFiles(paths,append,signal))
   }
-  private manual(input:ManualEntry) {
+  private manual(input:ManualInput) {
     const journal=this.active
     const s=requireSample(journal.file,input.sample)
     const old=s.waits
+    if(input.state&&s.symbolSnapshot)throw new Error('当前仅保留上次符号视图。请先重新加载符号，或仅保存原始观察。')
+    if(input.state&&old?.value.origin==='replay'&&old.value.state!=='unknown')
+      throw new Error('不能以人工标注替代已取得的合成交接事件。可仅保存原始观察。')
     const m=s.modules.find(m=>m.id===input.moduleId&&m.loaded)
     if(input.state&&(!s.power?.value.irp||subtype(s)!==3||!input.phase||!m||!s.power.value.layers.some(l=>l.moduleId===m.id)))throw new Error('交接标注必须绑定本样本的电源请求、栈层和操作阶段')
-    const binding=input.state&&input.state!=='unknown'?bindHandoff(s,m!.id):undefined
+    const binding=input.state?bindHandoff(s,m!.id):undefined
     const entry=journal.add(s.id,{title:input.title,detail:'用户提供的补充记录，尚未独立核实',op:'manual',source:'manual',
       coverage:'complete',replaces:input.state?old?.ref:undefined},{...input,binding,
         receivedAt:{opening:s.open?.ref,epoch:s.epoch,version:current(journal.file)?.version}})
     if(input.state) s.waits={ref:entry.id,value:{state:input.state,phase:input.phase!,owner:m!.name,binding,basis:'用户提供了外部手工标注，仍需独立核实。',origin:'manual'}}
     revise(journal.file,'人工补证',[s.id+' · 收到人工记录 '+entry.id+'，原始观察未被修改'])
     return entry.id
+  }
+
+  private withdrawHandoff(caseId:string,target:Target,ref:string) {
+    const journal=this.requireCase(caseId)
+    const file=journal.file
+    const s=requireSample(file,target)
+    const old=s.waits
+    const records=file.evidence.filter(e=>e.id===ref)
+    const record=records[0]
+    if(!old||old.ref!==ref||old.value.origin!=='manual'||!['queued','forwarded'].includes(old.value.state)||
+      records.length!==1||record?.source!=='manual'||record.op!=='manual'||record.target!==s.id||
+      file.evidence.some(e=>e.replaces===ref))
+      throw new Error('该记录不是此样本当前的人工交接方向，请重新打开回填窗口核对。')
+    // 旧绑定只进入本地撤回凭据。即使符号已失效、设备槽不再可读，也不得要求用户重新构造绑定。
+    const {state,phase,owner,binding}=old.value
+    const row=journal.add(s.id,{op:'manual',source:'manual',title:'撤回人工交接标注 · '+ref,
+      detail:'原记录保留，先前方向不再参与当前判断。',coverage:'complete',replaces:ref},{
+      action:'withdrawHandoff',sample:s.id,withdrawn:{ref,epoch:record.epoch,state,phase,owner,binding:binding??null},
+      receivedAt:{opening:s.open?.ref,epoch:s.epoch,version:current(file)?.version}
+    })
+    // 用明确的证据缺口代替旧方向，不保留任何可在符号恢复后重新绑定的设备、线程或阶段。
+    s.waits={ref:row.id,value:{origin:'manual',state:'unknown',phase:'',basis:'人工交接标注已撤回，当前方向未知。'}}
+    revise(file,'撤回人工交接标注',[s.id+' · '+row.id+' 撤回 '+ref+' 的方向，原记录保留'])
+    return row.id
   }
 
   async request(raw:unknown):Promise<CommandResult> {
@@ -383,6 +411,7 @@ export class Workspace {
         return {ref:entry.id,detail:'复测记录已保存'}
       }
       if(r.op==='manual')return {ref:this.manual(r.entry),detail:'已单独标记为人工补证'}
+      if(r.op==='withdrawHandoff')return {ref:this.withdrawHandoff(r.caseId,r.sample,r.ref),detail:'已撤回该方向，原记录和历史判断保留。'}
       if(file.lab){
         if(!['ask','tool','retry','reload','locate'].includes(r.op))
           throw new Error('实读演练仅使用本机生成的合成转储，不支持重新关联、添加外部符号或下载缓存。')
