@@ -31,6 +31,8 @@ import {
 import { canFaultDetails, canPowerDetails } from '../../shared/v2/operation'
 import type { NativeModule } from '../../shared/v2/native'
 import { importantModules, reusableRoots, symbolStatus } from '../../shared/v2/symbols'
+import { lookupDestination, pdbIdentity, type RawRecord } from './evidence-view'
+import './styles/evidence.css'
 import {
   type Tone,
   Badge,
@@ -59,6 +61,24 @@ function KeyLine({ title, value }: { title: string; value?: string | number }) {
     </>
   )
 }
+function RecordedFields({ rows }: { rows: [string, string | number | undefined][] }) {
+  const missing = rows.filter(([, value]) => value === undefined || value === '')
+  return (
+    <>
+      <dl>
+        {rows.map(([title, value]) =>
+          value !== undefined && value !== '' ? <KeyLine key={title} title={title} value={value} /> : null
+        )}
+      </dl>
+      {!!missing.length && (
+        <details className="unrecorded-fields">
+          <summary>未记录字段 · {missing.length}</summary>
+          <p>{missing.map(([title]) => title).join('、')}</p>
+        </details>
+      )}
+    </>
+  )
+}
 const yes = (v?: boolean) => (v === undefined ? '未核实' : v ? '可用' : '未检出')
 function impact(m: NativeModule) {
   if (symbolStatus(m) === 'no_identity')
@@ -67,7 +87,7 @@ function impact(m: NativeModule) {
     return m.hasTypes
       ? '已核实标识并检测到类型信息。具体字段仍需查询，对象值还取决于转储覆盖。'
       : '已核实文件身份，不能据此断定含私有类型、源行或特定字段。'
-  if (m.symbolState === 'mismatch') return '候选文件与目标身份不一致。不能使用其函数、类型或偏移解释现场。'
+  if (m.symbolState === 'mismatch') return '检测到标识冲突。不能使用本次符号的函数、类型或偏移解释现场。'
   if (m.symbolState === 'exports') return '可使用已核验的具名导出。内部函数、局部变量和完整类型布局尚不可用。'
   if (m.symbolState === 'unloaded') return '这是卸载历史，不用于当前指令地址归属。'
   return '模块范围仍有定位价值。内部函数、类型与字段目前没有可靠的 PDB 支持。'
@@ -109,9 +129,9 @@ function PdbSummary({ m, s }: { m: NativeModule; s: Sample }) {
 }
 export function ModuleView({ id, target }: { id?: string; target?: Target }) {
   const { sample, file, close, busy, modal, send } = useCase()
-  const s = file.samples.find((x) => x.id === target) ?? sample
-  const m = s.modules.find((m) => m.id === id)
-  if (!m)
+  const s = target ? file.samples.find((x) => x.id === target) : sample
+  const m = s?.modules.find((m) => m.id === id)
+  if (!s || !m)
     return (
       <Surface title="模块记录" onClose={close}>
         <Empty title="此模块当前不可用" detail="请重新检查样本和符号环境。" />
@@ -119,8 +139,8 @@ export function ModuleView({ id, target }: { id?: string; target?: Target }) {
     )
   const changes = s.symbols.filter((x) => x.moduleId === m.id)
   const tests = s.lookups.filter((l) => l.value.moduleId === m.id)
-  const actual = m.actualPdbGuid ? m.actualPdbGuid + ' / ' + (m.actualPdbAge ?? '?') : undefined
-  const active = m.symbolState === 'matched' && m.pdbPath
+  const pdb = pdbIdentity(m, !!file.replay, !!s.symbolSnapshot)
+  const active = pdb.verified && !s.symbolSnapshot
   return (
     <Surface
       drawer
@@ -162,46 +182,44 @@ export function ModuleView({ id, target }: { id?: string; target?: Target }) {
           {m.loaded ? '已加载映像' : '已卸载映像'}
         </div>
         <Note tone={active ? 'ok' : m.symbolState === 'mismatch' ? 'bad' : 'attention'}>
-          {impact(m)}
+          {s.symbolSnapshot?.reason ?? (m.symbolState === 'matched' && !pdb.verified
+            ? '原记录标为已匹配，现有信息不足以独立核对实际加载文件。'
+            : impact(m))}
           {m.reason && <p>{m.reason}</p>}
         </Note>
-        <Block title="映像范围" icon={Layers3}>
-          <dl>
-            <KeyLine title="版本" value={m.version} />
-            <KeyLine title="版本来源" value={m.versionFrom} />
-            <KeyLine title="起始地址" value={m.base} />
-            <KeyLine title="结束地址（不含）" value={m.end} />
-            <KeyLine title="映像长度" value={formatSize(m.size)} />
-            <KeyLine title="PE 时间标记" value={m.timestamp ? '0x' + m.timestamp.toString(16) : undefined} />
-            <KeyLine title="映像键" value={m.imageKey} />
-            <KeyLine title="PE 候选路径" value={m.imagePath} />
-          </dl>
-        </Block>
         <Block title="PDB 身份与来源" icon={FingerprintIcon}>
-          <dl>
-            <KeyLine title="期望文件" value={m.pdbName} />
-            <KeyLine title="标识来源" value={m.expectedFrom} />
-            <KeyLine
-              title="期望 GUID / Age"
-              value={m.pdbGuid ? m.pdbGuid + ' / ' + (m.pdbAge ?? '?') : undefined}
-            />
-            <KeyLine title="候选文件" value={m.candidatePdbPath} />
-            <KeyLine
-              title="候选 GUID / Age"
-              value={m.candidatePdbGuid ? m.candidatePdbGuid + ' / ' + (m.candidatePdbAge ?? '?') : undefined}
-            />
-            <KeyLine title="实际文件" value={m.pdbPath} />
-            <KeyLine title="实际 GUID / Age" value={actual} />
-            <KeyLine
-              title="信息流 / DBI Age"
-              value={
-                m.actualPdbInfoAge !== undefined
-                  ? m.actualPdbInfoAge + ' / ' + (m.actualPdbDbiAge ?? '?')
-                  : undefined
-              }
-            />
-            <KeyLine title="命中根目录" value={m.source} />
-          </dl>
+          <div data-testid="pdb-identity">
+            <div className="pdb-loading">
+              <strong>{pdb.loading}</strong>
+              {pdb.notice && <p>{pdb.notice}</p>}
+            </div>
+            <RecordedFields rows={[
+              ['期望文件', m.pdbName],
+              ['标识来源', m.expectedFrom],
+              ['期望 GUID / Age', pdb.expected],
+              ['候选 GUID / Age', pdb.candidate],
+              ['实际 GUID / Age', pdb.actual],
+              ['信息流 / DBI Age',
+                m.actualPdbInfoAge !== undefined || m.actualPdbDbiAge !== undefined
+                  ? (m.actualPdbInfoAge ?? '?') + ' / ' + (m.actualPdbDbiAge ?? '?')
+                  : undefined],
+              ['候选文件', m.candidatePdbPath],
+              ['实际文件', m.pdbPath],
+              ['命中根目录', m.source]
+            ]} />
+          </div>
+        </Block>
+        <Block title="映像范围" icon={Layers3}>
+          <RecordedFields rows={[
+            ['版本', m.version],
+            ['版本来源', m.versionFrom],
+            ['起始地址', m.base],
+            ['结束地址（不含）', m.end],
+            ['映像长度', formatSize(m.size)],
+            ['PE 时间标记', m.timestamp ? '0x' + m.timestamp.toString(16) : undefined],
+            ['映像键', m.imageKey],
+            ['PE 候选路径', m.imagePath]
+          ]} />
         </Block>
         <Block title="能力和实测" icon={FileCheck2}>
           <div className="capability-grid">
@@ -680,13 +698,13 @@ export function Records() {
 }
 
 export function RawPanel({ ids, onClose }: { ids: string; onClose: () => void }) {
-  const { file } = useCase()
+  const { file, modal, go, busy } = useCase()
   const list = ids
     .split(',')
     .map((id) => file.evidence.find((e) => e.id === id))
     .filter((e): e is Evidence => !!e)
   const [id, seek] = useState(list[0]?.id)
-  const [content, fill] = useState('')
+  const [record, fill] = useState<RawRecord>()
   const [notice, setNotice] = useState('')
   const [q, setQ] = useState('')
   const [index, at] = useState(0)
@@ -697,9 +715,14 @@ export function RawPanel({ ids, onClose }: { ids: string; onClose: () => void })
   const linked = file.evidence.filter((row) => row.replaces === e?.id || row.id === e?.replaces)
   const send = file.sends.find((x) => x.ref === e?.id)
   const canDisplay = e?.source !== 'model' || reveal
+  const content =
+    record && canDisplay && record.caseId === file.id && record.ref === e?.id && record.digest === e.digest
+      ? record.text
+      : ''
+  const lookup = useMemo(() => lookupDestination(file, e, record), [file, e, record])
   useEffect(() => {
     let live = true
-    fill('')
+    fill(undefined)
     setNotice('')
     page(0)
     at(0)
@@ -707,8 +730,8 @@ export function RawPanel({ ids, onClose }: { ids: string; onClose: () => void })
     if (e && canDisplay)
       window.kda
         .raw(file.id, e.id)
-        .then((value) => {
-          if (live) fill(value)
+        .then((text) => {
+          if (live) fill({ caseId: file.id, ref: e.id, digest: e.digest, text })
         })
         .catch(() => {
           if (live) setNotice('原始证据完整性或案件范围核对失败，无法显示。')
@@ -716,7 +739,7 @@ export function RawPanel({ ids, onClose }: { ids: string; onClose: () => void })
     return () => {
       live = false
     }
-  }, [file.id, id, canDisplay])
+  }, [file.id, id, e?.digest, canDisplay])
   // 大输出分片显示，搜索覆盖整个原文。搜索范围与单次渲染范围独立。
   const chunks = useMemo(() => {
     const slices = [0]
@@ -823,6 +846,31 @@ export function RawPanel({ ids, onClose }: { ids: string; onClose: () => void })
             <p>{e.detail}</p>
             {e.purpose && <small>{e.purpose}</small>}
           </div>
+          {lookup && (
+            <div className="lookup-context" data-testid="lookup-context">
+              <div>
+                <strong>
+                  样本 {lookup.target}{lookup.module && ' · ' + lookup.module.name} · 符号第 {lookup.epoch} 代
+                </strong>
+                {lookup.query && <code>{lookup.query}</code>}
+                {lookup.notice && <small>{lookup.notice}</small>}
+              </div>
+              <Button
+                size="sm"
+                kind="soft"
+                icon={Boxes}
+                disabled={busy}
+                data-testid="lookup-symbols"
+                onClick={() => {
+                  onClose()
+                  if (lookup.module) modal('module', lookup.module.id, lookup.target)
+                  else go('symbols', lookup.target)
+                }}
+              >
+                {lookup.module ? '查看该模块符号' : '打开样本 ' + lookup.target + ' 符号中心'}
+              </Button>
+            </div>
+          )}
           <details className="integrity">
             <summary>完整性与来源</summary>
             <dl>
