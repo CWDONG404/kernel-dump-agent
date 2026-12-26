@@ -152,6 +152,7 @@ export async function versions(native: boolean) {
       'planning',
       'reasoning',
       'thread-progress',
+      'frame-window',
       'access-peer',
       'replay',
       'symbol-source/identity',

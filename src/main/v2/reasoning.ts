@@ -11,6 +11,7 @@ import { accessModule, isInPage, canFaultDetails, canPowerDetails, linkedThread,
 import { compareFaultSites,exceptionFamily,folded,isSystemPath,moduleKey,otherThreadHit,resolveModule,subtype } from './judgment'
 import { driverQuestion, localFocus, namedReview, nextNamed } from './named'
 import { findPeer, peerQuestion } from './access-peer'
+import { frameAnswer, frameQuestion } from './frame-window'
 import { alternateThreads, threadChoices, threadProgress } from './thread-progress'
 
 export type Goal='compare'|'disprove'|'deeper'|'threads'|'symbols'|'release'|'handoff'|'explain'|'choose'|'participants'|'peer'|'other'
@@ -118,6 +119,7 @@ export function options(file:CaseFile,scope:AskScope,query:string,includeQuestio
 
 /** 无模型时只做明确可解释的调查规则。每次新读后根据已知事实重建选项。 */
 export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
+  if(frameQuestion(turn.goal)?.direct)return
   const goal=intent(turn.goal)
   const named=localFocus(file,turn.scope,turn.goal,turn.startVersion)
   const peer=peerQuestion(turn.goal)
@@ -482,6 +484,8 @@ export function interpret(file:CaseFile,turn:Turn):{answer:string;refs:string[];
   const j=current(file)
   if(!j)return {answer:'没有初查记录，无法回答。',refs:[]}
   const raw=inScope(file,turn.scope)
+  const frames=frameQuestion(turn.goal)
+  if(frames?.direct)return frameAnswer(file,raw,frames,turn)
   const samples=raw.map(s=>observationView(file,s))
   const rows=j.findings.filter(f=>samples.some(s=>s.id===f.target))
   const refs:string[]=[]

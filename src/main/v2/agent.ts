@@ -7,6 +7,7 @@ import {
 import { type Collector, errorText } from './collector'
 import { ModelGatewayError, type ModelGateway } from './models'
 import { decodePlan, preparePlan } from './planning'
+import { frameQuestion } from './frame-window'
 import { goals, hypotheses, inScope, intent, interpret, nextLocal, type Option } from './reasoning'
 import { revise } from './judgment'
 import { checkModelFacts } from './model-facts'
@@ -155,7 +156,7 @@ export class Investigator {
         // 已拿到结果后给本机模型一次有编号约束的复核机会，避免把再次调用工具误作必选项。
         const caps=settings.capabilities
         const nativeSchema=caps.protocol==='ollama' && caps.structured
-        const reviewing=nativeSchema && (turn.actions>0 || intent(turn.goal)==='explain')
+        const reviewing=nativeSchema && (turn.actions>0 || intent(turn.goal)==='explain' || frameQuestion(turn.goal)?.direct===true)
         const plan=preparePlan(file,turn,fields,caps.tools && !reviewing,remaining,nativeSchema)
         if(!plan.refs.size)throw new Error('没有可引用的已授权事实')
         const prepared=await gateway.prepare(plan.request)
@@ -257,7 +258,11 @@ export class Investigator {
     try {
       note(goals[intent(ask.goal)])
       if(ask.method==='local')await local()
-      else await modeled()
+      else if(frameQuestion(ask.goal)?.direct && !(inherited??ask.grant)?.fields.question){
+        // 匿名请求不能因点名而改变栈窗口，发送原本的通用目录也无法回答指定帧的问题。
+        turn.method='local'
+        turn.stop='未授权发送本轮问题原文，仅在本机核对指定栈记录，未发出模型请求'
+      }else await modeled()
     }catch(error){
       turn.stop=signal.aborted?'用户取消调查，已保留已完成的步骤':controls.signal.aborted?'本轮调查达到 90 秒上限':
         (ask.method==='model'?'模型调查已停用，本轮保留本地判断。':'调查中止。')+errorText(error)
