@@ -14,7 +14,7 @@ $result.rows | Where-Object { $_.result.gainedRequired.Count -gt 0 }
 node --import tsx scripts/eval-lab.ts --repeat 3 --pin $result.pin
 ```
 
-默认在专用临时目录内构造五份文件，不读取宿主内存。使用 `EnginePool`、`Collector` 与内存中的 `Journal`，不使用调试器替身。每份样本、每种策略、每一轮均创建新案件及引擎，按样本与轮次交替顺序。首次运行和后续运行都可能受操作系统缓存影响。
+默认在专用临时目录内构造五份文件，不读取宿主内存。所有模式先通过禁用用户配置的 Windows PowerShell 固定脚本核验临时目录在本机固定磁盘上。使用 `EnginePool`、`Collector` 与内存中的 `Journal`，不使用调试器替身。每份样本、每种策略、每一轮均创建新案件及引擎，按样本与轮次交替顺序。首次运行和后续运行都可能受操作系统缓存影响。
 
 | 编号 | 构造条件 | 应验证的边界 |
 | --- | --- | --- |

@@ -1,6 +1,6 @@
 import {
-  actionNames,current,pairNames,symbolNames,unique,
-  type Action,type CaseFile,type Hypothesis,type Sample,type Scope,type Turn
+  actionNames,current,pairNames,roleNames,strengthNames,symbolNames,unique,
+  type Action,type CaseFile,type Finding,type Hypothesis,type Sample,type Scope,type Turn
 } from '../../shared/v2/case'
 import { actionKey } from './collector'
 import { compareHandoff, handoff } from '../../shared/v2/handoff'
@@ -179,6 +179,134 @@ function threadSummary(s:Sample,refs:string[]) {
   const coverage=t.scope==='current_only'?'只覆盖当前线程':t.scope==='known_only'?'只覆盖已知线程':t.scope==='unavailable'?'列表不可用':'已枚举 '+t.threads.length+' 条'+(t.nextOffset!==null?'，尚有后续页':'')
   return s.id+' · '+coverage+(paths.length?'。'+paths.slice(-4).join('，'):'。未取得其他线程栈，无法排除并发路径。')
 }
+function victimAnswer(s:Sample,f:Finding,turn:Turn,refs:string[]) {
+  const query=turn.goal.toLowerCase()
+  const named=/\.(?:sys|dll|exe)\b/i.test(query)
+  const lead=named?f.candidates.find(c=>{
+    const index=query.indexOf(c.name.toLowerCase())
+    return index>=0&&!/[\w.+-]/.test(query[index-1]??'')&&!/[\w+-]/.test(query[index+c.name.length]??'')
+  }):f.candidates.find(c=>c.role!=='observer')??f.candidates[0]
+  refs.push(...f.refs)
+  const parts=[s.id+' · ']
+  if(!s.open||s.status==='failed'||s.status==='cancelled')parts.push('本次现场调查没有完成，暂时无法判断。')
+  else if(!lead)parts.push(named?'本份现场没有足以关联指定模块的证据，无法判断它是否受影响。':
+    '没有可指名的模块证据，无法区分损坏来源和受影响方。')
+  else {
+    refs.push(...lead.refs)
+    parts.push(lead.name+' 可能只是受影响方。'+lead.reason)
+    if(lead.role==='possibleVictim'||f.level==='conflict') {
+      parts.push('先核对停止参数、异常记录与保存的指令地址。冲突本身不能证明存在更早的破坏。')
+    }else if(subtype(s)===3){
+      parts.push(lead.against+'核对同一请求的下发与完成记录。若已交给下层，就要继续追查下层操作与完成回调。')
+    }else if(subtype(s)===4){
+      parts.push('先确认持有 PnP 锁的线程在等什么。仅凭栈帧无法确定谁造成了等待。')
+    }else if(s.fault){
+      parts.push('上游可能传入了已经损坏的对象。复现时对照同一对象进入本层前后的写入和释放记录，查明首次异常发生在哪一步。')
+    }else parts.push(lead.against+lead.next)
+  }
+  if(turn.steps.some(st=>st.sample===s.id&&['threads','stack'].includes(st.action?.op??''))) {
+    parts.push('\n'+threadSummary(s,refs))
+  }
+  return parts.join('')
+}
+
+function releaseAnswer(file:CaseFile,turn:Turn,refs:string[]) {
+  const versions=(text:string)=>[...text.matchAll(/(?:^|[^\w.])v?(\d+(?:\.\d+){1,5})(?![\w.])/gi)].map(m=>m[1]!)
+  const wanted=versions(turn.goal)
+  const records=new Map(file.evidence.map(e=>[e.id,e]))
+  const relevant=file.experiments.filter(x=>(turn.scope==='all'||turn.scope===x.target)&&
+    (!wanted.length||versions(x.build).some(v=>wanted.includes(v))))
+  const trials=relevant.filter(x=>{
+    const e=records.get(x.ref)
+    return e?.source==='manual'&&e.op==='experiment'&&e.target===x.target&&e.coverage==='complete'
+  })
+  const text:string[]=[]
+  if(!trials.length) {
+    text.push('目前无法判断。'+(wanted.length?'没有与指定版本对应的可核验复测记录。':
+      turn.scope==='all'?'本案没有可核验的复测记录。':'没有单独关联到样本 '+turn.scope+' 的可核验复测记录。'))
+  }else{
+    const builds=unique(trials.map(x=>x.build))
+    if(builds.length>1)text.push('记录涉及多个构建，不能按录入先后指定哪个是新版本。请按构建号分别核对。')
+    else {
+      const crashed=trials.some(x=>x.outcome==='crash')
+      const passed=trials.some(x=>x.outcome==='pass')
+      const result=crashed?'仍观察到蓝屏，尚不能确认与原故障属于同一机制。':
+        passed?'在有结果且到达目标路径的复测中未观察到蓝屏，尚不能确认已经修复。':
+          '没有可用于验证原故障的有效结果，无法判断问题是否仍在。'
+      text.push('按人工复测记录，'+builds[0]+' '+result)
+      if(crashed&&passed)text.push('同一构建也有未复现记录，需逐项对齐场景与设备。')
+    }
+    for(const x of trials)refs.push(x.ref)
+    const outcomes={pass:'未观察到蓝屏',crash:'观察到蓝屏',notReached:'未到达目标路径',missing:'结果未保存'}
+    if(trials.length>8)text.push('共 '+trials.length+' 条人工记录，以下展示最近录入的 8 条。')
+    text.push(trials.slice(-8).map(x=>[x.target==='all'?'全案':x.target,x.build,x.scene,x.runs+' 次',outcomes[x.outcome],x.ref].join(' · ')).join('\n'))
+  }
+  if(trials.length<relevant.length)text.push('有复测条目缺少可核验的原始记录，已排除。')
+  text.push('按相同设备、触发条件与原故障路径复测，分别记录执行次数和蓝屏次数。不能把复测次数当作蓝屏次数。')
+  return text
+}
+
+/** 一次重载可能产生多条记录。只比较本样本本代的实际重载及其明确替代的上一代依据。 */
+function symbolChanges(file:CaseFile,s:Sample,refs:string[]) {
+  const latest=s.symbols.at(-1)
+  const verification=latest&&file.evidence.find(e=>e.id===latest.ref&&e.target===s.id&&e.epoch===s.epoch&&
+    e.source==='symbols'&&e.op==='verify')
+  if(verification){
+    refs.push(verification.id)
+    return s.id+' · '+(verification.coverage==='complete'?'最近的候选 PDB 通过了文件核验，但还没有对应的重载记录。':
+      '最近的候选 PDB 未通过文件核验，未据此重载。')+'不能据此认定已加载新符号。'
+  }
+  const records=new Map(file.evidence.filter(e=>e.target===s.id&&e.source==='dbgeng').map(e=>[e.id,e]))
+  const checks=s.symbols.filter(x=>{
+    const e=records.get(x.ref)
+    return e?.op==='reload'&&e.epoch===s.epoch
+  })
+  if(!checks.length)return s.id+' · 当前环境没有可对照的符号重载记录，无法判断补符号前后的变化。'
+  const changes:string[]=[]
+  let previousEpoch:number|undefined
+  for(const {ref,before,after,moduleId} of checks.slice(0,8)){
+    const row=records.get(ref)!
+    const old=records.get(row.replaces??'')
+    const name=before?.name??after?.name??moduleId
+    refs.push(ref)
+    if(!after||after.id!==moduleId||!['complete','partial'].includes(row.coverage)){
+      changes.push(name+' 重载未成功，不能采用新状态。')
+    }else if(!old||old.epoch!==s.epoch-1||!['module','modules','reload'].includes(old.op)||
+      !['complete','partial'].includes(old.coverage)||before?.id!==moduleId||before.name.toLowerCase()!==after.name.toLowerCase()||
+      before.base!==after.base||before.size!==after.size||before.timestamp!==after.timestamp||before.checksum!==after.checksum){
+      changes.push(name+' 本次为'+symbolNames[after.symbolState]+'，缺少可核验的前次依据。')
+    }else{
+      previousEpoch=old.epoch
+      refs.push(old.id)
+      const prior=symbolNames[before.symbolState],next=symbolNames[after.symbolState]
+      const state=prior===next?'仍为'+next:'由'+prior+'变为'+next
+      const types=after.symbolState==='matched'?(after.hasTypes?
+        (before.hasTypes&&before.symbolState==='matched'?'，仍有类型信息':'，现在有类型信息'):'，类型信息仍待核实'):''
+      changes.push(name+' '+state+types+'。')
+    }
+  }
+  if(checks.length>8)changes.push('仅列出前 8 项，共 '+checks.length+' 项。')
+  if(s.status==='cancelled'||s.status==='failed')changes.push('本轮现场复核没有完成，暂缓比较判断。')
+  else if(previousEpoch!==undefined){
+    const history=file.judgments.flatMap(j=>j.findings.filter(f=>f.target===s.id))
+    const before=history.findLast(f=>f.refs.some(id=>{
+      const e=records.get(id)
+      return e?.op==='open'&&e.epoch===previousEpoch
+    }))
+    const after=history.find(f=>s.open&&f.refs.includes(s.open.ref))
+    if(before&&after&&before.code===after.code) {
+      refs.push(...before.refs,...after.refs)
+      const describe=(f:Finding)=>{
+        const first=f.candidates[0]
+        return strengthNames[f.level]+'，'+(first?'首条线索是 '+first.name+'（'+roleNames[first.role]+'）':'没有候选模块')
+      }
+      const old=describe(before),now=describe(after)
+      changes.push(old===now?'重载前后的证据等级和首条线索未变。'+now+'。':'重载前'+old+'。重载后'+now+'。')
+      if(before.location!==after.location)changes.push('现场位置的显示从「'+(before.location||'未知')+'」变为「'+(after.location||'未知')+'」。')
+    }else changes.push('缺少可对照的前后现场判断。')
+  }
+  return s.id+' · '+changes.join('')
+}
 export function interpret(file:CaseFile,turn:Turn) {
   const goal=intent(turn.goal)
   const j=current(file)
@@ -195,27 +323,33 @@ export function interpret(file:CaseFile,turn:Turn) {
       text.push('优先检查 '+first.id+'。'+(first.fault?.value.contextIP==='mismatch'?'它保存了互相冲突的指令地址，先核实这项矛盾。':first.power?.value.layers.length?'已有可寻址的请求与设备路径，继续核对同一请求的交接区间。':'可先从现有故障地址和栈帧入手。')+'这是取证顺序，不代表责任大小。')
     }
   }else if(goal==='release') {
-    for(const x of file.experiments.filter(x=>x.target==='all'||turn.scope==='all'||x.target===turn.scope)){
-      refs.push(x.ref)
-      const result={pass:'未观察到蓝屏',crash:'观察到蓝屏',notReached:'没有到达目标路径',missing:'结果未保存'}[x.outcome]
-      text.push(x.build+' · '+x.scene+' · '+x.runs+' 次 · '+result)
-    }
-    if(!text.length)text.push('本案没有同条件复测记录。')
-    text.push('只有崩溃样本无法判断发生率。对齐驱动版本、设备、触发条件与暴露次数，并覆盖原先的失败路径。没有再现不能单独证明已经修复。')
+    text.push(...releaseAnswer(file,turn,refs))
+  }else if((goal==='disprove'||goal==='threads')&&/受害|提前破坏|victim/i.test(turn.goal)){
+    for(const f of rows)text.push(victimAnswer(samples.find(s=>s.id===f.target)!,f,turn,refs))
   }else if(goal==='threads') {
     for(const s of samples)text.push(threadSummary(s,refs))
     if(samples.some(s=>s.stacks.some(st=>!['current','exception'].includes(st.value.threadId))))text.push('非当前线程的栈是并发线索。还要核实它与同一请求或对象的绑定。')
   }else if(goal==='symbols'){
+    const compare=/变|前后|补.{0,6}后|重载|重新加载|差异|更新|改善|changed?|reload/i.test(turn.goal)
     for(const s of samples){
-      const ids=unique([s.fault?.value.moduleId,...s.power?.value.layers.map(l=>l.moduleId)??[],s.modules.find(m=>m.loaded&&/^(nt|ntoskrnl|ntkrnlmp)$/.test(folded(m.name)))?.id])
-      const status=ids.map(id=>resolveModule(s,id)).filter(m=>!!m).map(m=>{
-        if(s.moduleRefs[m.id])refs.push(s.moduleRefs[m.id]!)
-        return m.name+' · '+symbolNames[m.symbolState]+(m.hasTypes?'，有类型信息':'')
+      if(compare)text.push(symbolChanges(file,s,refs))
+      const valid=new Set(file.evidence.filter(e=>e.target===s.id&&e.epoch===s.epoch&&
+        (e.source==='dbgeng'||e.source==='replay')&&(e.coverage==='complete'||e.coverage==='partial')&&
+        ['modules','module','reload','lookup'].includes(e.op)).map(e=>e.id))
+      const ids=unique([s.fault?.value.moduleId,...s.power?.value.layers.map(l=>l.moduleId)??[],
+        rows.find(f=>f.target===s.id)?.candidates[0]?.moduleId,s.symbols.at(-1)?.moduleId,
+        s.modules.find(m=>m.loaded&&/^(nt|ntoskrnl|ntkrnlmp)$/.test(folded(m.name)))?.id])
+      const status=ids.map(id=>resolveModule(s,id)).filter(m=>!!m).flatMap(m=>{
+        const ref=s.moduleRefs[m.id]
+        if(!ref||!valid.has(ref))return []
+        refs.push(ref)
+        return [m.name+' · '+symbolNames[m.symbolState]+(m.symbolState==='matched'&&m.hasTypes?'，有类型信息':'')]
       })
-      const probes=s.lookups.slice(-4).map(e=>{refs.push(e.ref);return [e.value.name,e.value.field].filter(Boolean).join('.')})
+      const probes=s.lookups.filter(e=>valid.has(e.ref)).slice(-4).map(e=>{refs.push(e.ref);return [e.value.name,e.value.field].filter(Boolean).join('.')})
       text.push(s.id+' · '+(status.join('，')||'没有可核实的关键模块')+(probes.length?'。已核实 '+probes.join('、'):''))
     }
-    text.push('私有 PDB 可改善名称、类型和栈的解释。补符号后应重验受影响的记录，已丢失的运行时对象页仍需重新采集。')
+    text.push(compare?'符号匹配有助于解释现场，不能单独证明责任，也无法恢复转储未保存的页面。':
+      '私有 PDB 可改善名称、类型和栈的解释。补符号后应重验受影响的记录，已丢失的运行时对象页仍需重新采集。')
   }else if(goal==='handoff') {
     for(const f of rows){refs.push(...f.refs);text.push(f.target+' · '+(f.gaps.slice(0,2).join('。')||'需补充独立复现和修复验证')+'。'+f.next)}
     text.push('交接时附同批次配置、最短复现步骤和失败前后的版本对照。摘要与离线证据可从导出菜单取得。')

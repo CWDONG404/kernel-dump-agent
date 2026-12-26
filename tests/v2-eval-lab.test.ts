@@ -117,6 +117,7 @@ test('正确停查要求已取得预登记证据，无过度判断、无证据�
   const seen:Observation = {...observed,code:'0x9F',subtype:4,site:undefined,strong:false}
   const done:Observation = {...seen,facts:['open','holder-thread','thread-list']}
   assert.equal(score(expected,seen,seen,'initial').correctStop,null)
+  assert.equal(score(expected,seen,seen,'failed',true).correctStop,null)
   assert.equal(score(expected,seen,seen,'normal').correctStop,false)
   const r = score(expected,seen,done,'no-gain')
   assert.equal(r.correctStop,true)
