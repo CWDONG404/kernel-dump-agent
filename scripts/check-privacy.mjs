@@ -16,6 +16,9 @@ function checkBlob(path, id) {
   check(path, git('cat-file', 'blob', id))
 }
 const issue = (path, what) => issues.add(path + ' · ' + what)
+// 工作台会产生符号日志、请求收据、临时 SQLite 页和可独立打开的 HTML。
+// 即使手工 git add -f，仍检查索引中实际待提交的对象。
+const caseArtifact = /(?:^|\/)(?:\.workbench|\.tmp|\.local|\.electron-cache|\.npm-cache|case-data|private-symbols|model-receipts)(?:\/|$)|\.(?:sqlite3?|db)(?:-wal|-shm|-journal)$|\.(?:har|case|trace|kda|asar|blockmap|dmpx|v2-report\.html)$|\.(?:dmp|mdmp|pdb)\./i
 const denyPath = /(?:^|\/)(?:\.env[^/]*|\.npmrc|(?:settings|session|credentials|auth|secrets?|dbgeng-runtime)\.json|kernel-report-[^/]+\.(?:html|json)$|(?:sessions|symbols|exports|coverage|node_modules|release|out|\.native-cache)\/)|\.(?:[m]?dmp|dump|zip|rar|cab|7z|exe|dll|pdb|etl|log|key|pfx|pem|p12|sqlite3?|bak|nupkg|map|bin|db|rtf)$/i
 const secretChecks = [
   ['私钥', /-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/],
@@ -27,6 +30,7 @@ const secretChecks = [
   ['非示例邮箱', /[\w.+-]+@(?!(?:example\.(?:invalid|com|org)|users\.noreply\.github\.com)\b)[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/i]
 ]
 function check(path, data) {
+  if (caseArtifact.test(path)) return issue(path, '禁止提交案件材料或本地运行缓存')
   if (knownKey && knownKey.length >= 8 && data.includes(knownKey)) issue(path, '包含本地模型凭据')
   if (denyPath.test(path)) return issue(path, '禁止提交诊断数据、私有配置和本地产物')
   if (data.length > 3 * 1024 * 1024) issue(path, '单文件超出检查范围')
