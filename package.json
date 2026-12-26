@@ -29,6 +29,7 @@
     "analyze": "node --import tsx scripts/v2-analyze.ts",
     "eval": "node --import tsx scripts/v2-eval.ts",
     "eval:branch": "node --import tsx scripts/v2-eval-branch.ts",
+    "test:branch-loopback": "node --import tsx --test scripts/v2-eval/branch-loopback.ts",
     "test:live": "node --import tsx scripts/test-live.ts",
     "test:joint-live": "node --import tsx scripts/test-joint-live.ts",
     "test:power-live": "node --import tsx scripts/test-power-live.mjs",
