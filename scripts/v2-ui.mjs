@@ -500,12 +500,21 @@ async function check(d, scale) {
   const linkage = summary.match(/KDA-[A-F0-9]{12}/)?.[0]
   assert(linkage, '缺陷摘要必须可回查原案')
   assert(!summary.includes('AsterFlt') && !summary.includes('合成备注'))
+  assert.match(await test('report-output-note').innerText(), /剪贴板/)
+  const focus = summary.split('样本 A ·')[0]
+  assert(summary.includes('样本 A ·') && focus.includes('B / C'))
+  const active = (await d.snapshot()).file
+  for (const sample of active.samples.slice(1)) {
+    assert(focus.includes(sample.power.ref))
+    assert(focus.includes(sample.waits.ref))
+  }
   await screen('summary')
   await test('copy-report').click()
   await idle()
   assert.equal(await d.copied(), summary)
   await idleToast()
   await btn('离线报告').click()
+  assert.match(await test('report-output-note').innerText(), /离线/)
   const frame = page.frameLocator('iframe')
   await frame.locator('h1').waitFor()
   await screen('report')
@@ -534,6 +543,8 @@ async function check(d, scale) {
   await frame.locator('h1').waitFor()
   await close()
   await test('history').click()
+  const activeSummary = page.locator('dialog .case-link').filter({ hasText:'已复查的待机调查' }).first()
+  assert((await activeSummary.innerText()).includes('v' + active.judgments.at(-1).version + ' · 3 份 · B / C · 发现反例，建议分开复现'))
   await screen('history')
   await close()
   result('交接 · 摘要和 HTML 分开预览，模拟剪贴板、默认脱敏与模块名可见性')
@@ -584,7 +595,14 @@ async function check(d, scale) {
   assert.match(await page.getByLabel('调查问题').inputValue(), /ExampleIO\.sys/)
   assert.equal((await d.snapshot()).file.turns.length, 0, '准备问题不能触发调查或外发')
   await page.getByLabel('调查问题').clear()
+  const checkManual = async (s) => {
+    await test('manual-identity').waitFor()
+    assert.equal(await test('manual-diagnostic').innerText(), '0x' + s.open.value.code.toString(16).toUpperCase())
+    assert.deepEqual(await test('manual-identity').locator('[data-arg]').allTextContents(), s.open.value.args)
+    assert.equal(await test('manual-identity').locator('.ref').first().innerText(), s.open.ref)
+  }
   await btn('WinDbg 接管').click()
+  await checkManual(one.file.samples[0])
   assert.deepEqual(await page.locator('.manual-checks input').evaluateAll((items) => items.map((x) => x.value)), [
     '.bugcheck',
     'lm',
@@ -652,6 +670,21 @@ async function check(d, scale) {
   await btn('追加到当前案件').click()
   const three = await d.waitForState((s) => s.file.samples.length === 3 && !s.task)
   assert.equal(three.file.judgments.at(-1).pairs.find((p) => p.left === 'A' && p.right === 'C').kind, 'duplicate')
+  await test('select-A').click()
+  await btn('WinDbg 接管').click()
+  await checkManual(three.file.samples[0])
+  await page.getByLabel('记录标题').fill('仅样本 A 的核对标题')
+  await page.getByLabel('关联样本').selectOption('B')
+  await checkManual(three.file.samples[1])
+  assert.notEqual(await page.getByLabel('记录标题').inputValue(),'仅样本 A 的核对标题')
+  const argsB = three.file.samples[1].open.value.args
+  assert.deepEqual(await page.locator('.manual-checks input').evaluateAll((items) => items.map(x => x.value)), [
+    '.bugcheck', 'lm', 'kv', '!irp 0x' + BigInt(argsB[3]).toString(16), '!devstack 0x' + BigInt(argsB[1]).toString(16)
+  ])
+  await page.getByLabel('关联样本').selectOption('A')
+  assert.equal(await page.getByLabel('记录标题').inputValue(),'仅样本 A 的核对标题')
+  await checkManual(three.file.samples[0])
+  await close()
   await nav('compare')
   assert.deepEqual(await test('pair-identities').locator('code').allTextContents(), [
     trials[0].hash,

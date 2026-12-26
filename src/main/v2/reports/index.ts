@@ -173,14 +173,30 @@ function cite(refs: References) {
 /** 供缺陷系统使用的纯文本摘录，与 HTML 共用相同投影与别名。 */
 export function bugSummary(file: CaseFile, options?: ReportOptions): string {
   const view = project(file, options)
-  const lines = [
+  const header = [
     view.lab ? '【实读演练】本机生成的合成转储，模块和故障均为虚构，不可用于真实故障归因。' : '',
     view.replay ? '【合成回放】' + synthetic : '',
     '内核崩溃调查' + (view.version === '—' ? '' : ' v' + view.version) + ' · ' + view.headline,
     view.handoffId ? '交接号 ' + view.handoffId : '',
     visibility(view), view.expose.notes ? noteRisk : ''
   ]
+  const sections = [header.filter(Boolean).join('\n')]
+  const [primary, ...others] = view.pairs
+  const pairLine = (p: ReportView['pairs'][number]) => p.name + ' · ' + p.result + '。' + p.text + cite(p.refs)
+  // 沿用离线报告的投影与顺序。直接观测和其余支持记录分开就近引用，避免在摘要中重复整组编号。
+  if (primary) {
+    const { name, result, observation, observationRefs, text, refs } = primary
+    if (observation && observationRefs.ids.length && text.startsWith(observation)) {
+      const supporting = {
+        ids: refs.ids.filter(id => !observationRefs.ids.includes(id)),
+        missing: Math.max(0, refs.missing - observationRefs.missing)
+      }
+      sections.push(name + ' · ' + result + '。' + observation + cite(observationRefs)
+        + '\n' + text.slice(observation.length) + cite(supporting))
+    } else sections.push(pairLine(primary))
+  }
   for (const s of view.samples) {
+    const lines = []
     const lead = s.candidates[0]
     lines.push('样本 ' + s.id + ' · ' + [s.stop, s.name, s.build ? 'Build ' + s.build : '', s.level].filter(Boolean).join(' · ')
       + cite(s.refs))
@@ -189,10 +205,13 @@ export function bugSummary(file: CaseFile, options?: ReportOptions): string {
     if (lead) lines.push('优先核对 ' + [lead.module, lead.version, lead.role, lead.symbols].filter(Boolean).join(' · ')
       + '。' + lead.basis + cite(lead.refs))
     lines.push('建议复核 · ' + s.next)
+    sections.push(lines.join('\n'))
   }
-  for (const p of view.pairs) lines.push(p.name + ' · ' + p.result + '。' + p.text + cite(p.refs))
-  for (const e of view.experiments) lines.push('复测 ' + e.target + ' · ' + e.runs + ' 次 · ' + e.outcome
+  sections.push(...others.map(pairLine))
+  const trials = []
+  for (const e of view.experiments) trials.push('复测 ' + e.target + ' · ' + e.runs + ' 次 · ' + e.outcome
     + (e.notes ? ' · ' + e.notes.replaceAll('<', '＜').replaceAll('>', '＞') : '') + cite(e.refs))
-  lines.push(view.experiments.length ? reproduction : '尚无复测记录。', caveat)
-  return lines.filter(Boolean).join('\n')
+  trials.push(view.experiments.length ? reproduction : '尚无复测记录。', caveat)
+  sections.push(trials.join('\n'))
+  return sections.join('\n\n')
 }

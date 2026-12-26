@@ -22,7 +22,8 @@ import {
   Trash2,
   Unplug
 } from 'lucide-react'
-import { windbgChecks } from '../../shared/v2/windbg'
+import { manualContext } from './manual-context'
+import './styles/handoff.css'
 import { bindHandoff } from '../../shared/v2/handoff'
 import {
   current,
@@ -226,7 +227,9 @@ function Report() {
       onClose={close}
       foot={
         <>
-          <span className="muted foot-message">导出的文件可独立离线打开，请妥善保管。</span>
+          <span className="muted foot-message" data-testid="report-output-note">
+            {show === 'summary' ? '复制会将预览中的整份摘要写入系统剪贴板。' : '导出的文件可独立离线打开，请妥善保管。'}
+          </span>
           <div className="grow" />
           {show === 'summary' ? (
             <>
@@ -328,7 +331,8 @@ function Manual({ initial }: { initial?: Target }) {
   const { file, target, busy, send, close, go } = useCase()
   const [id, pick] = useState<Target>(initial ?? target)
   const s = file.samples.find((x) => x.id === id)!
-  const [title, rename] = useState('WinDbg 核验记录')
+  const [titles, rename] = useState<Partial<Record<Target, string>>>({})
+  const title = titles[id] ?? 'WinDbg 核验记录'
   const [text, input] = useState('')
   const [state, setState] = useState<NonNullable<ManualInput['state']> | ''>('')
   const [moduleId, setModule] = useState('')
@@ -361,7 +365,7 @@ function Manual({ initial }: { initial?: Target }) {
       return false
     }
   })
-  const checks = windbgChecks(s.open?.value)
+  const context = manualContext(file, id)
   const canMark = !!s.power?.value.irp && modules.length > 0 && !s.symbolSnapshot && !replayEvent
   const submit = async () => {
     const result = await send({
@@ -417,7 +421,7 @@ function Manual({ initial }: { initial?: Target }) {
             </select>
           </Field>
           <Field label="记录标题">
-            <input maxLength={100} value={title} onChange={(e) => rename(e.target.value)} />
+            <input maxLength={100} value={title} onChange={(e) => rename({ ...titles, [id]: e.target.value })} />
           </Field>
         </div>
         {annotation && (
@@ -473,35 +477,47 @@ function Manual({ initial }: { initial?: Target }) {
           <Note tone="attention">这是教学材料，没有对应本机原件。手工记录也只适用于本次合成练习。</Note>
         ) : (
           <>
-            <div className="inline">
-              <strong>
-                样本 {s.id} · 第 {s.epoch} 代
-              </strong>
-              {s.open && <Refs ids={[s.open.ref]} />}
-              <small>WinDbg 核对清单</small>
-              <div className="grow" />
-              <Button
-                size="sm"
-                icon={FolderOpen}
-                disabled={busy}
-                onClick={() => send({ op: 'locate', sample: id })}
-              >
-                定位原件
-              </Button>
+            <div className="manual-location">
+              <div className="inline">
+                <input
+                  key={s.id}
+                  className="mono"
+                  aria-label="原件路径"
+                  value={s.file.path}
+                  readOnly
+                  onFocus={(e) => e.currentTarget.select()}
+                />
+                <Button
+                  size="sm"
+                  icon={FolderOpen}
+                  disabled={busy}
+                  onClick={() => send({ op: 'locate', sample: id })}
+                >
+                  定位原件
+                </Button>
+              </div>
+              <p className="body-desc">
+                在 WinDbg 选择 Open dump file 并粘贴路径。下列命令不会自动执行。联网和扩展由 WinDbg 自身设置控制。
+              </p>
             </div>
-            <input
-              className="mono"
-              aria-label="原件路径"
-              value={s.file.path}
-              readOnly
-              onFocus={(e) => e.currentTarget.select()}
-            />
-            <p className="body-desc">
-              在已安装的 WinDbg 中选择 Open dump file，粘贴上方路径。下列命令供手工核实，应用不会自动执行。WinDbg
-              的联网和扩展由其自身设置控制。
-            </p>
+            <section className="manual-identity" aria-label="本样本诊断码与参数" data-testid="manual-identity">
+              <div className="button-row">
+                <strong>样本 {s.id} · 第 {s.epoch} 代</strong>
+                <span>诊断码 <code data-testid="manual-diagnostic">{context.code ?? '未取得'}</code></span>
+                <Refs ids={[context.ref]} />
+              </div>
+              <dl>
+                {context.args.map((value, i) => (
+                  <div key={i}>
+                    <dt>Arg {i + 1}</dt>
+                    <dd><code data-arg={i + 1}>{value ?? '未取得'}</code></dd>
+                  </div>
+                ))}
+              </dl>
+              {context.notice && <p role="status">{context.notice}</p>}
+            </section>
             <ol className="manual-checks" aria-label="外部核对清单">
-              {checks.map((c, i) => (
+              {context.checks.map((c, i) => (
                 <li key={id + '-' + i}>
                   <input
                     readOnly
@@ -876,7 +892,7 @@ function HistoryView() {
       size="wide"
       onClose={close}
     >
-      <div className="dialog-pad">
+      <div className="dialog-pad history-view">
         <input
           type="search"
           data-autofocus

@@ -1,0 +1,56 @@
+.history-view .case-title small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.history-view .case-title small .mono {
+  display: inline-block;
+  white-space: nowrap;
+}
+.manual-location .mono {
+  min-width: 0;
+  flex: 1;
+}
+.manual-location .body-desc {
+  margin-top: 6px;
+}
+.manual-identity {
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 14px;
+  font-size: 13px;
+}
+.manual-identity .button-row {
+  column-gap: 14px;
+  row-gap: 6px;
+}
+.manual-identity .button-row code {
+  color: var(--accent);
+  font-weight: 600;
+}
+.manual-identity dl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px 12px;
+  margin-top: 7px;
+}
+.manual-identity dt {
+  color: var(--muted);
+  font-size: 12px;
+}
+.manual-identity dd {
+  margin-top: 2px;
+  color: var(--bright);
+}
+.manual-identity code {
+  user-select: text;
+}
+.manual-identity p {
+  margin-top: 6px;
+  color: var(--amber);
+}
+@media (max-width: 780px) {
+  .manual-identity dl {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

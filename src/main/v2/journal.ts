@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { current, stopCode, targets, type CaseFile, type Evidence, type FileInfo, type IndexRow, type Replay, type Sample, type Scope, type Target } from '../../shared/v2/case'
 import { receipt, type Vault } from './vault'
 import { labSpecs } from '../../shared/v2/lab'
+import { firstPair } from '../../shared/v2/pair-order'
 
 export function newCase(title:string,replay?:Replay):CaseFile {
   const at=new Date().toISOString()
@@ -10,8 +11,27 @@ export function newCase(title:string,replay?:Replay):CaseFile {
 
 export function summary(file:CaseFile):IndexRow {
   const judgment=current(file)
+  const count=file.samples.length
+  const version=judgment?.version??0
+  let text=judgment?.findings[0]?.headline??'尚未完成初查'
+  if(count>1) {
+    // 索引只记录当前版的分类和样本代号，不复制具体原因、模块、人工备注或原始记录。
+    const labels={
+      separate:'发现反例，建议分开复现',
+      joint:'疑似共同机制，需分别验证',
+      duplicate:'文件重复，仅计一次',
+      similar:'异常特征相似，暂缓合并',
+      unknown:'证据不足，分开保留'
+    }
+    const present=targets.filter(id=>file.samples.some(sample=>sample.id===id))
+    const pair=firstPair((judgment?.pairs??[]).filter(p=>p.left!==p.right&&present.includes(p.left)&&
+      present.includes(p.right)&&Object.hasOwn(labels,p.kind)))
+    const message=pair?pair.left+' / '+pair.right+' · '+labels[pair.kind]:judgment?'尚未形成联合判断':'尚未完成初查'
+    // 真实案件已有独立的份数标签，教学和演练占用同一个标签位置。
+    text=[version?'v'+version:'',file.replay||file.lab?count+' 份':'',message].filter(Boolean).join(' · ')
+  }
   return {id:file.id,title:file.title,updated:file.updated,replay:file.replay,lab:file.lab,codes:file.samples.map(s=>s.open?stopCode(s.open.value.code):'—'),
-    count:file.samples.length,version:judgment?.version??0,summary:(file.lab?'实读演练 · 合成转储 · ':'')+(judgment?.findings[0]?.headline??'尚未完成初查')}
+    count,version,summary:(file.lab?'实读演练 · 合成转储 · ':'')+text}
 }
 
 export function addSample(file:CaseFile,info:FileInfo) {

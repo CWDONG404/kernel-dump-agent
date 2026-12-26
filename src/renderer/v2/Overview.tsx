@@ -44,7 +44,6 @@ import {
   type Evidence,
   type Finding,
   type Pair,
-  type PairKind,
   type Sample
 } from '../../shared/v2/case'
 import {
@@ -65,8 +64,8 @@ import {
   StrengthBadge,
   useCase
 } from './common'
-export const priority: Record<PairKind, number> = { separate: 0, joint: 1, duplicate: 2, similar: 3, unknown: 4 }
-export const firstPair = (pairs: Pair[]) => [...pairs].sort((a, b) => priority[a.kind] - priority[b.kind])[0]
+import { firstPair, priority } from '../../shared/v2/pair-order'
+export { firstPair, priority }
 const outcome = (s: Sample) => {
   const link = handoff(s)
   if (link.status === 'unbound') return '标注待复核'
