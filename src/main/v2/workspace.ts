@@ -273,7 +273,8 @@ export class Workspace {
     if(input.state&&(!s.power?.value.irp||subtype(s)!==3||!input.phase||!m||!s.power.value.layers.some(l=>l.moduleId===m.id)))throw new Error('交接标注必须绑定本样本的电源请求、栈层和操作阶段')
     const binding=input.state&&input.state!=='unknown'?bindHandoff(s,m!.id):undefined
     const entry=journal.add(s.id,{title:input.title,detail:'用户提供的补充记录，尚未独立核实',op:'manual',source:'manual',
-      coverage:'complete',replaces:input.state?old?.ref:undefined},{...input,binding})
+      coverage:'complete',replaces:input.state?old?.ref:undefined},{...input,binding,
+        receivedAt:{opening:s.open?.ref,epoch:s.epoch,version:current(journal.file)?.version}})
     if(input.state) s.waits={ref:entry.id,value:{state:input.state,phase:input.phase!,owner:m!.name,binding,basis:'用户提供了外部手工标注，仍需独立核实。',origin:'manual'}}
     revise(journal.file,'人工补证',[s.id+' · 收到人工记录 '+entry.id+'，原始观察未被修改'])
     return entry.id

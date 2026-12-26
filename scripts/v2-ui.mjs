@@ -546,11 +546,30 @@ async function check(d, scale) {
   assert.equal((await d.snapshot()).file.turns.length, 0, '准备问题不能触发调查或外发')
   await page.getByLabel('调查问题').clear()
   await btn('WinDbg 接管').click()
+  assert.deepEqual(await page.locator('.manual-checks input').evaluateAll((items) => items.map((x) => x.value)), [
+    '.bugcheck',
+    'lm',
+    'kv',
+    '.exr ' + one.file.samples[0].open.value.args[2],
+    '.cxr ' + one.file.samples[0].open.value.args[3],
+    'kv'
+  ])
+  await page.locator('dialog .ref').first().click()
+  await test('raw-content').waitFor()
+  assert.match(await test('raw-content').innerText(), /args/)
+  await close()
+  await screen('windbg-checklist')
   await page.getByLabel('记录标题').fill('人工核对 · 合成文件')
   const note = 'a'.repeat(28000) + ' 分段查找唯一锚点 ' + '后续观察'.repeat(17560)
   await page.locator('dialog textarea').fill(note)
   await btn('保存补证').click()
   await d.waitForState((s) => !s.task && s.file.evidence.some((e) => e.op === 'manual'))
+  const manualEntry = (await d.snapshot()).file.evidence.find((e) => e.op === 'manual')
+  const atEntry = await page.evaluate(
+    async ([id, ref]) => JSON.parse(await window.kda.raw(id, ref)).receivedAt,
+    [one.file.id, manualEntry.id]
+  )
+  assert.deepEqual(atEntry, { epoch: 1, opening: one.file.samples[0].open.ref, version: 1 })
   await idleToast()
   await page.locator('.trial-list .ref').first().click()
   await page.getByPlaceholder('在完整原文中查找').fill('分段查找唯一锚点')
@@ -1019,6 +1038,10 @@ async function check(d, scale) {
     await d.waitForState((s) => s.file?.samples[0]?.power?.value.subtype === 4 && !s.task)
     assert.match(await test('power-proof').innerText(), /对象待核/)
     assert.match(await page.locator('.facts-grid').innerText(), /0x258\s*600 秒[\s\S]*持锁线程指针/)
+    await btn('WinDbg 接管').click()
+    assert.match(await page.getByLabel('第 4 条命令').inputValue(), /^!thread 0x[0-9a-f]{16}$/)
+    assert.equal(await page.locator('.manual-checks input').count(), 4)
+    await close()
     await test('power-proof').evaluate((el) => el.scrollIntoView({ block: 'center' }))
     await screen('pnp-unverified')
     await nav('symbols')

@@ -603,9 +603,54 @@
   border: 1px solid var(--line);
   font-size: 12.5px;
 }
-.command-list {
+.manual-checks {
+  list-style: none;
+  padding: 0 13px;
+  margin: -7px 0 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--well);
+}
+.manual-checks li {
+  min-height: 39px;
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(224px, 32%) 1fr;
+  gap: 12px;
+  padding: 4px 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.manual-checks li + li {
+  border-top: 1px solid var(--line);
+}
+.manual-checks input.mono {
+  background: transparent;
   color: var(--accent);
-  margin-top: -7px;
+  border-color: transparent;
+  min-width: 0;
+  padding: 5px 6px;
+  height: auto;
+  width: 100%;
+  font-size: 12px;
+}
+.manual-checks input.mono:hover {
+  border-color: var(--line);
+}
+.manual-checks input.mono:focus {
+  border-color: var(--accent);
+}
+.manual-checks b {
+  color: var(--muted);
+}
+@media (max-width: 660px) {
+  .manual-checks li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .manual-checks li span {
+    padding: 0 6px 4px;
+  }
 }
 .destination,
 .grant-info,

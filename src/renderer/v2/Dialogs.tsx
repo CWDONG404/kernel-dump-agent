@@ -22,6 +22,7 @@ import {
   Trash2,
   Unplug
 } from 'lucide-react'
+import { windbgChecks } from '../../shared/v2/windbg'
 import { bindHandoff } from '../../shared/v2/handoff'
 import {
   current,
@@ -38,6 +39,7 @@ import {
   Field,
   Hint,
   Note,
+  Refs,
   Surface,
   Switch,
   cn,
@@ -342,14 +344,7 @@ function Manual({ initial }: { initial?: Target }) {
       return false
     }
   })
-  const open = s.open?.value
-  const commands = ['.bugcheck', 'lm', 'kv']
-  if (open && [0x7e, 0x1000007e].includes(open.code)) {
-    if (BigInt(open.args[2]!) !== 0n) commands.push('.exr ' + open.args[2])
-    if (BigInt(open.args[3]!) !== 0n) commands.push('.cxr ' + open.args[3], 'kv')
-  } else if (open?.code === 0x3b && BigInt(open.args[2]!) !== 0n) commands.push('.cxr ' + open.args[2], 'kv')
-  else if (open?.code === 0x9f && BigInt(open.args[0]!) === 3n && BigInt(open.args[3]!) !== 0n)
-    commands.push('!irp ' + open.args[3], '!devstack ' + open.args[1])
+  const checks = windbgChecks(s.open?.value)
   const submit = async () => {
     const result = await send({
       op: 'manual',
@@ -410,7 +405,11 @@ function Manual({ initial }: { initial?: Target }) {
         ) : (
           <>
             <div className="inline">
-              <strong>从 WinDbg 打开原件</strong>
+              <strong>
+                样本 {s.id} · 第 {s.epoch} 代
+              </strong>
+              {s.open && <Refs ids={[s.open.ref]} />}
+              <small>WinDbg 核对清单</small>
               <div className="grow" />
               <Button
                 size="sm"
@@ -432,7 +431,23 @@ function Manual({ initial }: { initial?: Target }) {
               在已安装的 WinDbg 中选择 Open dump file，粘贴上方路径。下列命令供手工核实，应用不会自动执行。WinDbg
               的联网和扩展由其自身设置控制。
             </p>
-            <pre className="raw command-list">{commands.join('\n')}</pre>
+            <ol className="manual-checks" aria-label="外部核对清单">
+              {checks.map((c, i) => (
+                <li key={id + '-' + i}>
+                  <input
+                    readOnly
+                    value={c.query}
+                    aria-label={'第 ' + (i + 1) + ' 条命令'}
+                    className="mono"
+                    onFocus={(e) => e.currentTarget.select()}
+                  />
+                  <span>
+                    {c.parameter && <b>Arg {c.parameter} · </b>}
+                    {c.purpose}
+                  </span>
+                </li>
+              ))}
+            </ol>
           </>
         )}
         <Field label="原始记录与观察" desc="保存到此案件。模型默认看不到原始回填内容。">
