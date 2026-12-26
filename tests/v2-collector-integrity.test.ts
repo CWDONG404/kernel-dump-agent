@@ -7,8 +7,11 @@ import type { EnginePool, Query } from '../src/main/v2/bridge'
 import { actionKey, Collector } from '../src/main/v2/collector'
 import { inspect } from '../src/main/v2/files'
 import { addSample, Journal, newCase } from '../src/main/v2/journal'
+import { interpret } from '../src/main/v2/reasoning'
+import { checkModelFacts } from '../src/main/v2/model-facts'
+import { buildGraph } from '../src/shared/v2/graph'
 import { SymbolManagement } from '../src/main/v2/symbol-management'
-import { current } from '../src/shared/v2/case'
+import { current, type Turn } from '../src/shared/v2/case'
 import type { NativeModule, NativeModules, NativeOpen } from '../src/shared/v2/native'
 
 function moduleAt(index: number): NativeModule {
@@ -81,7 +84,11 @@ async function prepare(t: TestContext, change?: (page: NativeModules) => void) {
         }
         case 'power':
           return result(q.op, { subtype: 3, triageVerified: true, irp: '0xdada', requestThread: '0x3333',
-            threadId: 't0', layers: [], devices: [] })
+            threadId: 't0', layers: [], devices: [],
+            ...(q.detail === 'operation' ? { detailed: true, currentLocation: 1, stackCount: 1,
+              layers: [{ index: 1, current: true, moduleId: 'm1', module: 'Driver1.sys', device: '0x1212',
+                driverStart: moduleAt(1).base, major: 0x16, minor: 2, powerStateType: 'device', targetState: 4, completionMapping: 'unique',
+                completionModuleId: 'm2', completionRoutine: moduleAt(2).base }] } : {}) })
         case 'stack':
           return result(q.op, {
             threadId: q.threadId, contextRestored: true, truncated: false,
@@ -121,6 +128,32 @@ async function prepare(t: TestContext, change?: (page: NativeModules) => void) {
   }
   return { file, sample, calls, state, collector, signal, reopen, journal }
 }
+
+test('强制复查 power 沿用已核验细项，重开记录后须用双索引证明操作类型', async t => {
+  const { file, sample, collector, calls, signal } = await prepare(t)
+  const first = await collector.run({ sample: 'A', op: 'powerDetails' }, '查请求', signal)
+  const next = await collector.run({ sample: 'A', op: 'power' }, '保留详查复读', signal, true)
+  const ref = sample.power!.ref
+  assert.notEqual(first.refs[0], ref)
+  assert.deepEqual(next.refs, [ref])
+  assert.equal(file.evidence.find(e => e.id === ref)?.op, 'power')
+  assert.equal(calls.filter(q => q.op === 'power' && q.detail === 'operation').length, 2)
+  const restored = structuredClone(file)
+  const s = restored.samples[0]!
+  const key = actionKey({ sample: 'A', op: 'powerDetails' })
+  assert.equal(s.actions[key], ref)
+  assert.equal(s.actions[actionKey({ sample: 'A', op: 'power' })], ref)
+  const turn = { scope: 'A', modelRefs: [ref], modelNote: 'A 请求目标为 D0。' } as Turn
+  const checks = () => checkModelFacts(restored, turn, new Set([ref]))
+  const graph = () => buildGraph(restored, 'A', 'detail')
+  assert.equal(checks()[0]?.observation, '请求目标 D3')
+  assert.equal(checks()[0]?.mismatch, true)
+  assert(graph().edges.some(e => e.label === '回调地址落在' && e.refs.includes(ref)))
+  s.actions[key] = first.refs[0]!
+  assert.deepEqual(checks(), [])
+  assert(!graph().edges.some(e => e.label === '回调地址落在'))
+  assert(graph().nodes.some(n => n.kind === 'irp' && !n.title.includes('D3')))
+})
 
 test('模块覆盖按实际清单计算，PDB 异常不等于模块缺失，部分栈可从摘要回溯', async t => {
   const { file, sample } = await prepare(t, page => { page.modules[0]!.symbolState = 'error' })
@@ -281,6 +314,10 @@ test('重开后只为线程查询恢复内核 PDB，两条维护记录不进入�
   assert.equal(sample.moduleRefs.m2, prior.m2)
   assert.notEqual(sample.moduleRefs.m0, prior.m0)
   assert.equal(sample.power?.value.threadId, 'g1:t0')
+  const after = interpret(structuredClone(file), { ...turn, goal: '当前符号状态' })
+  assert.match(after.answer, /ntoskrnl\.exe · 已匹配/)
+  assert.ok(after.refs.includes(sample.moduleRefs.m0!))
+  assert.ok(!after.refs.includes(prior.m0!))
 })
 
 test('新实例已匹配时免重载，核对指定模块，导出表无需 PDB', async t => {

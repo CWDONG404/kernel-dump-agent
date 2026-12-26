@@ -4,7 +4,7 @@ import { mappedModule, powerThreadVerified } from './operation'
 
 const hex = (s?: string) => (s && /^0x[a-f0-9]{1,16}$/i.test(s) ? BigInt(s) : undefined)
 
-/** DbgEng 返回的可能是最近符号。模块边界、RVA 和位移必须属于同一映像。 */
+/** 故障指令和栈帧共用同一定位。只有返回 moduleId 时才可据此提名模块。 */
 export function framePosition(sample: Sample, f: NativeLocation) {
   const m = mappedModule(sample, f.ip, f.mapping, f.moduleId)
   if (!m) return { label: f.mapping === 'missing' ? '未映射' : '映像范围待核实' }
@@ -12,7 +12,7 @@ export function framePosition(sample: Sample, f: NativeLocation) {
   const relative = m.name + ' + 0x' + rva.toString(16)
   const delta = hex(f.displacement)
   if (f.rva !== undefined && hex(f.rva) !== rva)
-    return { label: relative, note: '记录的相对地址与范围推算不一致，按映像基址复算' }
+    return { label: relative, recomputed: true, note: '记录的相对地址与范围推算不一致，按映像基址复算' }
   if (
     f.symbol &&
     (m.symbolState === 'matched' || m.symbolState === 'exports') &&

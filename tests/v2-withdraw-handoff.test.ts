@@ -84,9 +84,20 @@ test('读取权撤回且 IRP 消失时仍可撤回人工方向，恢复原槽并
   delete c.symbolSnapshot
   c.epoch++
   c.actions = {}
+  // 与 Collector.clear 一样从空清单重读。旧页和新页重叠会被拒绝，不能再沿用上代凭据。
+  const previousModule = c.moduleRefs.m1
+  c.modules = []
+  c.moduleRefs = {}
+  c.stacks = []
+  delete c.moduleCount
+  delete c.moduleCoverage
+  delete c.open
   // 重新取得同一请求的新代记录，图谱不会采用上一代的打开记录或旧槽。
   const journal = new Journal(file, vault)
   await new Collector(journal).initial([c], new AbortController().signal)
+  assert.equal(c.moduleCoverage, 'complete')
+  assert.notEqual(c.moduleRefs.m1, previousModule)
+  assert.equal(file.evidence.find(e => e.id === c.moduleRefs.m1)?.epoch, c.epoch)
   journal.save()
   assert.deepEqual(c.power, { ref: file.evidence.findLast(e => e.op === 'power' && e.target === 'C')!.id, value: power.value })
   assert.ok((await w.request({ op: 'home' })).ok)

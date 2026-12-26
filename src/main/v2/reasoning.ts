@@ -5,6 +5,7 @@ import {
 import { actionKey } from './collector'
 import { activeSite, compareHandoff, compareTargets, handoff } from '../../shared/v2/handoff'
 import { diagnostic } from '../../shared/v2/live'
+import { currentObservations, moduleRecordOps, observationView, uniqueEvidence } from '../../shared/v2/module-record'
 import { failedPageAttempt, ioLimit, pageCheck, pageFailure } from '../../shared/v2/inpage'
 import { accessModule, isInPage, canFaultDetails, canPowerDetails, linkedThread, powerThreadVerified, threadLabel } from '../../shared/v2/operation'
 import { compareFaultSites,exceptionFamily,folded,isSystemPath,moduleKey,otherThreadHit,resolveModule,subtype } from './judgment'
@@ -184,14 +185,15 @@ export function hypotheses(file:CaseFile,scope:AskScope,query='',start?:number):
   const result:Hypothesis[]=[]
   const j=current(file)
   if(!j)return []
-  const samples=inScope(file,scope)
+  const raw=inScope(file,scope)
   const named=localFocus(file,scope,query,start)
-  if(named)return namedReview(file,samples,named).hypotheses
+  if(named)return namedReview(file,raw,named).hypotheses
   const peer=peerQuestion(query)
   if(peer){
-    const h=findPeer(file,samples,peer.id).hypothesis
+    const h=findPeer(file,raw,peer.id).hypothesis
     if(h)result.push(h)
   }
+  const samples=raw.map(s=>observationView(file,s))
   for(const pair of pairsInScope(file,scope)) {
     if(pair.kind==='duplicate')continue
     const a=samples.find(s=>s.id===pair.left)!,b=samples.find(s=>s.id===pair.right)!
@@ -374,14 +376,15 @@ function symbolChanges(file:CaseFile,s:Sample,refs:string[],names?:string[]) {
     return m&&names.includes(moduleKey(m.name))&&s.modules.filter(v=>v.loaded&&moduleKey(v.name)===moduleKey(m.name)).length===1
   }):s.symbols
   const latest=selected.at(-1)
-  const verification=latest&&file.evidence.find(e=>e.id===latest.ref&&e.target===s.id&&e.epoch===s.epoch&&
-    e.source==='symbols'&&e.op==='verify')
-  if(verification){
+  const records=uniqueEvidence(file)
+  const verification=latest&&records.get(latest.ref)
+  if(verification&&verification.target===s.id&&verification.epoch===s.epoch&&
+    verification.source==='symbols'&&verification.op==='verify'){
     refs.push(verification.id)
     return s.id+' · '+(verification.coverage==='complete'?'最近的候选 PDB 通过了文件核验，但还没有对应的重载记录。':
       '最近的候选 PDB 未通过文件核验，未据此重载。')+'不能据此认定已加载新符号。'
   }
-  const records=new Map(file.evidence.filter(e=>e.target===s.id&&e.source==='dbgeng').map(e=>[e.id,e]))
+  for(const [id,e] of records)if(e.target!==s.id||e.source!=='dbgeng')records.delete(id)
   const checks=selected.filter(x=>{
     const e=records.get(x.ref)
     return e?.op==='reload'&&e.epoch===s.epoch
@@ -396,7 +399,7 @@ function symbolChanges(file:CaseFile,s:Sample,refs:string[],names?:string[]) {
     refs.push(ref)
     if(!after||after.id!==moduleId||!['complete','partial'].includes(row.coverage)){
       changes.push(name+' 重载未成功，不能采用新状态。')
-    }else if(!old||old.epoch!==s.epoch-1||!['module','modules','reload'].includes(old.op)||
+    }else if(!old||old.epoch!==s.epoch-1||!moduleRecordOps.includes(old.op)||
       !['complete','partial'].includes(old.coverage)||before?.id!==moduleId||before.name.toLowerCase()!==after.name.toLowerCase()||
       before.base!==after.base||before.size!==after.size||before.timestamp!==after.timestamp||before.checksum!==after.checksum){
       changes.push(name+' 本次为'+symbolNames[after.symbolState]+'，缺少可核验的前次依据。')
@@ -433,8 +436,7 @@ function symbolChanges(file:CaseFile,s:Sample,refs:string[],names?:string[]) {
   return s.id+' · '+changes.join('')
 }
 function targetAnswer(file:CaseFile,s:Sample,refs:string[]){
-  const records=new Map(file.evidence.filter(e=>e.target===s.id&&e.epoch===s.epoch&&
-    ['dbgeng','replay'].includes(e.source)&&['complete','partial'].includes(e.coverage)).map(e=>[e.id,e]))
+  const records=currentObservations(file,s)
   if(!s.open||s.symbolSnapshot||records.get(s.open.ref)?.op!=='open'||['failed','cancelled','opening'].includes(s.status))return '本次现场读取未完成，暂时无法核对访问目标。'
   refs.push(s.open.ref)
   if(!exceptionFamily(s.open.value.code))return '该停止码不适用当前 0x7E 访问目标检查。'
@@ -455,7 +457,7 @@ function targetAnswer(file:CaseFile,s:Sample,refs:string[]){
   if(!f.detailed)return '尚未取得可核验的访问目标细项。请核对异常记录及转储覆盖情况。'
   const target=accessModule(s)
   const moduleRef=target&&s.moduleRefs[target.id]
-  const mapped=target&&moduleRef&&['modules','module','reload'].includes(records.get(moduleRef)?.op??'')
+  const mapped=target&&moduleRef&&moduleRecordOps.includes(records.get(moduleRef)?.op??'')
   const access=({read:'读取',write:'写入',execute:'执行'} as const)[f.access!]
   const where=mapped?'落在 '+target.name+' 的已加载映像范围内':
     f.targetClass==='zero'?'为零地址':f.targetClass==='low'?'为低地址':'没有可核实的唯一映像归属'
@@ -468,7 +470,8 @@ export function interpret(file:CaseFile,turn:Turn) {
   const goal=intent(turn.goal)
   const j=current(file)
   if(!j)return {answer:'没有初查记录，无法回答。',refs:[]}
-  const samples=inScope(file,turn.scope)
+  const raw=inScope(file,turn.scope)
+  const samples=raw.map(s=>observationView(file,s))
   const rows=j.findings.filter(f=>samples.some(s=>s.id===f.target))
   const refs:string[]=[]
   const text:string[]=[]
@@ -491,7 +494,7 @@ export function interpret(file:CaseFile,turn:Turn) {
     }
     if(named.keys.length&&goal==='release')text.push('以下是样本范围内的复测，仍需单独核对点名模块的构建。',...releaseAnswer(file,turn,refs))
   }else if(peer){
-    const result=findPeer(file,samples,peer.id)
+    const result=findPeer(file,raw,peer.id)
     text.push(...result.lines)
     refs.push(...result.refs)
     if(turn.method==='model'&&turn.calls&&file.grant?.fields.question===false)
@@ -522,20 +525,23 @@ export function interpret(file:CaseFile,turn:Turn) {
   }else if(goal==='symbols'){
     const compare=/变|前后|补.{0,6}后|重载|重新加载|差异|更新|改善|changed?|reload/i.test(turn.goal)
     for(const s of samples){
+      if(s.symbolSnapshot){
+        text.push(s.id+' · 已撤回符号目录授权，上次核查仅供历史对照。重新加载后再确认当前符号。')
+        refs.push(s.symbolSnapshot.ref)
+        continue
+      }
       if(compare)text.push(symbolChanges(file,s,refs))
-      const valid=new Set(file.evidence.filter(e=>e.target===s.id&&e.epoch===s.epoch&&
-        (e.source==='dbgeng'||e.source==='replay')&&(e.coverage==='complete'||e.coverage==='partial')&&
-        ['modules','module','reload','lookup'].includes(e.op)).map(e=>e.id))
+      const valid=currentObservations(file,s)
       const ids=unique([s.fault?.value.moduleId,...s.power?.value.layers.map(l=>l.moduleId)??[],
         rows.find(f=>f.target===s.id)?.candidates[0]?.moduleId,s.symbols.at(-1)?.moduleId,
         s.modules.find(m=>m.loaded&&/^(nt|ntoskrnl|ntkrnlmp)$/.test(folded(m.name)))?.id])
       const status=ids.map(id=>resolveModule(s,id)).filter(m=>!!m).flatMap(m=>{
         const ref=s.moduleRefs[m.id]
-        if(!ref||!valid.has(ref))return []
+        if(!ref||!moduleRecordOps.includes(valid.get(ref)?.op??''))return []
         refs.push(ref)
         return [m.name+' · '+symbolNames[m.symbolState]+(m.symbolState==='matched'&&m.hasTypes?'，有类型信息':'')]
       })
-      const probes=s.lookups.filter(e=>valid.has(e.ref)).slice(-4).map(e=>{refs.push(e.ref);return [e.value.name,e.value.field].filter(Boolean).join('.')})
+      const probes=s.lookups.filter(e=>valid.get(e.ref)?.op==='lookup').slice(-4).map(e=>{refs.push(e.ref);return [e.value.name,e.value.field].filter(Boolean).join('.')})
       text.push(s.id+' · '+(status.join('，')||'没有可核实的关键模块')+(probes.length?'。已核实 '+probes.join('、'):''))
     }
     text.push(compare?'符号匹配有助于解释现场，不能单独证明责任，也无法恢复转储未保存的页面。':

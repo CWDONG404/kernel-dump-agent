@@ -7,7 +7,8 @@ import {
   type Target
 } from '../../shared/v2/case'
 import type { NativeModule } from '../../shared/v2/native'
-import { accessModule, canFaultDetails, mappedModule, moduleKey } from '../../shared/v2/operation'
+import { moduleRecordOps } from '../../shared/v2/module-record'
+import { accessModule, canFaultDetails, detailRecorded, mappedModule, moduleKey } from '../../shared/v2/operation'
 
 // 明确选样才缩小调查。普通的“比较访问目标”仍逐份检查；不根据用户输入的地址发起读取。
 export function peerQuestion(query: string): { id?: Target } | undefined {
@@ -63,7 +64,7 @@ function observe(records: Map<string, Evidence>, s: Sample) {
     !/^0x[0-9a-f]{1,16}$/i.test(f.rva)
   )
     return
-  const verified = (id: string | undefined, ops: string[]) => {
+  const verified = (id: string | undefined, ops: readonly string[]) => {
     if (!id) return false
     const e = records.get(id)
     return (
@@ -74,15 +75,15 @@ function observe(records: Map<string, Evidence>, s: Sample) {
       (e.coverage === 'complete' || e.coverage === 'partial')
     )
   }
-  if (!verified(s.open.ref, ['open']) || !verified(s.fault.ref, [f.detailed ? 'faultDetails' : 'fault'])) return
+  if (!verified(s.open.ref, ['open']) || !verified(s.fault.ref, f.detailed ? ['fault', 'faultDetails'] : ['fault'])) return
+  if (f.detailed && !detailRecorded(s, 'fault', records.get(s.fault.ref))) return
   const site = mappedModule(s, f.ip, f.mapping, f.moduleId)
   const target = accessModule(s)
-  const moduleOps = ['module', 'modules', 'reload', 'lookup']
   if (
     !site ||
-    !verified(s.moduleRefs[site.id], moduleOps) ||
+    !verified(s.moduleRefs[site.id], moduleRecordOps) ||
     BigInt(f.ip) - BigInt(site.base) !== BigInt(f.rva) ||
-    (target && !verified(s.moduleRefs[target.id], moduleOps))
+    (target && !verified(s.moduleRefs[target.id], moduleRecordOps))
   )
     return
   const address = BigInt(f.accessAddress!)

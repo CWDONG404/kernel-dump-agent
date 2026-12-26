@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { practice } from '../scripts/v2-harness'
 import { revise } from '../src/main/v2/judgment'
+import { Journal } from '../src/main/v2/journal'
 import { project } from '../src/main/v2/reports/projection'
 import { buildGraph } from '../src/shared/v2/graph'
 import { exceptionName, pnpTimeout, stopException } from '../src/shared/v2/scene'
@@ -38,6 +39,9 @@ async function setup() {
   const s = file.samples[1]!
   return {
     s,
+    faultRef: () => new Journal(file).add(s.id, {
+      op: 'fault', source: 'replay', coverage: 'complete', title: '合成异常记录', detail: ''
+    }, {}).id,
     view() {
       revise(file, '演练输入')
       return { summary: project(file).samples[1]!, graph: buildGraph(file, 'B', 'detail') }
@@ -86,8 +90,8 @@ test('PDO 链上的未见、缺页与已印证在报告和带编号的图谱上�
   }
 })
 test('0x7E 访问违规信息不全时，不能依靠冲突的残留字段声明访问类型', async () => {
-  const { s, view } = await setup()
-  const ref = s.power!.ref
+  const { s, view, faultRef } = await setup()
+  const ref = faultRef()
   delete s.power
   const ip = s.modules[1]!.base
   s.open!.value.code = 0x7e
@@ -115,8 +119,8 @@ test('0x7E 访问违规信息不全时，不能依靠冲突的残留字段声明
   assert(graph.nodes.some((n) => n.title.includes('访问参数') && n.level === 'missing'))
 })
 test('零地址执行保留异常和上下文的正向事实，不暗示故障目标是当前栈的模块', async () => {
-  const { s, view } = await setup()
-  const ref = s.power!.ref
+  const { s, view, faultRef } = await setup()
+  const ref = faultRef()
   delete s.power
   s.open!.value.code = 0x7e
   s.open!.value.args = ['0xffffffffc0000005', '0x0', '0x2100', '0x2200']

@@ -1,13 +1,15 @@
 import { BUGCHECK_NAMES } from '../../shared/bugcheck'
 import { ioLimit, pageCheck, pageFailure } from '../../shared/v2/inpage'
 import { diagnostic } from '../../shared/v2/live'
+import { observationView } from '../../shared/v2/module-record'
+import { framePosition } from '../../shared/v2/stack'
 import { stopException } from '../../shared/v2/scene'
 import {
   current, displayAddress, pairNames, stopCode, unique,
   type Candidate, type CaseFile, type Finding, type Judgment, type Pair, type Sample, type Strength
 } from '../../shared/v2/case'
 import type { NativeModule } from '../../shared/v2/native'
-import { activeSite, compareHandoff, deviceCorroborated, handoff, requestSites } from '../../shared/v2/handoff'
+import { activeSite, compareHandoff, deviceCorroborated, deviceModule, handoff, requestSites } from '../../shared/v2/handoff'
 import { accessModule, accessStatus, isInPage, callbackModule, canFaultDetails, linkedThread, mappedModule, moduleKey,
   nullExecution, pdoCheck, powerThreadAddressMatch, powerThreadVerified, targetLabel, threadLabel } from '../../shared/v2/operation'
 import { positionObservation } from './access-peer'
@@ -30,7 +32,7 @@ export function compareFaultSites(a:Sample,b:Sample) {
   if(!m||!n)return
   const image=!!m.timestamp&&m.timestamp===n.timestamp&&m.size===n.size&&moduleKey(m.name)===moduleKey(n.name)&&
     (!m.checksum||!n.checksum||m.checksum===n.checksum)&&(!m.pdbKey||!n.pdbKey||m.pdbKey===n.pdbKey)
-  const rva=!!x.rva&&!!y.rva&&BigInt(x.rva)===BigInt(y.rva)&&
+  const rva=!!x.rva&&!!y.rva&&/^0x[0-9a-f]{1,16}$/i.test(x.rva)&&/^0x[0-9a-f]{1,16}$/i.test(y.rva)&&BigInt(x.rva)===BigInt(y.rva)&&
     BigInt(x.ip)-BigInt(m.base)===BigInt(x.rva)&&BigInt(y.ip)-BigInt(n.base)===BigInt(y.rva)
   const statusCode=(s:Sample)=>{
     const open=s.open?.value
@@ -54,7 +56,7 @@ export function otherThreadHit(s:Sample) {
   const fault=s.fault?.value
   const site=activeSite(s)
   const primary=fault&&fault.contextIP!=='mismatch'&&fault.exceptionRecord!=='mismatch'?
-    mappedModule(s,fault.ip,fault.mapping,fault.moduleId):site?.module
+    resolveModule(s,framePosition(s,fault).moduleId):site?.module
   if(!primary||isSystemPath(primary.name)||!s.threads)return
   if(!s.power?.value.threadId&&s.threads.value.threads.filter(t=>t.current).length!==1)return
   for(const stack of s.stacks) {
@@ -62,7 +64,7 @@ export function otherThreadHit(s:Sample) {
     if(id===s.power?.value.threadId||id==='current'||id==='exception'||!stack.value.contextRestored)continue
     const row=s.threads.value.threads.find(t=>t.id===id&&!t.current)
     if(!row)continue
-    const frame=stack.value.frames.find(f=>f.moduleId===primary.id&&mappedModule(s,f.ip,f.mapping,f.moduleId))
+    const frame=stack.value.frames.find(f=>f.moduleId===primary.id&&framePosition(s,f).moduleId===primary.id)
     if(frame)return {module:primary,row,frame,refs:unique([s.open?.ref,site?s.power?.ref:s.fault?.ref,
       s.moduleRefs[primary.id],s.threadRefs?.[id]??s.threads.ref,stack.ref])}
   }
@@ -114,7 +116,7 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
   const candidates:Candidate[]=[]
   let level:Strength='limited',location='',summary='当前只能确认停止条件。',next='核对当前栈、相关模块和停止参数，再选择专业调查路径。'
   const add=(m:NativeModule | undefined,info:Omit<Candidate,'name'|'version'|'moduleId'>)=>{
-    if(!m||candidates.some(c=>c.moduleId===m.id)) return
+    if(!m||!s.moduleRefs[m.id]||candidates.some(c=>c.moduleId===m.id)) return
     candidates.push({...info,name:m.name,version:m.version,moduleId:m.id,refs:unique([...info.refs,s.moduleRefs[m.id]])})
   }
   if(code===0x9f) {
@@ -154,7 +156,7 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
           next='补充同一事件的在途记录，或在下轮复测中保留请求交接时间线。'
         }
       }
-      const rows=[...(p?.layers??[])].sort((a,b)=>Number(b.current)-Number(a.current))
+      const sites=requestSites(s).sort((a,b)=>Number(b.layer.current)-Number(a.layer.current))
       if(active&&p?.detailed){
         refs.push(s.moduleRefs[active.module.id]!)
         const target=targetLabel(active.layer)
@@ -166,10 +168,10 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
           refs.push(s.moduleRefs[callback.id]!)
         }
       }
-      for(const layer of [...rows,...p?.devices??[]]){
-        const m=resolveModule(s,layer.moduleId)
+      const rows=sites.map(({layer,module})=>({layer,m:module,isInIRP:true}))
+      const devices=(p?.devices??[]).map(layer=>({layer,m:deviceModule(s,layer),isInIRP:false}))
+      for(const {layer,m,isInIRP} of [...rows,...devices]){
         if(!m) continue
-        const isInIRP=rows.includes(layer)
         const bound=isInIRP&&observation.binding?.moduleId===m.id&&observation.binding.slot===layer.index
         const held=bound&&w?.state==='queued'
         const why=held?(w.origin==='manual'?'人工标注称请求在此层等待下发，待独立复核。':'发送前队列记录与本机受阻请求相符。'):isInIRP&&layer.current?'当前 IRP 栈位置关联该模块的设备。':
@@ -214,12 +216,13 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
   } else if(faultFamily(code)) {
     const f=s.fault?.value
     if(s.fault) refs.push(s.fault.ref)
-    const m=resolveModule(s,f?.moduleId)
+    const position=f&&framePosition(s,f)
+    const m=resolveModule(s,position?.moduleId)
     const contradiction=f?.exceptionRecord==='mismatch'||f?.contextIP==='mismatch'
     const corroborated=exceptionFamily(code)&&f?.contextIP==='match'&&f.exceptionRecord==='match'
-    const uniqueIP=f?.mapping==='unique'&&!!m&&BigInt(f.ip)>=BigInt(m.base)&&BigInt(f.ip)<BigInt(m.end)
-    const symbol=!!m&&m.symbolState==='matched'?f?.symbol:''
-    location=uniqueIP&&m?(symbol||m.name+(f?.rva?' + '+displayAddress(f.rva):'')):displayAddress(f?.ip)
+    location=position&&(m||position.recomputed)?position.label:displayAddress(f?.ip)
+    if(f?.moduleId&&(m||position?.recomputed))refs.push(s.moduleRefs[f.moduleId]!)
+    if(position?.note&&(position.recomputed||m&&f?.symbol&&!position.relative))gaps.push(position.note)
     const zero=nullExecution(s), accessKind=accessStatus(s)
     if(zero) {
       summary='异常记录、保存的 RIP 和停止参数共同印证零地址执行。当前 CPU 栈不能确定原调用方。'
@@ -228,12 +231,12 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
       level='conflict'
       summary=code===0x3b?'第 2 参数与保存上下文的指令地址冲突。暂缓归属判断。':'停止参数、异常记录或保存的指令地址互相矛盾。暂缓归属判断。'
       gaps.push('现场记录不一致，需要分别核对异常和上下文')
-    } else if(uniqueIP&&m) {
+    } else if(m) {
       level=corroborated?'direct':'linked'
       const access=accessKind==='verified'&&f?.access?({read:'读',write:'写',execute:'执行'}[f.access]+'访问，'):''
       summary=access+'参数中的指令地址落在 '+m.name+' 的加载范围内。'+(corroborated?'上下文和异常记录均相符。':
         code===0x3b&&f?.contextIP==='match'?'保存的 RIP 与第 2 参数一致。仍需核实异常对象来源。':'仍需独立核实故障前的调用路径。')
-    } else gaps.push('指令地址没有唯一、完整的模块范围匹配')
+    } else if(!position?.recomputed)gaps.push('指令地址没有唯一、完整的模块范围匹配')
     const io=pageCheck(s)
     const issue=io?'调入异常':'访问违规'
     if(accessKind==='missing_parameters')gaps.push(issue+'记录缺少操作或目标参数，不能判断读、写、执行及访问目标')
@@ -249,7 +252,7 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
       if(!io.result)gaps.push(io.text)
       next=io.next
     }
-    if(uniqueIP&&m) add(m,{role:contradiction?'possibleVictim':isSystemPath(m.name)?'observer':'site',level,
+    if(m) add(m,{role:contradiction?'possibleVictim':isSystemPath(m.name)?'observer':'site',level,
       reason:contradiction?'参数地址在模块范围内，但保存的现场互相冲突。':'故障指令地址唯一映射到此模块。'+(corroborated?'另有两项现场核验。':''),
       against:io?ioLimit:'发生异常的代码可能使用了上游传入的坏对象，现场位置不能证明损坏来源。',next,refs:[...refs]})
     if(!zero&&f?.detailed&&canFaultDetails(s)){
@@ -300,8 +303,8 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
     if((subtype(s)===3||subtype(s)===4)&&thread!==linkedId||thread===s.power?.value.threadId&&thread!==linkedId||
       exceptionFamily(code)&&BigInt(base.value.args[1]!)===0n)continue
     for(const frame of stack.value.frames){
-      if(frame.mapping!=='unique'||candidates.length>=10) continue
-      const m=resolveModule(s,frame.moduleId)
+      if(frame.mapping!=='unique'||candidates.length>=10||candidates.some(c=>c.moduleId===frame.moduleId)) continue
+      const m=resolveModule(s,framePosition(s,frame).moduleId)
       add(m,{role:m&&isSystemPath(m.name)?'observer':'participant',level:'limited',
         reason:(thread==='exception'?'异常现场':thread==='current'?'当前线程':subtype(s)===3?'请求关联线程':'持锁线程')+'栈的第 '+frame.index+' 帧在此模块内。',
         against:'栈帧仅表示调用路径的一部分，不能单独作为责任证据。',
@@ -489,13 +492,14 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
 export function revise(file:CaseFile,trigger:string,extra:string[]=[]):Judgment {
   const prev=current(file)
   const incomplete=new Set(file.evidence.filter(e=>e.coverage!=='complete').map(e=>e.id))
-  const findings=file.samples.map(s=>describeSample(s,incomplete))
-  const pairs=file.samples.flatMap((s,i)=>file.samples.slice(i+1).map(t=>compare(s,t,findings)))
+  const samples=file.samples.map(s=>observationView(file,s))
+  const findings=samples.map(s=>describeSample(s,incomplete))
+  const pairs=samples.flatMap((s,i)=>samples.slice(i+1).map(t=>compare(s,t,findings)))
   // 两个位置假设可同时成立：某对的指令相似，另一对的访问目标互相对齐。
   // 新的观察会修改论据与下一步，不能据此把两份事故合并。
   for(const row of pairs){
     if(row.kind!=='similar'&&row.kind!=='unknown')continue
-    const a=file.samples.find(s=>s.id===row.left)!,b=file.samples.find(s=>s.id===row.right)!
+    const a=samples.find(s=>s.id===row.left)!,b=samples.find(s=>s.id===row.right)!
     const position=positionObservation(file,a,b)
     if(!position)continue
     row.refs=unique([...row.refs,...position.refs])

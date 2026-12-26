@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { allowance, exercisePolicy, fresh, practice, simulatedGateway } from '../scripts/v2-harness'
+import { Journal } from '../src/main/v2/journal'
 import { Investigator } from '../src/main/v2/agent'
 import { revise } from '../src/main/v2/judgment'
 import { bindHandoff } from '../src/shared/v2/handoff'
@@ -269,6 +270,9 @@ test('设备附加和回调指针分开陈述，二者都不能坐实请求经�
   p.layers[0]!.completionModuleId = mod.id
   p.layers[0]!.completionMapping = 'unique'
   p.layers[0]!.completionRoutine = mod.base
+  s.power!.ref = new Journal(file).add(s.id, {
+    op: 'powerDetails', source: 'replay', coverage: 'complete', title: '合成完成回调', detail: ''
+  }, p).id
   const callback = await ask('为什么是 OrbitBus.sys？', 'B')
   assert.match(callback.answer, /完成回调指针.*未证明已调用/)
   assert(!callback.hypotheses.some((h) => h.verdict === 'supported'))

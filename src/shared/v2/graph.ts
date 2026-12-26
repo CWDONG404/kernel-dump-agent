@@ -3,8 +3,10 @@ import {
   coverageNames, current, displayAddress, pairNames, roleNames, sourceNames, stopCode, symbolNames, targets,
   type CaseFile, type Evidence, type Sample, type Scope, type Target
 } from './case'
-import type { NativeLocation, NativeModule, NativePowerLayer } from './native'
-import { activeSite, handoff, requestSites } from './handoff'
+import type { NativeModule, NativePowerLayer } from './native'
+import { observationView, uniqueEvidence } from './module-record'
+import { framePosition } from './stack'
+import { activeSite, deviceModule, handoff, requestSites } from './handoff'
 import { accessModule, callbackModule, linkedThread, nullExecution, powerThreadVerified, targetLabel, threadLabel } from './operation'
 import { diagnostic } from './live'
 import { ioLimit, pageCheck } from './inpage'
@@ -48,16 +50,9 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
   const samples = file.samples.filter(s => targets.includes(s.id) && (scope === 'all' || scope === s.id))
   const multi = samples.length > 1
   const judgment = current(file)
-  const evidence = new Map<string, Evidence>()
-  const repeat = new Set<string>()
-  for (const e of file.evidence) {
-    if (!/^E\d{3,12}$/.test(e.id)) continue
-    if (evidence.has(e.id)) repeat.add(e.id)
-    else evidence.set(e.id, e)
-  }
-  for (const id of repeat) evidence.delete(id)
+  const evidence = uniqueEvidence(file)
   const valid = (target: Target, ref?: string) => {
-    if (!ref) return
+    if (!ref || !/^E\d{3,12}$/.test(ref)) return
     const e = evidence.get(ref)
     const sample = samples.find(s => s.id === target)
     if (e && sample && e.target === target && e.source !== 'model'
@@ -98,12 +93,13 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
 
   function appendSample(s: Sample) {
     const a = s.id
-    const native = (id?: string) => {
+    const native = (id?: string, ...ops: string[]) => {
       const row = valid(a, id)
-      return row && good(row) && ['dbgeng', 'replay', 'symbols'].includes(row.source) ? row : undefined
+      return row && good(row) && row.source === (file.replay ? 'replay' : 'dbgeng')
+        && (!ops.length || ops.includes(row.op)) ? row : undefined
     }
     const open = s.open?.value
-    const start = native(s.open?.ref)
+    const start = native(s.open?.ref, 'open')
     if (!open || !start) {
       const failed = file.evidence.findLast(e => e.op === 'open' && !good(e) && valid(a, e.id) === e)
       if (failed) roots.set(a, node(a, 'missing', 'evidence', 0, 0, a + ' · 未取得现场',
@@ -127,7 +123,6 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
       else modules.set(m.id, m)
     }
     for (const id of duplicates) modules.delete(id)
-    const ranges = [...modules.values()].map(m => ({ id: m.id, lo: hex(m.base), hi: hex(m.end) }))
     const moduleNodes = new Map<string, string>()
     function moduleNode(m: NativeModule, rank: number) {
       const e = native(s.moduleRefs[m.id])
@@ -149,34 +144,33 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
       edge(id, sym, '符号状态', '模块记录给出了当前符号代的加载与核验状态。', level, [e.id])
       return id
     }
-    function attachLocation(from: string, location: NativeLocation, ref: string, rank: number) {
-      const ip = hex(location.ip)
-      if (ip === undefined || location.mapping !== 'unique' || !location.moduleId) return
-      const matched = ranges.filter(r => r.lo !== undefined && r.hi !== undefined && r.lo <= ip && ip < r.hi)
-      if (matched.length !== 1 || matched[0]!.id !== location.moduleId) return
-      const m = modules.get(location.moduleId)!
+    function attachLocation(from: string, ip: string, position: ReturnType<typeof framePosition>, ref: string, rank: number) {
+      const m = position.moduleId && modules.get(position.moduleId)
+      if (!m) return
       const to = moduleNode(m, rank)
       if (!to) return
-      edge(from, to, '地址落在', '指令地址 ' + address(location.ip) + ' 唯一位于此模块范围内，仅定位执行位置。',
+      const nearest = position.relative ? '（' + position.note + ' ' + position.label + '）' : ''
+      edge(from, to, '地址落在', '指令地址 ' + address(ip) + ' 唯一位于 ' + (position.relative ?? position.label) + nearest + '，仅定位执行位置。',
         'fact', [ref, s.moduleRefs[m.id]!])
     }
 
     let fault = ''
     const f = s.fault?.value
-    const faultRef = native(s.fault?.ref)
+    const faultRef = native(s.fault?.ref, 'fault', 'faultDetails')
     if (f && faultRef && hex(f.ip) !== undefined) {
       const zero = nullExecution(s)
       const av = accessText(s)
       const mismatch = f.exceptionRecord === 'mismatch' || f.contextIP === 'mismatch'
         || hex(f.savedIP) !== undefined && hex(f.ip) !== hex(f.savedIP)
-      const limited = f.mapping !== 'unique' || f.exceptionRecord === 'missing' || f.contextIP === 'missing'
+      const position = framePosition(s, f)
+      const limited = !position.moduleId || f.exceptionRecord === 'missing' || f.contextIP === 'missing'
       const level = mismatch ? 'conflict' : !zero && limited ? 'missing' : 'fact'
       fault = node(a, 'fault', 'exception', 1, 1, mismatch ? '异常现场冲突' : zero ? '零地址执行' : '故障指令', address(f.ip),
         zero ? av!.text + '当前线程栈不能确定此前的调用方。' :
         '停止参数指令地址 ' + address(f.ip) + '。' + (mismatch ? '现场记录存在矛盾，暂缓归属。'
           : limited ? '上下文或地址映射尚不完整。' : '该位置不等于损坏来源。'), level, [faultRef.id])
       edge(root, fault, '核对现场', '按停止类型核对参数中的指令地址、异常记录或保存的上下文。', level, [start.id, faultRef.id])
-      attachLocation(fault, f, faultRef.id, 4)
+      attachLocation(fault, f.ip, position, faultRef.id, 4)
       if (mismatch || f.savedIP) {
         const saved = node(a, 'context', 'evidence', 2, mismatch ? 2 : 6,
           mismatch ? '现场交叉核验' : '保存的 RIP', address(f.savedIP),
@@ -185,7 +179,7 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
         edge(fault, saved, mismatch ? '记录冲突' : '保存现场', '比较同一份转储的停止参数、异常记录和保存的寄存器。', level, [faultRef.id])
       }
       const io = pageCheck(s)
-      if (io && start.op === 'open' && ['fault', 'faultDetails'].includes(faultRef.op)) {
+      if (io) {
         const ioLevel = io.result && !mismatch ? 'fact' : mismatch ? 'conflict' : 'missing'
         const detail = io.text + ioLimit + io.next
         const refs = [start.id, faultRef.id]
@@ -199,7 +193,7 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
       }
       if (hex(f.accessAddress) !== undefined && (!av || av.state === 'fact' || !f.accessStatus && !io)) {
         const op = f.access ? ({ read: '读', write: '写', execute: '执行' })[f.access] : '访问'
-        const readable = f.targetPage === 'captured' ? '调试器能读取目标处一个字节，不能推断运行时权限。'
+        const readable = !f.detailed ? '' : f.targetPage === 'captured' ? '调试器能读取目标处一个字节，不能推断运行时权限。'
           : f.targetPage === 'unavailable' ? '调试器无法读取目标字节，不能据此推断运行时权限。' : ''
         const uncertain = av?.state === 'missing'
         const memory = node(a, 'memory', 'memory', 2, mismatch && multi ? 7 : 2, uncertain ? '记录地址待核' : op + '目标地址', address(f.accessAddress),
@@ -216,7 +210,7 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
       }
     }
     const power = s.power?.value
-    const powerRef = native(s.power?.ref)
+    const powerRef = native(s.power?.ref, 'power', 'powerDetails')
     let irp = ''
     let watch = ''
     let linkedId = ''
@@ -268,7 +262,7 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
           }
           const devices = new Map<bigint, string>()
           const active = power.layers.filter(layer => layer.current)
-          const sites = new Set(requestSites(s).map(site => site.layer))
+          const sites = new Map(requestSites(s).map(site => [site.layer, site.module]))
           function layerNode(layer: NativePowerLayer, inRequest: boolean) {
             const primary = inRequest && layer.current && active.length === 1
             const merged = mode === 'focus' && multi && !!watch && primary
@@ -284,13 +278,12 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
               if (inRequest) edge(irp, device, primary ? '当前栈位置' : '请求栈位置', 'IRP 槽位记录了该设备地址。', 'fact', [ref])
               else if (!entity) edge(root, device, '设备链成员', '从物理设备调查到的附加设备，不代表请求必经。', 'link', [ref])
             }
-            const m = layer.moduleId ? modules.get(layer.moduleId) : undefined
-            if (!m || (layer.driverStart && hex(layer.driverStart) !== hex(m.base))) return
-            if (layer.module && layer.module.toLowerCase() !== m.name.toLowerCase()) return
+            const m = inRequest ? sites.get(layer) : deviceModule(s, layer)
+            if (!m || modules.get(m.id) !== m) return
             const to = moduleNode(m, primary ? 4 : 10)
             if (!to) return
             const refs = [ref, s.moduleRefs[m.id]!]
-            const callback = inRequest && sites.has(layer) && callbackModule(s, layer)
+            const callback = inRequest && callbackModule(s, layer)
             if (callback && modules.has(callback.id)) {
               const callbackNode = moduleNode(callback, primary ? 5 : 11)
               if (callbackNode) {
@@ -410,14 +403,15 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
       for (const [index, frame] of frames.entries()) {
         if (hex(frame.ip) === undefined || !Number.isSafeInteger(frame.index) || frame.index < 0) continue
         const rank = index ? Math.max(11, baseRank + index + 1) : baseRank + 1
-        const level = frame.mapping === 'unique' ? 'fact' : 'missing'
+        const position = framePosition(s, frame)
+        const level = position.moduleId ? 'fact' : 'missing'
         const key = 'frame-' + e.id + '-' + index
         const contextName = id === 'current' ? '当前' : id === 'exception' ? '异常' : id
         const fr = node(a, key, 'frame', 2, rank, contextName + ' · 栈帧 #' + frame.index, address(frame.ip),
           '栈内记录的指令地址 ' + address(frame.ip) + '。' + (stack.truncated ? '本栈已截断。' : '')
           + (level === 'missing' ? '模块映射不完整或不唯一。' : '未从相邻位置推断直接调用。'), level, [e.id])
         edge(owner, fr, '包含帧', '此帧直接来自该上下文的展开记录。', 'fact', [e.id])
-        attachLocation(fr, frame, e.id, rank + 1)
+        attachLocation(fr, frame.ip, position, e.id, rank + 1)
       }
       if (stack.truncated || !stack.contextRestored || !frames.length || e.coverage === 'partial') {
         const gap = node(a, 'limit-' + e.id, 'evidence', 4, Math.max(6, baseRank + 1),
@@ -440,7 +434,7 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
     }
     for (const lookup of s.lookups.slice(-12)) {
       const found = moduleNodes.get(lookup.value.moduleId)
-      const e = native(lookup.ref)
+      const e = native(lookup.ref, 'lookup')
       if (!found || !e) continue
       const evidence = node(a, 'lookup-' + e.id, 'evidence', 4, 12, '符号查询', lookup.value.name,
         '仅确认所查名称的解析结果。查询成功不能证明运行现场仍保留对应对象页。', 'fact', [e.id])
@@ -449,7 +443,7 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
     clipped += Math.max(0, s.lookups.length - 12)
 
   }
-  for (const s of samples) appendSample(s)
+  for (const s of samples) appendSample(observationView(file, s))
 
   function sourceFor(target: Target, refs: string[], cap = 4) {
     const choices = distinct(refs.flatMap(ref => byRef.get(ref) ?? []))

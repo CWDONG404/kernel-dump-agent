@@ -1,5 +1,6 @@
 import type { CaseFile, Evidence, Target } from '../../shared/v2/case'
 import type { NativeModule } from '../../shared/v2/native'
+import { moduleRecordOps } from '../../shared/v2/module-record'
 
 /** 仅由 window.kda.raw(caseId, ref) 成功返回后填入。切换引用时旧正文不能沿用。 */
 export type RawRecord = { caseId: string; ref: string; digest: string; text: string }
@@ -81,9 +82,7 @@ export function lookupDestination(file: CaseFile, e?: Evidence, raw?: RawRecord)
       ref.instance === e.instance &&
       ref.source === 'dbgeng' &&
       ['complete', 'partial'].includes(ref.coverage) &&
-      ['modules', 'module', 'reload', 'session-module', 'session-reload', 'symbol-refresh'].includes(
-        ref.op
-      ) &&
+      moduleRecordOps.includes(ref.op) &&
       file.evidence.indexOf(ref) < file.evidence.indexOf(e)
     )
       return { ...base, module: { id: m.id, name: m.name } }

@@ -1,5 +1,23 @@
-import type { Sample } from './case'
+import type { Action, Evidence, Sample } from './case'
 import type { NativeFault, NativeModule, NativePower, NativePowerLayer } from './native'
+
+export function actionKey(a:Action){
+  // 首轮自动取栈省略 current，工具页显式传 current，两次观察必须归入同一个槽位。
+  const thread=a.op==='stack'&&a.threadId==='current'?undefined:a.threadId
+  return [a.op,a.moduleId,thread,a.kind,a.name,a.field,a.offset??0].join('|')
+}
+
+/** 显式详查有自己的动作名。强制复读基础动作时，仅采集器确认实际执行了详查才会同时更新两个索引。 */
+export function detailRecorded(s: Sample, op: 'fault' | 'power', row?: Evidence) {
+  const current = s[op]
+  if (!current?.value.detailed || !row || row.id !== current.ref || row.target !== s.id ||
+    row.epoch !== s.epoch || !['dbgeng', 'replay'].includes(row.source) ||
+    !['complete', 'partial'].includes(row.coverage)) return false
+  const detail = op === 'fault' ? 'faultDetails' : 'powerDetails'
+  if (row.op === detail) return true
+  return row.op === op && s.actions[actionKey({ sample: s.id, op })] === row.id &&
+    s.actions[actionKey({ sample: s.id, op: detail })] === row.id
+}
 
 export const moduleKey=(name:string)=>name.toLowerCase().split(/[\\/]/).at(-1)??''
 
@@ -132,11 +150,16 @@ export function targetLabel(layer: NativePowerLayer): string | undefined {
 export function mappedModule(s: Sample, value?: string, mapping?: NativeFault['mapping'], id?: string): NativeModule | undefined {
   const pointer = address(value)
   if (mapping !== 'unique' || !id || !pointer || !s.moduleRefs[id] || s.moduleCoverage !== 'complete') return
-  const candidates = s.modules.filter(m => {
+  let found: NativeModule | undefined
+  for (const m of s.modules) {
+    if (!m.loaded) continue
     const base = address(m.base), end = address(m.end)
-    return m.loaded && !!base && !!end && base + BigInt(m.size) === end && pointer >= base && pointer < end
-  })
-  if (candidates.length === 1 && candidates[0]!.id === id) return candidates[0]
+    const inside = !!base && !!end && pointer >= base && pointer < end
+    if (m.id !== id && !inside) continue
+    if (found || m.id !== id || !inside || !Number.isSafeInteger(m.size) || base + BigInt(m.size) !== end) return
+    found = m
+  }
+  return found
 }
 
 export function accessModule(s: Sample) {

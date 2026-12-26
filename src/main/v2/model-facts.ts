@@ -1,6 +1,7 @@
 import type { CaseFile, ModelCheck, Target, Turn } from '../../shared/v2/case'
 import { askTargets } from '../../shared/v2/case'
 import { handoff, activeSite } from '../../shared/v2/handoff'
+import { observationView, uniqueEvidence } from '../../shared/v2/module-record'
 import { canFaultDetails, targetLabel } from '../../shared/v2/operation'
 
 // 非自由文本的权威字段只取本轮确实展示过的样本、动作和记录。意见里的自然语言
@@ -61,10 +62,11 @@ function readsAsOpposite(text: string, f: Fact) {
 function facts(file: CaseFile, turn: Turn, visible: Set<string>) {
   const values: Fact[] = []
   const scope = askTargets(turn.scope)
-  const evidence = new Map(file.evidence.map((e) => [e.id, e]))
-  for (const sample of file.samples) {
-    const id = sample.id
-    if (!scope.includes(id) || sample.symbolSnapshot) continue
+  const evidence = uniqueEvidence(file)
+  for (const original of file.samples) {
+    const id = original.id
+    if (!scope.includes(id) || original.symbolSnapshot) continue
+    const sample = observationView(file, original)
     function add(ref: string, topic: Fact['topic'], code: string, observation: string, ops: string[]) {
       const e = evidence.get(ref)
       if (
@@ -76,7 +78,7 @@ function facts(file: CaseFile, turn: Turn, visible: Set<string>) {
       )
         return
       if (e.source !== 'manual' && e.epoch !== sample.epoch) return
-      if (e.source === 'manual' ? topic !== 'queue' : !['dbgeng', 'replay'].includes(e.source)) return
+      if (e.source === 'manual' ? topic !== 'queue' : e.source !== (file.replay ? 'replay' : 'dbgeng')) return
       values.push({ sample: id, topic, code, observation, ref })
     }
     const record = handoff(sample)
@@ -97,14 +99,14 @@ function facts(file: CaseFile, turn: Turn, visible: Set<string>) {
       active &&
       sample.power.value.layers.slice(0, 10).includes(active.layer) &&
       targetLabel(active.layer)
-    if (power && sample.power) add(sample.power.ref, 'power', power, '请求目标 ' + power, ['powerDetails'])
+    if (power && sample.power) add(sample.power.ref, 'power', power, '请求目标 ' + power, ['power', 'powerDetails'])
     const f = sample.fault?.value
     if (f && sample.fault && f.access && canFaultDetails(sample)) {
       const action = { read: '读', write: '写', execute: '执行' }[f.access]
       add(sample.fault.ref, 'operation', action, '访问操作 · ' + action, ['fault', 'faultDetails'])
       if (f.detailed && f.targetClass) {
         const location = { zero: '零地址', low: '低地址', kernel: '内核地址', other: '其他地址' }[f.targetClass]
-        add(sample.fault.ref, 'address', f.targetClass, '目标 · ' + location, ['faultDetails'])
+        add(sample.fault.ref, 'address', f.targetClass, '目标 · ' + location, ['fault', 'faultDetails'])
       }
     }
   }

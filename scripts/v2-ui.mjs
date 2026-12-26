@@ -898,6 +898,11 @@ async function check(d, scale) {
   await drag([trials[4].path])
   const origin = await d.waitForState((s) => s.file?.samples[0].fault?.value.access && !s.task)
   assert.ok(!origin.file.samples[0].fault.value.detailed)
+  const sourceSample = origin.file.samples[0]
+  const sourceModule = sourceSample.modules.find((m) => m.id === sourceSample.fault.value.moduleId)
+  const sceneRva = BigInt(sourceSample.fault.value.ip) - BigInt(sourceModule.base)
+  assert((await test('scene-location').innerText()).includes(sourceModule.name + ' + 0x' + sceneRva.toString(16)))
+  assert.equal(await test('scene-location').locator('.ref').first().innerText(),sourceSample.moduleRefs[sourceModule.id])
   await test('scene-faultDetails').click()
   const deep = await d.waitForState((s) => s.file?.samples[0].fault?.value.detailed && !s.task)
   const access = deep.file.samples[0].fault

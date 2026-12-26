@@ -2,13 +2,15 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fresh, practice } from '../scripts/v2-harness'
 import { allowed } from '../src/main/v2/collector'
+import { Journal } from '../src/main/v2/journal'
 import { compareFaultSites, otherThreadHit, revise } from '../src/main/v2/judgment'
 import { preparePlan } from '../src/main/v2/planning'
 import { hypotheses, options } from '../src/main/v2/reasoning'
 import { project } from '../src/main/v2/reports/projection'
 import { current, type CaseFile, type Sample, type Turn } from '../src/shared/v2/case'
 import { buildGraph } from '../src/shared/v2/graph'
-import { activeSite, compareHandoff } from '../src/shared/v2/handoff'
+import { activeSite, compareHandoff, deviceModule } from '../src/shared/v2/handoff'
+import { observationView } from '../src/shared/v2/module-record'
 import { accessModule, callbackModule, canFaultDetails, canPowerDetails, linkedThread, targetLabel } from '../src/shared/v2/operation'
 
 const turn:Turn = {
@@ -21,7 +23,7 @@ function packet(file:CaseFile) {
   return { data: JSON.parse(request.user), refs }
 }
 
-function setTarget(s:Sample,state:number) {
+function setTarget(file:CaseFile,s:Sample,state:number) {
   const layer = activeSite(s)!.layer
   s.power!.value.detailed=true
   layer.powerStateType='device'
@@ -29,6 +31,7 @@ function setTarget(s:Sample,state:number) {
   layer.completionRoutine=s.modules[0]!.base
   layer.completionMapping='unique'
   layer.completionModuleId=s.modules[0]!.id
+  s.power!.ref=new Journal(file).add(s.id,{op:'powerDetails',source:'replay',coverage:'complete',title:'合成请求细项',detail:''},s.power!.value).id
   return layer
 }
 
@@ -38,9 +41,9 @@ test('同名同阶段的交接须先核验追加目标，不把 D3/D0 的差异�
   for(const sample of ['B','C'] as const) await collector.run({sample,op:'wait'},'验证交接',fresh())
   revise(file,'对照基线')
   assert.equal(current(file)!.pairs[2]!.kind,'separate')
-  setTarget(b,4)
+  setTarget(file,b,4)
   assert.equal(compareHandoff(b,c).comparable,false)
-  const maybe=setTarget(c,1)
+  const maybe=setTarget(file,c,1)
   revise(file,'请求目标不同')
   const relation=compareHandoff(b,c)
   assert.equal(relation.target,'different')
@@ -82,9 +85,42 @@ test('只在本地已匹配内核符号和有效请求满足时允许追加，�
   assert(!canPowerDetails(s))
 })
 
+test('无效设备基址和错误的 IRP 槽位不能生成模块关系、回调或调查候选',async()=>{
+  const {file}=await practice()
+  const s=file.samples[1]!,layer=setTarget(file,s,4)
+  const p=s.power!.value
+  p.devices=[{...layer,driverStart:s.modules[0]!.base}]
+  p.layers=[{...layer,major:0x00}]
+  assert.equal(activeSite(s),undefined)
+  const graph=buildGraph(file,'B','detail')
+  assert(graph.nodes.some(n=>n.kind==='irp'))
+  assert(!graph.edges.some(e=>['驱动对象','回调地址落在','请求关联','当前位置关联'].includes(e.label)))
+  assert(!revise(file,'重验槽位').findings[1]!.candidates.some(c=>c.role==='request'))
+})
+
+test('附加设备独立核对 DriverStart、设备地址、加载身份和本代模块凭据，不借用同名模块',async()=>{
+  const {file}=await practice()
+  const s=file.samples[1]!, p=s.power!.value, device=p.devices[0]!
+  const original=s.moduleRefs[device.moduleId!]!
+  const resolve=()=>deviceModule(observationView(file,s),p.devices[0]!)
+  assert.equal(resolve()?.id,device.moduleId)
+  for(const change of [{driverStart:undefined},{driverStart:'0x124'},{device:'0x0'},{reason:'缺页'},{module:'Other.sys'}]){
+    p.devices[0]={...device,...change}
+    assert.equal(resolve(),undefined)
+  }
+  p.devices[0]=device
+  s.moduleRefs[device.moduleId!]=s.open!.ref
+  assert.equal(resolve(),undefined)
+  s.moduleRefs[device.moduleId!]=original
+  const loaded=resolve()!
+  s.modules.push({...loaded})
+  assert.equal(resolve(),undefined)
+  assert.equal(activeSite(s),undefined)
+})
+
 test('回调只在唯一范围内归属，截断、重叠或越界均不向模型和图谱输出归属边',async()=>{
   const {file}=await practice()
-  const s=file.samples[1]!,layer=setTarget(s,4)
+  const s=file.samples[1]!,layer=setTarget(file,s,4)
   assert.equal(callbackModule(s,layer)?.id,'m0')
   const hasEdge=()=>buildGraph(file,'B','detail').edges.some(e=>e.label==='回调地址落在')
   assert(hasEdge())
@@ -154,7 +190,8 @@ test('0x7E 需要访问违规原始记录相符。跨样本比较只公开映像
     open.code=0x7e
     open.args[0]='0xffffffffc0000005'
     open.args[1]=location.base
-    s.fault={ref:s.stacks[0]!.ref,value:{
+    const ref=new Journal(file).add(s.id,{op:'faultDetails',source:'replay',coverage:'complete',title:'合成访问细项',detail:''},{}).id
+    s.fault={ref,value:{
       ip:location.base,rva:'0x0',moduleId:location.id,mapping:'unique',exceptionRecord:'match',exceptionCode:'0xc0000005',
       exceptionAddress:location.base,contextIP:'match',access:'write',accessAddress:target.base,detailed:true,
       targetClass:'kernel',targetPage:'unavailable',targetMapping:'unique',targetModuleId:target.id

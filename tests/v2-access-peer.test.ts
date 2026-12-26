@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { addSample, Journal, newCase } from '../src/main/v2/journal'
+import { actionKey } from '../src/main/v2/collector'
+import { checkModelFacts } from '../src/main/v2/model-facts'
+import { buildGraph } from '../src/shared/v2/graph'
 import { findPeer, peerProjection, peerQuestion } from '../src/main/v2/access-peer'
 import { revise } from '../src/main/v2/judgment'
 import { nextLocal, interpret } from '../src/main/v2/reasoning'
@@ -165,6 +168,86 @@ test('目标到故障指令用各自映像相对位置，反向关系要有另�
   assert.equal(peerProjection(file, b, a)?.leftTargetAtRightIP, true)
   assert.match(interpret(file, turn).answer, /不能证明调用关系/)
   assert.deepEqual(interpret(file, { ...turn, scope: 'AB' }).refs.sort(), h.support.sort())
+})
+
+test('会话重开和延迟加载后，访问目标、符号回答和跨样本对照认可同一模块凭据', () => {
+  for (const op of ['module', 'modules', 'reload', 'session-module', 'session-reload', 'symbol-refresh']) {
+    const { a, b, file, turn, probe } = scene()
+    probe(a)
+    const e = file.evidence.find(e => e.id === a.moduleRefs.m0)!
+    e.op = op
+    e.coverage = 'partial'
+    const restored = structuredClone(file)
+    const relation = peerProjection(restored, restored.samples[0]!, restored.samples[1]!)
+    assert(buildGraph(restored, 'A', 'detail').edges.some(edge => edge.label === '访问目标落在' && edge.refs.includes(e.id)), op)
+    assert.equal(relation?.leftTargetAtRightIP, true, op)
+    assert.ok(relation?.refs.includes(e.id) && relation.refs.includes(b.moduleRefs.m0!))
+    const request = (goal: string) => interpret(restored, { ...turn, scope: 'A', goal })
+    const target = request('访问目标在哪')
+    assert.match(target.answer, /落在 Peer\.sys 的已加载映像范围内/, op)
+    const status = request('当前符号状态')
+    assert.match(status.answer, /Peer\.sys · 延迟加载/, op)
+    for (const reply of [status, target]) assert.ok(reply.refs.includes(e.id))
+  }
+})
+
+test('查询、错误代次、错来源及重复凭据不能对访问位置、模块状态或跨样本关系背书', () => {
+  for (const mode of ['lookup', 'symbol-attempt-reload', 'failed', 'old', 'other', 'source', 'duplicate']) {
+    const { a, b, file, turn, probe } = scene()
+    probe(a)
+    const e = file.evidence.find(e => e.id === a.moduleRefs.m0)!
+    if (mode === 'failed') e.coverage = 'failed'
+    else if (mode === 'old') e.epoch--
+    else if (mode === 'other') e.target = b.id
+    else if (mode === 'source') e.source = 'replay'
+    else if (mode === 'duplicate') file.evidence.push({ ...e })
+    else e.op = mode
+    assert.equal(peerProjection(file, a, b), undefined, mode)
+    assert(!buildGraph(file, 'A', 'detail').nodes.some(n => n.kind === 'module' || n.kind === 'symbol'), mode)
+    for (const goal of ['访问目标在哪', '当前符号状态']) {
+      const reply = interpret(file, { ...turn, scope: 'A', goal })
+      assert.doesNotMatch(reply.answer, /Peer\.sys/, mode)
+      assert.ok(!reply.refs.includes(e.id), mode)
+    }
+  }
+})
+
+test('强制复读 fault 返回详查，冷启动后双索引仍支持目标对照、直接引用与模型核对', () => {
+  const { file, a, turn, probe } = scene()
+  probe(a)
+  const ref = a.fault!.ref
+  file.evidence.find(e => e.id === ref)!.op = 'fault'
+  for (const op of ['fault', 'faultDetails'] as const) a.actions[actionKey({ sample: 'A', op })] = ref
+  const restored = structuredClone(file)
+  assert.equal(peerProjection(restored, restored.samples[0]!, restored.samples[1]!)?.leftTargetAtRightIP, true)
+  const checks = checkModelFacts(restored, { ...turn, modelRefs: [ref], modelNote: 'A 访问了零地址。' }, new Set([ref]))
+  assert.equal(checks[0]?.mismatch, true)
+  assert.match(checks[0]!.observation, /目标 · 内核地址/)
+  assert(buildGraph(restored, 'A', 'detail').edges.some(e => e.label === '访问目标落在' && e.refs.includes(ref)))
+  assert.match(interpret(restored, { ...turn, scope: 'A', goal: '访问目标在哪' }).answer, /落在 Peer\.sys/)
+})
+
+test('普通 fault、索引只绑定其一或错绑旧记录，不能冒充访问目标详查', () => {
+  for (const mode of ['none', 'fault', 'faultDetails', 'old', 'undetailed']) {
+    const { file, a, b, turn, probe } = scene()
+    const old = a.fault!.ref
+    probe(a)
+    const ref = a.fault!.ref
+    file.evidence.find(e => e.id === ref)!.op = 'fault'
+    for (const op of ['fault', 'faultDetails'] as const) {
+      if (mode === op || mode === 'undetailed') a.actions[actionKey({ sample: 'A', op })] = ref
+      if (mode === 'old') a.actions[actionKey({ sample: 'A', op })] = op === 'fault' ? ref : old
+    }
+    if (mode === 'undetailed') a.fault!.value.detailed = false
+    const checks = checkModelFacts(file, { ...turn, modelRefs: [ref], modelNote: 'A 访问了零地址。' }, new Set([ref]))
+    assert.equal(checks[0]?.observation, '访问操作 · 写', mode)
+    assert(!peerProjection(file, a, b)?.leftTargetAtRightIP, mode)
+    const graph = buildGraph(file, 'A', 'detail')
+    assert(graph.edges.some(e => e.label === '地址落在'), mode)
+    assert(!graph.edges.some(e => e.label === '访问目标落在'), mode)
+    assert(!graph.nodes.some(n => /目标字节/.test(n.detail)), mode)
+    assert.doesNotMatch(interpret(file, { ...turn, scope: 'A', goal: '访问目标在哪' }).answer, /落在 Peer\.sys/, mode)
+  }
 })
 
 test('反向映像身份不可核对不能判为反例', () => {

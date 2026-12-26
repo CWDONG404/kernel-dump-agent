@@ -9,7 +9,7 @@ import { exerciseOpen, exerciseRead, exerciseWait } from './replay'
 import { lookupWindow, reloadDependencies } from './reload-dependencies'
 import { bindHandoff, requestSites } from '../../shared/v2/handoff'
 import { pageFailure } from '../../shared/v2/inpage'
-import { accessStatus, canFaultDetails, isInPage, canPowerDetails, mappedModule, nullExecution, pdoCheck,
+import { accessStatus, actionKey, canFaultDetails, isInPage, canPowerDetails, mappedModule, nullExecution, pdoCheck,
   powerThreadVerified, targetLabel, threadLabel } from '../../shared/v2/operation'
 
 export type Progress = (state:Omit<Activity,'at'>,save?:boolean)=>void
@@ -25,11 +25,7 @@ export const actionShape=z.discriminatedUnion('op',[
   z.strictObject({sample,op:z.literal('lookup'),kind:z.enum(['field','symbol','type','export']),moduleId,name,field:member.optional()}),
   z.strictObject({sample,op:z.enum(['power','fault','powerDetails','faultDetails','exception','wait'])})
 ])
-export function actionKey(a:Action){
-  // 首轮自动取栈省略 current，工具页显式传 current，两次观察必须归入同一个槽位。
-  const thread=a.op==='stack'&&a.threadId==='current'?undefined:a.threadId
-  return [a.op,a.moduleId,thread,a.kind,a.name,a.field,a.offset??0].join('|')
-}
+export { actionKey }
 export function allowed(s:Sample,action:Action,replay:boolean) {
   const a=actionShape.parse(action)
   if(s.id!==a.sample||!s.open)throw new Error('必须先打开该样本并核实目标')

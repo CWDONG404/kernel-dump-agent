@@ -1,7 +1,7 @@
 import { ScanSearch, ChevronRight, ArrowUpRight } from 'lucide-react'
 import { displayAddress, type Sample } from '../../shared/v2/case'
 import { failedPageAttempt, ioLimit, pageCheck } from '../../shared/v2/inpage'
-import { activeSite, requestSites } from '../../shared/v2/handoff'
+import { activeSite, deviceModule, requestSites } from '../../shared/v2/handoff'
 import type { NativePowerLayer } from '../../shared/v2/native'
 import {
   accessModule,
@@ -102,13 +102,13 @@ export function RequestLayer({ s, layer: l }: { s: Sample; layer: NativePowerLay
   const { modal } = useCase()
   const bound = requestSites(s).find((x) => x.layer === l)
   const target = bound && s.power?.value.detailed ? targetLabel(l) : undefined
-  const callback = callbackModule(s, l)
+  const callback = bound && callbackModule(s, l)
   const minor = bound && l.minor !== undefined ? minorNames[l.minor] : undefined
   return (
     <div className="irp-layer">
       <span className="mono">{String(l.index).padStart(2, '0')}</span>
-      <button className="link mono" disabled={!l.moduleId} onClick={() => modal('module', l.moduleId, s.id)}>
-        {l.module ?? '未知模块'}
+      <button className="link mono" disabled={!bound} onClick={() => modal('module', bound?.module.id, s.id)}>
+        {bound?.module.name ?? '模块待核实'}
       </button>
       <span className="mono quiet">{displayAddress(l.device)}</span>
       {l.current && <Hint tone="purple">当前栈位置</Hint>}
@@ -200,19 +200,22 @@ export function PowerFacts({ s }: { s: Sample }) {
             <ChevronRight size={14} />
             设备附加链 · {p.devices.length} 层<span>与请求栈分开核对</span>
           </summary>
-          {p.devices.map((d, i) => (
-            <div key={i}>
-              <span className="mono">{displayAddress(d.device)}</span>
-              <button
-                className="link mono"
-                disabled={!d.moduleId}
-                onClick={() => modal('module', d.moduleId, s.id)}
-              >
-                {d.module ?? '未映射'}
-              </button>
-              <Refs ids={[s.power?.ref, d.moduleId ? s.moduleRefs[d.moduleId] : undefined]} />
-            </div>
-          ))}
+          {p.devices.map((d, i) => {
+            const module = deviceModule(s, d)
+            return (
+              <div key={i}>
+                <span className="mono">{displayAddress(d.device)}</span>
+                <button
+                  className="link mono"
+                  disabled={!module}
+                  onClick={() => modal('module', module?.id, s.id)}
+                >
+                  {module?.name ?? '模块待核实'}
+                </button>
+                <Refs ids={[s.power?.ref, module && s.moduleRefs[module.id]]} />
+              </div>
+            )
+          })}
         </details>
       )}
       <Check s={s} power />

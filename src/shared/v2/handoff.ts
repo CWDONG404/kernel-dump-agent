@@ -12,22 +12,34 @@ const equal = (a?: string, b?: string): Relation => !a || !b ? 'unknown' : a ===
 const address = (s?: string) => s && /^0x[0-9a-f]{1,16}$/i.test(s) ? BigInt(s) : undefined
 const aligned = (a?: string, b?: string) => !!address(a) && address(a) === address(b)
 
+// 设备和 IRP 层都必须能用 DriverStart 复核映像。附加设备不因此成为请求槽位。
+function matchesDevice(s: Sample, layer: NativePowerLayer, module: NativeModule) {
+  return !!s.moduleRefs[module.id] && !layer.reason && !!address(layer.device) &&
+    aligned(layer.driverStart, module.base) && (!layer.module || layer.module.toLowerCase() === module.name.toLowerCase())
+}
+export function deviceModule(s: Sample, layer: NativePowerLayer) {
+  if (!layer.moduleId || !s.power?.value.devices.includes(layer)) return
+  const modules = s.modules.filter(m => m.loaded && m.id === layer.moduleId)
+  const m = modules[0]
+  if (modules.length === 1 && m && matchesDevice(s, layer, m)) return m
+}
+
 /** 只核实被当前 IRP 记录的电源槽。设备附加链、栈帧和同名加载项均不能代替这个绑定。 */
 export function requestSites(s: Sample): RequestSite[] {
   const open = s.open?.value, p = s.power?.value
   if (open?.code !== 0x9f || Number(open.args[0]) !== 3 || p?.subtype !== 3 ||
     !p.irp || !aligned(open.args[3], p.irp)) return []
   const sites: RequestSite[] = []
-  const loaded = new Map(s.modules.filter(m => m.loaded).map(m => [m.id, m]))
+  const loaded = new Map<string, NativeModule | undefined>()
+  for (const m of s.modules) if (m.loaded) loaded.set(m.id, loaded.has(m.id) ? undefined : m)
   for (const layer of p.layers) {
     const { index, major, minor, device, moduleId } = layer
     const module = moduleId && loaded.get(moduleId)
-    if (!module || !s.moduleRefs[module.id] || layer.reason || !device || !address(device) ||
+    if (!module || !device || !matchesDevice(s, layer, module) ||
       !Number.isInteger(index) || index < 1 || p.stackCount !== undefined && index > p.stackCount ||
       p.currentLocation !== undefined && (index < p.currentLocation || layer.current !== (index === p.currentLocation)) ||
       p.layers.filter(row => row.index === index).length !== 1 ||
-      major !== 0x16 || minor === undefined || !Number.isInteger(minor) || minor < 0 || minor > 3 ||
-      !aligned(layer.driverStart, module.base) || (layer.module && layer.module.toLowerCase() !== module.name.toLowerCase())) continue
+      major !== 0x16 || minor === undefined || !Number.isInteger(minor) || minor < 0 || minor > 3) continue
     sites.push({ module, layer, binding: { moduleId: module.id, slot: index, irp: p.irp, device, major, minor } })
   }
   return sites

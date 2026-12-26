@@ -7,9 +7,11 @@ import {
   type Hypothesis,
   type Sample
 } from '../../shared/v2/case'
-import { activeSite, compareHandoff, handoff, requestSites } from '../../shared/v2/handoff'
+import { activeSite, compareHandoff, deviceModule, handoff, requestSites } from '../../shared/v2/handoff'
+import { currentObservations, moduleRecordOps, observationView } from '../../shared/v2/module-record'
+import { framePosition } from '../../shared/v2/stack'
 import type { NativeModule } from '../../shared/v2/native'
-import { accessModule, callbackModule, mappedModule, powerThreadVerified, targetLabel } from '../../shared/v2/operation'
+import { accessModule, callbackModule, powerThreadVerified, targetLabel } from '../../shared/v2/operation'
 import { isSystemPath, moduleKey } from './judgment'
 import type { Goal, Option } from './reasoning'
 
@@ -67,9 +69,6 @@ export function localFocus(
   }
 }
 
-// 这些动作会更新当前模块记录。会话维护后的模块和初查模块采用相同的证据要求。
-const moduleOps = ['modules', 'module', 'reload', 'session-module', 'session-reload', 'symbol-refresh']
-
 /** 只标注获准的本轮原文里明确出现的名称。序号按去重后的首次出现顺序，从 1 开始。 */
 export function questionModules(file: CaseFile, s: Sample, keys: string[]) {
   const indices = new Map<string, number>()
@@ -81,17 +80,8 @@ export function questionModules(file: CaseFile, s: Sample, keys: string[]) {
     s.moduleCoverage !== 'complete'
   )
     return indices
-  const records = new Map<string, string | undefined>()
-  for (const e of file.evidence) {
-    const usable =
-      !records.has(e.id) &&
-      e.target === s.id &&
-      e.epoch === s.epoch &&
-      e.source === (file.replay ? 'replay' : 'dbgeng') &&
-      ['complete', 'partial'].includes(e.coverage)
-    records.set(e.id, usable ? e.op : undefined)
-  }
-  if (records.get(s.open.ref) !== 'open') return indices
+  const records = currentObservations(file, s)
+  if (records.get(s.open.ref)?.op !== 'open') return indices
   const positions = new Map(keys.map((name, i) => [name, i + 1]))
   const matches = new Map<string, string | undefined>()
   const ids = new Set<string>()
@@ -104,7 +94,7 @@ export function questionModules(file: CaseFile, s: Sample, keys: string[]) {
   }
   for (const [name, index] of positions) {
     const id = matches.get(name)
-    if (id && moduleOps.includes(records.get(s.moduleRefs[id] ?? '') ?? '')) indices.set(id, index)
+    if (id && moduleRecordOps.includes(records.get(s.moduleRefs[id] ?? '')?.op ?? '')) indices.set(id, index)
   }
   return indices
 }
@@ -136,20 +126,11 @@ const pointer = (value?: string) => (value && /^0x[0-9a-f]{1,16}$/i.test(value) 
 const aligned = (a?: string, b?: string) => !!pointer(a) && pointer(a) === pointer(b)
 
 /** 逐样本重查结构化观测，不依赖首位候选，也不扫描原始调试文本或任何人工自由文本。 */
-function inspect(file: CaseFile, s: Sample, q: DriverQuestion) {
-  const records = new Map(
-    file.evidence
-      .filter(
-        (e) =>
-          e.target === s.id &&
-          e.epoch === s.epoch &&
-          ['complete', 'partial'].includes(e.coverage) &&
-          ['dbgeng', 'replay'].includes(e.source)
-      )
-      .map((e) => [e.id, e])
-  )
+function inspect(file: CaseFile, original: Sample, q: DriverQuestion) {
+  const records = currentObservations(file, original)
+  const s = observationView(file, original, records)
   const valid = (ref: string | undefined, ...ops: string[]) => !!ref && ops.includes(records.get(ref)?.op ?? '')
-  const moduleValid = (m: NativeModule) => valid(s.moduleRefs[m.id], ...moduleOps)
+  const moduleValid = (m: NativeModule) => valid(s.moduleRefs[m.id], ...moduleRecordOps)
   const ready = !!s.open && valid(s.open.ref, 'open') && !s.symbolSnapshot && ['ready', 'partial'].includes(s.status)
   const power = ready && s.power && valid(s.power.ref, 'power', 'powerDetails') ? s.power : undefined
   const fault = ready && s.fault && valid(s.fault.ref, 'fault', 'faultDetails') ? s.fault : undefined
@@ -173,7 +154,7 @@ function inspect(file: CaseFile, s: Sample, q: DriverQuestion) {
     const index = code === 0x50 ? 2 : [0xa, 0xd1].includes(code) ? 3 : 1
     const conflict = f.exceptionRecord === 'mismatch' || f.contextIP === 'mismatch' || !aligned(args[index], f.ip)
     add(
-      mappedModule(s, f.ip, f.mapping, f.moduleId),
+      byId.get(framePosition(s, f).moduleId ?? ''),
       conflict ? 'conflict' : 'site',
       conflict
         ? '记录地址落在该映像内，但停止参数、异常记录或保存的上下文冲突，暂不认定执行位置'
@@ -216,16 +197,8 @@ function inspect(file: CaseFile, s: Sample, q: DriverQuestion) {
       devices.some((d) => aligned(d.device, pdo))
     ) {
       for (const layer of devices) {
-        const m = layer.moduleId && byId.get(layer.moduleId)
-        if (
-          !m ||
-          !pointer(layer.device) ||
-          layer.reason ||
-          !aligned(layer.driverStart, m.base) ||
-          (layer.module && moduleKey(layer.module) !== moduleKey(m.name)) ||
-          facts.get(m.id)?.some((f) => f.role === 'slot')
-        )
-          continue
+        const m = deviceModule(s, layer)
+        if (!m || facts.get(m.id)?.some((f) => f.role === 'slot')) continue
         add(m, 'device', '所指设备的附加链包含该模块，未证实该请求经过此层', power.ref)
       }
     }
@@ -256,7 +229,7 @@ function inspect(file: CaseFile, s: Sample, q: DriverQuestion) {
         const where =
           id === 'current' ? '当前线程' : id === 'exception' ? '异常上下文' : (other ? '其他线程 ' : '记录线程 ') + id
         add(
-          mappedModule(s, f.ip, f.mapping, f.moduleId),
+          byId.get(framePosition(s, f).moduleId ?? ''),
           other ? 'thread' : 'frame',
           where +
             ' 的第 ' +

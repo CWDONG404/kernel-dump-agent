@@ -1,7 +1,9 @@
 import { z } from 'zod'
 import { stopCode, unique, type CaseFile, type GrantFields, type Sample, type Turn } from '../../shared/v2/case'
 import { compareFaultSites, moduleKey, otherThreadHit, subtype } from './judgment'
-import { compareHandoff, handoff, requestSites } from '../../shared/v2/handoff'
+import { compareHandoff, deviceModule, handoff, requestSites } from '../../shared/v2/handoff'
+import { observationView, uniqueEvidence } from '../../shared/v2/module-record'
+import { framePosition } from '../../shared/v2/stack'
 import { diagnostic } from '../../shared/v2/live'
 import { failedPageAttempt, pageFailure } from '../../shared/v2/inpage'
 import { accessModule, accessStatus, isInPage, callbackModule, linkedThread, nullExecution, pdoCheck,
@@ -86,7 +88,16 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
   // 目录也会决定投影哪些模块。只有本轮问题原文经预览授权，才可用点名信息改变目录。
   const menu=menuFor(file,turn,remaining,fields.question)
   const asked=fields.question?driverQuestion(turn.goal)?.keys??[]:[]
-  const samples=inScope(file,turn.scope)
+  // 先拒绝串样本引用。过滤掉无效模块后再查边界会掩盖异常，即使两份资料都在授权范围内。
+  const indexed=uniqueEvidence(file)
+  const samples=inScope(file,turn.scope).map(s=>{
+    const owned=[s.open?.ref,s.fault?.ref,s.power?.ref,s.waits?.ref,s.threads?.ref,
+      ...s.stacks.map(st=>st.ref),...s.lookups.map(l=>l.ref),...Object.values(s.moduleRefs),
+      ...Object.values(s.threadRefs??{})]
+    if(owned.some(id=>id&&indexed.get(id)?.target!==s.id))
+      throw new Error('记录与本轮样本范围不一致，未发送模型请求')
+    return observationView(file,s)
+  })
   const allowed=evidenceInScope(file,turn.scope)
   function ref(r?:string) {
     if(!r)return
@@ -99,7 +110,7 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
     return r
   }
   function moduleAlias(s:Sample,id?:string) {
-    if(!id)return
+    if(!id||!s.moduleRefs[id])return
     const m=s.modules.find(m=>m.id===id)
     if(!m)return
     const key=moduleKey(m.name)
@@ -121,6 +132,7 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
   function project(s:Sample) {
     const questionIndices=questionModules(file,s,asked)
     const f=s.fault?.value,p=s.power?.value,observation=handoff(s),w=observation.wait
+    const site=f&&framePosition(s,f)
     const op=s.open?.value
     const linked=linkedThread(s),hit=otherThreadHit(s),target=accessModule(s)
     const threadChecked=powerThreadVerified(s), access=accessStatus(s)
@@ -136,17 +148,17 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
     const attempts=file.evidence.filter(e=>e.epoch===s.epoch&&e.target===s.id&&
       ['lookup','threads','module','stack','fault','faultDetails','exception','power','powerDetails','wait'].includes(e.op))
     const important=unique([
-      f?.moduleId,target?.id,hit?.module.id,observation.binding?.moduleId,...callbacks.values(),...questionIndices.keys(),
-      ...(p?.layers.map(l=>l.moduleId)??[]),...(p?.devices.map(l=>l.moduleId)??[]),
+      site?.moduleId,target?.id,hit?.module.id,observation.binding?.moduleId,...callbacks.values(),...questionIndices.keys(),
+      ...[...selectedSites].map(l=>l.moduleId),...(p?.devices.map(l=>deviceModule(s,l)?.id)??[]),
       ...menu.flatMap(k=>k.items.filter(o=>o.action.sample===s.id).map(o=>o.action.moduleId)),
-      ...s.stacks.flatMap(st=>st.value.frames.slice(0,8).map(u=>u.moduleId))
+      ...s.stacks.slice(-6).flatMap(st=>st.value.frames.slice(0,8).map(u=>framePosition(s,u).moduleId))
     ]).slice(0,16)
-    const layers=visibleLayers?.map(l=>({at:l.index,current:l.current,module:moduleAlias(s,l.moduleId),major:l.major,minor:l.minor,
+    const layers=visibleLayers?.map(l=>({at:l.index,current:l.current,module:selectedSites.has(l)?moduleAlias(s,l.moduleId):undefined,major:l.major,minor:l.minor,
       target:p?.detailed&&selectedSites.has(l)?targetLabel(l):undefined,
-      callback:moduleAlias(s,callbacks.get(l)),callbackMapping:l.completionMapping}))
+      callback:moduleAlias(s,callbacks.get(l)),callbackMapping:p?.detailed&&selectedSites.has(l)?l.completionMapping:undefined}))
     const stacks=s.stacks.slice(-6).map(st=>({ref:ref(st.ref),thread:threadAlias(s,st.value.threadId),
       coverage:coverage.get(st.ref),truncated:st.value.truncated||st.value.frames.length>8,
-      paths:st.value.frames.slice(0,8).map(u=>u.mapping==='unique'?moduleAlias(s,u.moduleId):null)}))
+      paths:st.value.frames.slice(0,8).map(u=>moduleAlias(s,framePosition(s,u).moduleId)??null)}))
     const threadIds=unique([threadChecked?p?.threadId:undefined,sameAddress?.row.id,hit?.row.id,
       ...menu.flatMap(k=>k.items.filter(o=>o.action.sample===s.id).map(o=>o.action.threadId)),
       ...s.stacks.slice(-6).map(st=>st.value.threadId)])
@@ -164,7 +176,7 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
       omitted:{modules:Math.max(0,s.modules.length-important.filter(id=>s.moduleRefs[id]).length),
         stacks:Math.max(0,s.stacks.length-stacks.length),checks:Math.max(0,s.lookups.length-4),
         attempts:Math.max(0,attempts.length-10),threads:rows.length-threadRows.length},
-      fault:f&&{ref:ref(s.fault?.ref),module:moduleAlias(s,f.moduleId),mapping:f.mapping,context:f.contextIP,record:f.exceptionRecord,
+      fault:f&&{ref:ref(s.fault?.ref),module:moduleAlias(s,site?.moduleId),mapping:site?.moduleId ? 'unique' : f.mapping==='unique'?undefined:f.mapping,context:f.contextIP,record:f.exceptionRecord,
         inPage:isInPage(s)?pageFailure(s)?'verified':!failedPageAttempt(file,s)&&f.inPageStatus==='available'&&access==='verified'&&f.contextIP!=='mismatch'?'available':'missing':undefined,
         ioCategory:pageFailure(s)?.category,
         accessStatus:access,access:access==='verified'?f.access:undefined,nullExecution:nullExecution(s)||undefined,
@@ -180,7 +192,7 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
         owner:moduleAlias(s,observation.binding?.moduleId),slot:observation.binding?.slot,thread:threadAlias(s,w?.thread)},
       modules:important.map(id=>{
         const m=s.modules.find(m=>m.id===id)
-        if(!m)return
+        if(!m||!s.moduleRefs[id])return
         return {module:moduleAlias(s,id),ref:ref(s.moduleRefs[id]),symbols:m.symbolState,types:m.hasTypes,
           questionIndex:cleanBase(m.name)?questionIndices.get(id):undefined,
           name:fields.names?cleanBase(m.name):undefined,version:fields.versions?version(m.version):undefined}

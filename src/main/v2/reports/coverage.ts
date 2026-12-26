@@ -1,16 +1,16 @@
 import type { CaseFile, Evidence, Sample } from '../../../shared/v2/case'
+import { moduleRecordOps } from '../../../shared/v2/module-record'
 
 export type Lookup = (id: string) => Evidence | undefined
 
-export function hasObservation(s: Sample, ref: string | undefined, lookup: Lookup, operations: string[]) {
+export function hasObservation(s: Sample, ref: string | undefined, lookup: Lookup, operations: readonly string[]) {
   const row = ref && lookup(ref)
-  return !!row && row.target === s.id && row.epoch === s.epoch && operations.includes(row.op) &&
+  return !!row && row.id === ref && row.target === s.id && row.epoch === s.epoch && operations.includes(row.op) &&
     (row.source === 'dbgeng' || row.source === 'replay') && (row.coverage === 'complete' || row.coverage === 'partial')
 }
 
 export function hasModuleRecord(s: Sample, moduleId: string, lookup: Lookup) {
-  return hasObservation(s, s.moduleRefs[moduleId], lookup,
-    ['modules', 'module', 'reload', 'symbol-refresh', 'session-module', 'session-reload'])
+  return hasObservation(s, s.moduleRefs[moduleId], lookup, moduleRecordOps)
 }
 
 // 只检查当前视图实际引用的栈。旧符号代、未采用的重建尝试和已被替代的失败不能污染新证据。

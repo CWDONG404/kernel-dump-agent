@@ -30,6 +30,7 @@ import {
   powerThreadVerified,
   threadLabel
 } from '../../shared/v2/operation'
+import { observationView } from '../../shared/v2/module-record'
 import { diagnostic } from '../../shared/v2/live'
 import { pageCheck, failedPageAttempt } from '../../shared/v2/inpage'
 import { peerPrompt, pagePrompt, peerLab } from '../../shared/v2/lab'
@@ -339,7 +340,7 @@ function MultiOverview({ pairs }: { pairs: Pair[] }) {
             const f = judgment?.findings.find((f) => f.target === s.id)
             const c = f?.candidates.find((c) => c.role !== 'observer') ?? f?.candidates[0]
             const p = s.power?.value.subtype === 3
-            const facts = operationFacts(s)
+            const facts = operationFacts(observationView(file, s))
             return (
               <button className="scene-row" onClick={() => select(s.id)} key={s.id}>
                 <Badge id={s.id} />
@@ -486,6 +487,7 @@ function CandidateTable({ row }: { row: Finding }) {
 }
 function Scene({ s }: { s: Sample }) {
   const f = s.fault?.value
+  const location = f && !nullExecution(s) ? framePosition(s, f) : undefined
   const p = s.power?.value
   const base = s.open!.value
   const labels = argumentLabels(stopCode(base.code), base.args[0])
@@ -546,6 +548,17 @@ function Scene({ s }: { s: Sample }) {
             <Refs ids={[s.fault.ref]} />
           </div>
           <dl className="compact-facts">
+            {location && (
+              <>
+                <dt>映像定位</dt>
+                <dd data-testid="scene-location">
+                  <span className="mono">{location.label}</span>
+                  {location.note && <small> · {location.note}</small>}
+                  {location.relative && <span className="mono"> · {location.relative}</span>}
+                  {location.moduleId && <Refs ids={[s.moduleRefs[location.moduleId]]} />}
+                </dd>
+              </>
+            )}
             {f.exceptionRecord && (
               <>
                 <dt>异常记录</dt>
@@ -588,6 +601,7 @@ function Scene({ s }: { s: Sample }) {
 }
 export function StackView({ s }: { s: Sample }) {
   const { send, busy, modal, raw, file } = useCase()
+  s = observationView(file, s)
   const [id, setId] = useState('')
   const [filter, search] = useState('')
   const [showAddresses, addresses] = useState(false)
@@ -899,7 +913,7 @@ export function Overview() {
       {scope === 'all' && judgment && judgment.pairs.length && file.samples.length > 1 ? (
         <MultiOverview pairs={judgment.pairs} />
       ) : (
-        <SingleOverview s={sample} row={active} />
+        <SingleOverview s={observationView(file, sample)} row={active} />
       )}
     </div>
   )
@@ -927,8 +941,9 @@ export function Compare() {
     )
   const currentPair = judgment.pairs.find((p) => p.left + p.right === pairKey) ?? firstPair(judgment.pairs)!
   const pairs = [...judgment.pairs].sort((a, b) => priority[a.kind] - priority[b.kind])
-  const pairSamples = file.samples.filter((s) => s.id === currentPair.left || s.id === currentPair.right)
-  const subjects = [...pairSamples, ...file.samples.filter((s) => !pairSamples.includes(s))]
+  const samples = file.samples.map((s) => observationView(file, s))
+  const pairSamples = samples.filter((s) => s.id === currentPair.left || s.id === currentPair.right)
+  const subjects = [...pairSamples, ...samples.filter((s) => !pairSamples.includes(s))]
   const hand = compareHandoff(pairSamples[0]!, pairSamples[1]!)
   const anyHandoff = pairSamples.some((s) => s.waits?.value.state && s.waits.value.state !== 'unknown')
   const cells = subjects.map((s) => {
@@ -938,7 +953,10 @@ export function Compare() {
     const power = s.power?.value
     const facts = operationFacts(s)
     const io = pageCheck(s)
-    const normalized = fault?.module && fault?.rva ? fault.module + ' + ' + displayAddress(fault.rva) : undefined
+    const location = fault && framePosition(s, fault)
+    const normalized = location && (location.moduleId
+      ? location.relative ?? location.label
+      : location.recomputed ? '相对地址冲突，需复核' : '未核实映像位置')
     const image = lead?.moduleId ? s.modules.find((m) => m.id === lead.moduleId) : undefined
     const rows: [string, string | number | undefined, string | undefined][] = [
       [subjects.some((v) => diagnostic(v.open?.value.code)) ? '诊断码' : '停止码', f?.code, s.open?.ref],

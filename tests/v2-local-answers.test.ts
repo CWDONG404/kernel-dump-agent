@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { addSample, Journal, newCase } from '../src/main/v2/journal'
-import { revise } from '../src/main/v2/judgment'
+import { describe, revise } from '../src/main/v2/judgment'
 import { interpret } from '../src/main/v2/reasoning'
+import { framePosition } from '../src/shared/v2/stack'
 import type { Experiment, Scope, Target, Turn } from '../src/shared/v2/case'
 import type { NativeModule } from '../src/shared/v2/native'
 
@@ -57,12 +58,77 @@ function fixture() {
     a.symbols.push({at:'',moduleId:'m0',before,after,status:'已匹配',ref,detail:''})
     a.modules=[after]
     a.moduleRefs={m0:ref}
-    a.fault={ref:native('A','fault'),value:{...a.fault!.value,symbol:'Site!Read'}}
+    a.fault={ref:native('A','fault'),value:{...a.fault!.value,symbol:'Site!Read',displacement:'0x0'}}
     revise(file,'重新核实符号')
     return {ref,previous,entry:file.evidence.find(e=>e.id===ref)!}
   }
   return {file,journal,a,b,ask,trial,reload}
 }
+
+test('判断与栈位置共用同一映像和位移，最近符号不等于准确函数名',()=>{
+  const {a,file,reload}=fixture()
+  const {ref}=reload()
+  const f=a.fault!.value
+  f.displacement='0x0000000000000014'
+  const found=revise(file,'最近符号').findings[0]!
+  assert.equal(found.location,'Site!Read + 0x14')
+  assert.equal(found.location,framePosition(a,f).label)
+  assert.equal(found.level,'direct')
+  assert.ok(found.refs.includes(ref)&&found.refs.includes(a.fault!.ref))
+  a.modules[0]!.symbolState='exports'
+  assert.equal(describe(a).location,'Site!Read + 0x14')
+  assert.equal(framePosition(a,f).note,'最近导出')
+  for(const delta of [undefined,'0x35','0xGG']) {
+    f.displacement=delta
+    assert.equal(describe(a).location,'Site.sys + 0x34')
+    assert.equal(describe(a).location,framePosition(a,f).label)
+  }
+  f.displacement='0x2'
+  delete f.rva
+  assert.equal(describe(a).location,'Site!Read + 0x2')
+  a.modules[0]!.symbolState='deferred'
+  assert.equal(describe(a).location,'Site.sys + 0x34')
+})
+
+test('缺模块凭据、模块不完整、映像重叠或 RVA 冲突，均不可声明故障位置已核实',()=>{
+  for(const mode of ['missing','partial','overlap','conflict','end','wrong-instance','wrong-op','failed','other','duplicate']){
+    const {a,file,reload}=fixture()
+    const {entry}=reload()
+    if(mode==='missing')delete a.moduleRefs.m0
+    if(mode==='partial')a.moduleCoverage='partial'
+    if(mode==='overlap')a.modules.push({...a.modules[0]!,id:'m1',index:1})
+    if(mode==='conflict')a.fault!.value.rva='0x5'
+    if(mode==='end')a.modules[0]!.end='0x2200'
+    if(mode==='wrong-instance')entry.epoch--
+    if(mode==='wrong-op')entry.op='lookup'
+    if(mode==='failed')entry.coverage='failed'
+    if(mode==='other')entry.target='B'
+    if(mode==='duplicate')file.evidence.push({...entry})
+    const found=revise(file,'复核').findings[0]!
+    assert.equal(found.level,'limited',mode)
+    assert.doesNotMatch(found.location,/Site!Read/,mode)
+    assert.ok(!found.candidates.some(m=>m.role==='site'),mode)
+    assert.match(found.gaps.join(' '),/模块|相对地址|凭据/,mode)
+    if(mode==='conflict')assert.equal(found.location,'Site.sys + 0x34')
+  }
+})
+
+test('补符号对照接受上一代的会话维护凭据，不能把查询或失败记录当作模块清单',()=>{
+  for(const op of ['session-module','session-reload','symbol-refresh','lookup','symbol-attempt-reload']){
+    const {a,file,reload,ask}=fixture()
+    const old=file.evidence.find(e=>e.id===a.moduleRefs.m0)!
+    old.op=op
+    const {ref}=reload()
+    const answer=ask('补符号后变了什么')
+    if(op==='lookup'||op.startsWith('symbol-attempt')){
+      assert.match(answer.answer,/缺少可核验的前次依据/)
+      assert.ok(!answer.refs.includes(old.id))
+    }else{
+      assert.match(answer.answer,/由延迟加载变为已匹配/,op)
+      assert.ok(answer.refs.includes(ref)&&answer.refs.includes(old.id))
+    }
+  }
+})
 
 test('全案受害者提问逐份列出证据与可证伪的解释，比较问题仍保留成对回答',()=>{
   const {a,b,ask}=fixture()

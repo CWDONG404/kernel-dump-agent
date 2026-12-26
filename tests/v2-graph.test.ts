@@ -153,6 +153,20 @@ test('保留 64 位地址、零地址访问、现场冲突和符号不匹配，�
   assert(!buildGraph(file, 'A', 'detail').nodes.some(n => n.kind === 'module'))
 })
 
+test('图谱和调查摘要同样拒绝清单截断、RVA 冲突、损坏的映像范围及重复模块编号', () => {
+  for (const mode of ['partial', 'rva', 'size', 'duplicate']) {
+    const { file, sample, m } = faultCase()
+    if (mode === 'partial') sample.moduleCoverage = 'partial'
+    if (mode === 'rva') sample.fault!.value.rva = '0x10000'
+    if (mode === 'size') m.size++
+    if (mode === 'duplicate') sample.modules.push({ ...m, base: '0x1000', end: '0x1003' })
+    const graph = buildGraph(file, 'A', 'detail')
+    assert(graph.nodes.some(n => n.kind === 'exception'), mode)
+    assert(!graph.edges.some(e => e.label === '地址落在'), mode)
+    assert(!revise(file, mode).findings[0]!.candidates.some(c => c.moduleId === m.id), mode)
+  }
+})
+
 test('0x9F / 4 显示持锁线程和进程，仅绑定对应实例，绝不画成受阻 IRP', () => {
   const { file, sample, evidence } = faultCase()
   delete sample.fault
