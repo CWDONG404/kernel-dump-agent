@@ -22,6 +22,7 @@ import {
   Target as TargetIcon
 } from 'lucide-react'
 import { compareHandoff, handoff } from '../../shared/v2/handoff'
+import { RequestLayer, AccessFacts, PowerFacts, operationFacts } from './Operation'
 import { argumentLabels } from '../../shared/bugcheck'
 import {
   displayAddress,
@@ -71,7 +72,7 @@ function focusRefs(p: Pair, evidence: Evidence[]) {
   const priority = (id: string) => {
     const op = byId.get(id)?.op ?? ''
     if (op === 'hash') return p.kind === 'duplicate' ? 0 : 5
-    if (op === 'wait' || op === 'manual' || op === 'power-detail') return 1
+    if (op === 'wait' || op === 'manual' || op === 'powerDetails' || op === 'faultDetails') return 1
     if (op === 'fault' || op === 'power') return 2
     return 4
   }
@@ -205,6 +206,7 @@ function MultiOverview({ pairs }: { pairs: Pair[] }) {
             const f = judgment?.findings.find((f) => f.target === s.id)
             const c = f?.candidates.find((c) => c.role !== 'observer') ?? f?.candidates[0]
             const p = s.power?.value.subtype === 3
+            const facts = operationFacts(s)
             return (
               <button className="scene-row" onClick={() => select(s.id)} key={s.id}>
                 <Badge id={s.id} />
@@ -219,6 +221,7 @@ function MultiOverview({ pairs }: { pairs: Pair[] }) {
                   <small>
                     {c ? roleNames[c.role] : '无可核实模块'}
                     {c?.version ? ' · ' + c.version : ''}
+                    {facts.state && <strong className="info">{' · 目标 ' + facts.state}</strong>}
                   </small>
                 </div>
                 <div className="scene-outcome">
@@ -328,7 +331,6 @@ function CandidateTable({ row }: { row: Finding }) {
   )
 }
 function Scene({ s }: { s: Sample }) {
-  const { modal } = useCase()
   const f = s.fault?.value
   const p = s.power?.value
   const base = s.open!.value
@@ -361,19 +363,9 @@ function Scene({ s }: { s: Sample }) {
             <Refs ids={[s.power.ref]} />
           </div>
           {p.layers.map((l, i) => (
-            <div className="irp-layer" key={i}>
-              <span className="mono">{String(l.index).padStart(2, '0')}</span>
-              <button
-                className="link mono"
-                disabled={!l.moduleId}
-                onClick={() => modal('module', l.moduleId, s.id)}
-              >
-                {l.module ?? '未知模块'}
-              </button>
-              <span className="mono quiet">{displayAddress(l.device)}</span>
-              {l.current && <Hint tone="purple">当前栈位置</Hint>}
-            </div>
+            <RequestLayer key={i} layer={l} s={s} />
           ))}
+          <PowerFacts s={s} />
           {s.waits && (
             <Note tone={s.waits.value.state === 'unknown' ? 'attention' : 'info'}>
               {handoff(s).status === 'unbound'
@@ -425,6 +417,7 @@ function Scene({ s }: { s: Sample }) {
               </>
             )}
           </dl>
+          <AccessFacts s={s} />
         </div>
       )}
     </>
@@ -695,17 +688,25 @@ export function Compare() {
     const lead = f?.candidates.find((c) => c.role !== 'observer') ?? f?.candidates[0]
     const fault = s.fault?.value
     const power = s.power?.value
+    const facts = operationFacts(s)
     const normalized = fault?.module && fault?.rva ? fault.module + ' + ' + displayAddress(fault.rva) : undefined
     const image = lead?.moduleId ? s.modules.find((m) => m.id === lead.moduleId) : undefined
     const rows: [string, string | number | undefined, string | undefined][] = [
       ['停止码', f?.code, s.open?.ref],
       ['电源子型', power?.subtype, s.power?.ref],
+      ['电源操作', facts.operation, s.power?.ref],
+      ['目标状态', facts.state, s.power?.ref],
+      ['完成例程映像', facts.completion?.name, s.power?.ref],
+      ['关联线程状态', facts.status, facts.thread?.refs.at(-1)],
       ['请求交接', power?.subtype === 3 ? outcome(s) : undefined, s.waits?.ref ?? s.power?.ref],
       ['交接阶段', handoff(s).wait?.phase, s.waits?.ref],
       ['标注模块', handoff(s).wait?.owner, s.waits?.ref],
       ['异常代码', fault?.exceptionCode, s.fault?.ref],
       ['异常位置', normalized, s.fault?.ref],
       ['访问类型', fault?.access, s.fault?.ref],
+      ['访问目标范围', facts.range, s.fault?.ref],
+      ['目标映像', facts.access?.name, s.fault?.ref],
+      ['目标字节', facts.page, s.fault?.ref],
       ['优先核查', lead?.name, lead?.refs[0]],
       ['模块角色', lead && roleNames[lead.role], lead?.refs[0]],
       ['模块版本', lead?.version, lead?.moduleId ? s.moduleRefs[lead.moduleId] : undefined],

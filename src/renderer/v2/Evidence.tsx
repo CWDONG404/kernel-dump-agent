@@ -28,6 +28,7 @@ import {
   type Sample,
   type Target
 } from '../../shared/v2/case'
+import { canFaultDetails, canPowerDetails } from '../../shared/v2/operation'
 import type { NativeModule } from '../../shared/v2/native'
 import {
   type Tone,
@@ -856,6 +857,8 @@ export function ToolView({ moduleId, target }: { moduleId?: string; target?: Tar
     ['module', '刷新模块记录', true],
     ['fault', '核对异常地址', !!s.fault && !file.replay],
     ['power', '读取电源请求', !!s.power],
+    ['powerDetails', '核对电源操作与线程状态', !file.replay && canPowerDetails(s)],
+    ['faultDetails', '核对访问目标与保存范围', !file.replay && canFaultDetails(s)],
     ['exception', '展开保存的异常上下文', [0x7e, 0x1000007e, 0x3b].includes(s.open?.value.code ?? 0)],
     ['lookup', '查询函数、类型或字段', !file.replay],
     ['wait', '检查交接记录（合成）', !!file.replay && !!s.power]

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync, existsSync, lstatSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fixtureDump } from './fixture-dump.mjs'
-import { powerFixture } from './v2-native-fixture.mjs'
+import { faultAccessFixture, powerFixture } from './v2-native-fixture.mjs'
 import { createDesktopRun, disposeDesktopRun, launchDesktop, createDesktopModel } from './v2-desktop-driver.mjs'
 
 const archive = process.argv.includes('--archive')
@@ -40,7 +40,10 @@ const trials = [
   ['合成 · 线程异常.dmp', native],
   ['合成 · 多设备电源.dmp', powerFixture()],
   ['合成 · 完全重复.dmp', native],
-  ['合成 · 损坏的转储.dmp', Buffer.alloc(2048)]
+  ['合成 · 损坏的转储.dmp', Buffer.alloc(2048)],
+  ['合成 · 访问异常.dmp', faultAccessFixture('image')],
+  ['合成 · 恢复电源.dmp', powerFixture('resume')],
+  ['合成 · PnP 持锁.dmp', powerFixture('pnp')]
 ].map(([name, data]) => {
   const path = join(root, name)
   writeFileSync(path, data, { flag: 'wx' })
@@ -505,6 +508,127 @@ async function check(d, scale) {
   await key('Control+k')
   await screen('palette')
   await close()
+  await resize(1440, 900)
+  await key('Control+n')
+  await test('home').waitFor()
+  await drag([trials[4].path])
+  const origin = await d.waitForState((s) => s.file?.samples[0].fault?.value.access && !s.task)
+  assert.ok(!origin.file.samples[0].fault.value.detailed)
+  await test('scene-faultDetails').click()
+  const deep = await d.waitForState((s) => s.file?.samples[0].fault?.value.detailed && !s.task)
+  const access = deep.file.samples[0].fault
+  assert.equal(access.value.module, 'ExampleIO.sys')
+  assert.equal(access.value.targetModuleId, 'm0')
+  assert.ok(
+    deep.file.evidence.find((e) => e.id === access.ref && e.op === 'faultDetails' && e.source === 'dbgeng')
+  )
+  const shown = test('access-result')
+  await shown.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  await idleToast()
+  await screen('operation-fault')
+  assert.match(await shown.innerText(), /ntoskrnl\.exe/)
+  await shown.getByRole('button', { name: access.ref, exact: false }).first().click()
+  await test('raw-content').waitFor()
+  assert.match(await test('raw-content').innerText(), /targetMapping/)
+  await close()
+  await nav('graph')
+  await screen('operation-graph')
+  result('真实 DbgEng · 0x7E 从指令位置补查访问目标，核对原始字节与图谱')
+  if (process.argv.includes('--public-cache')) {
+    // 不发起下载。仅允许用已固定摘要的公开缓存与 NuGet 原件。
+    await key('Control+n')
+    await test('home').waitFor()
+    const cache = resolve('.tmp/v2-public-22621')
+    const verify = (file, expected) => {
+      assert(lstatSync(file).isFile() && realpathSync.native(file).toLowerCase() === file.toLowerCase())
+      assert.equal(hash(readFileSync(file)).toUpperCase(), expected)
+    }
+    verify(
+      join(cache, 'ntoskrnl.exe', 'C90790D61047000', 'ntoskrnl.exe'),
+      '945B23DBE1C67BB89DD9ED1428D1779D31857C92803696642DE5BB921C0CC9F8'
+    )
+    verify(
+      join(cache, 'ntkrnlmp.pdb', 'EE6818EBC82F1F08BA8EBB2FD12196C01', 'ntkrnlmp.pdb'),
+      '5B55C36B3BB0E17C6B710636EF8B4C8EC315CAF3588FD8BBA65AC93BB59D23E3'
+    )
+    if (archive) {
+      const pkg = resolve('.native-cache/Microsoft.Debugging.Platform.DbgEng.20260319.1511.0.nupkg')
+      verify(pkg, '875678516F9CEED4A1C8B9B106D165106FCAA38723AD7C584C47B95B231600DE')
+      await test('settings').click()
+      await test('setting-runtime').click()
+      await d.queueOpen([pkg])
+      await btn('选择离线包').click()
+      await test('consent').waitFor()
+      assert(await test('consent').isDisabled())
+      await screen('offline-component')
+      await page.getByRole('switch', { name: /已阅读条款/ }).click()
+      await test('consent').click()
+      await d.waitForState((s) => s.dia && !s.task)
+      await close()
+      await idleToast()
+    }
+    await drag([trials[1].path, trials[5].path])
+    await d.waitForState((s) => s.file?.samples.length === 2 && !s.task)
+    await nav('symbols')
+    for (const key of ['A', 'B']) {
+      await test('select-' + key).click()
+      await d.queueOpen([cache])
+      await btn('添加目录').click()
+      await d.waitForState(
+        (s) => s.file.samples.find((x) => x.id === key).modules[0]?.symbolState === 'matched' && !s.task
+      )
+      await idleToast()
+    }
+    await page.locator('.env-title').click()
+    await page.locator('.symbol-change summary').click()
+    await screen('symbol-change')
+    const samePath = (await d.snapshot()).file
+    assert.equal(samePath.judgments.at(-1).pairs[0].kind, 'similar')
+    assert.ok(samePath.samples.every((s) => !s.power.value.detailed))
+    await nav('overview')
+    await test('select-all').click()
+    await page.getByLabel('调查问题').fill('比较共同机制，检查电源操作是否相同')
+    await test('send').click()
+    const changed = await d.waitForState((s) => s.file.turns.length > 0 && !s.task)
+    assert.equal(changed.file.judgments.at(-1).pairs[0].kind, 'unknown')
+    assert.equal(
+      changed.file.evidence
+        .slice(samePath.evidence.length)
+        .filter((x) => x.op === 'powerDetails' && x.source === 'dbgeng').length,
+      2
+    )
+    assert.match(await page.locator('.finding-header .lead').innerText(), /A 为 D3，B 为 D0/)
+    await screen('operation-change')
+    await nav('compare')
+    const row = page.locator('tbody tr').filter({ hasText: '目标状态' })
+    await row.scrollIntoViewIfNeeded()
+    assert.match(await row.innerText(), /D3[\s\S]*D0/)
+    await screen('operation-compare')
+    await nav('overview')
+    await test('select-A').click()
+    await page.locator('.object-list summary').click()
+    await page
+      .locator('.irp-layer')
+      .first()
+      .evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    await screen('operation-power')
+    await key('Control+n')
+    await test('home').waitFor()
+    await drag([trials[6].path])
+    await d.waitForState((s) => s.file?.samples[0]?.power?.value.subtype === 4 && !s.task)
+    await nav('symbols')
+    await d.queueOpen([cache])
+    await btn('添加目录').click()
+    await d.waitForState((s) => s.file.samples[0].modules[0]?.symbolState === 'matched' && !s.task)
+    await nav('overview')
+    await test('scene-powerDetails').click()
+    await d.waitForState((s) => s.file.samples[0].power?.value.detailed && !s.task)
+    await page.locator('.check-fact').evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    assert.match(await page.locator('.check-fact').innerText(), /等待原因码 7/)
+    await idleToast()
+    await screen('operation-pnp')
+    result('公开缓存 · 0x9F 电源动作改变跨样本判断，PnP 持锁线程仅解释已验证的等待状态')
+  }
   assert.deepEqual(d.errors, [])
   assert.deepEqual(links, [], '渲染页面不应有外部网络请求')
   result('窗口 · 1440×900、1280×720、1080×660、905×625、860×580，渲染页未发起外部请求')

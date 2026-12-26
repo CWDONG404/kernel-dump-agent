@@ -928,3 +928,90 @@ p.fine-print {
 .module-row > div:last-of-type small {
   line-height: 1.45;
 }
+.irp-layer {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.irp-layer .mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: left;
+}
+.slot-extra,
+.check-more,
+.object-list summary,
+.object-list > div,
+.check-fact {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.slot-extra {
+  grid-column: 2/-1;
+  color: var(--muted);
+  font-size: 12px;
+}
+.slot-extra .refs,
+.object-list .refs {
+  margin-left: auto;
+}
+.slot-extra code {
+  font-family: var(--mono);
+}
+.check-more,
+.access-result {
+  padding: 12px 14px;
+  border-left: 2px solid var(--accent);
+  background: var(--accent-soft);
+  font-size: 12.5px;
+}
+.check-more span {
+  flex: 1 1 180px;
+  padding-right: 8px;
+}
+.access-result p {
+  margin-top: 6px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.object-list {
+  border-block: 1px solid var(--line);
+  padding: 8px 0;
+  font-size: 12.5px;
+}
+.object-list summary {
+  cursor: pointer;
+}
+.object-list summary span {
+  color: var(--muted);
+}
+.object-list[open] summary svg {
+  transform: rotate(90deg);
+}
+.object-list > div {
+  padding: 6px 8px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.object-list > div + div {
+  border-top: 1px solid var(--line);
+}
+.check-fact span:first-child {
+  color: var(--muted);
+}
+@container work (max-width:560px) {
+  .irp-layer {
+    grid-template-columns: 18px 1fr auto;
+  }
+  .irp-layer .hint {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .irp-layer > span.quiet {
+    grid-column: 2/-1;
+    grid-row: 2;
+  }
+}
