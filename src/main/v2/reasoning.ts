@@ -448,6 +448,8 @@ export function interpret(file:CaseFile,turn:Turn) {
     refs.push(...review.refs)
     if(turn.method==='model'&&turn.calls&&file.grant?.fields.question===false)
       text.push('点名对象由本机核对。模型收到了问题类型和获准的现场信息，没有收到本轮问题原文。')
+    else if(named.inherited&&named.keys.length===1&&turn.method==='model'&&turn.calls&&file.grant?.fields.question)
+      text.push('本机沿用先前点名的对象，模型没有收到上轮问题或该指代对应的模块标记。如需让模型了解对象，请在本轮明确点名并核对预览。')
     if(named.keys.length&&targetQuestion(goal,named.clean)){
       for(const s of samples)text.push(s.id+' · '+targetAnswer(file,s,refs))
     }

@@ -39,17 +39,74 @@ export function driverQuestion(text: string): DriverQuestion | undefined {
 }
 
 const reference = /(?<!其)它(?!们)|这个(?:驱动|模块)|该(?:驱动|模块)/i
+// 仅供判断一个相邻问句对。投影历史时必须检查完整指代链。
 export const mentionsDriver = (text: string, previous?: string) =>
   !!driverQuestion(text) || !!(previous && reference.test(text) && driverQuestion(previous))
-/** 指代只在本地解析，不把旧问题填入下一次请求。始终对齐本轮开始时的判断版本。 */
-export function localFocus(file: CaseFile, scope: AskScope, text: string, start = current(file)?.version) {
+
+/** 只沿连续的指代回溯。轮内取证允许更新判断，轮间变更、范围切换和多对象均中断沿用。 */
+export function localFocus(
+  file: CaseFile,
+  scope: AskScope,
+  text: string,
+  start = current(file)?.version,
+  before = file.turns.length
+): DriverQuestion | undefined {
   const named = driverQuestion(text)
   if (named || !reference.test(text)) return named
-  const last = file.turns.at(-1)
-  const prior = last && driverQuestion(last.goal)
-  if (!last || !prior) return
-  const keys = prior.keys.length === 1 && last.scope === scope && last.endVersion === start ? prior.keys : []
-  return { keys, clean: text, inherited: true }
+  let connected = true
+  for (let i = before - 1; i >= 0; i--) {
+    const previous = file.turns[i]!
+    connected &&= previous.scope === scope && previous.endVersion === start
+    const prior = driverQuestion(previous.goal)
+    if (prior) {
+      const keys = connected && prior.keys.length === 1 ? prior.keys : []
+      return { keys, clean: text, inherited: true }
+    }
+    if (!reference.test(previous.goal)) return
+    start = previous.startVersion
+  }
+}
+
+// 这些动作会更新当前模块记录。会话维护后的模块和初查模块采用相同的证据要求。
+const moduleOps = ['modules', 'module', 'reload', 'session-module', 'session-reload', 'symbol-refresh']
+
+/** 只标注获准的本轮原文里明确出现的名称。序号按去重后的首次出现顺序，从 1 开始。 */
+export function questionModules(file: CaseFile, s: Sample, keys: string[]) {
+  const indices = new Map<string, number>()
+  if (
+    !keys.length ||
+    !s.open ||
+    s.symbolSnapshot ||
+    !['ready', 'partial'].includes(s.status) ||
+    s.moduleCoverage !== 'complete'
+  )
+    return indices
+  const records = new Map<string, string | undefined>()
+  for (const e of file.evidence) {
+    const usable =
+      !records.has(e.id) &&
+      e.target === s.id &&
+      e.epoch === s.epoch &&
+      e.source === (file.replay ? 'replay' : 'dbgeng') &&
+      ['complete', 'partial'].includes(e.coverage)
+    records.set(e.id, usable ? e.op : undefined)
+  }
+  if (records.get(s.open.ref) !== 'open') return indices
+  const positions = new Map(keys.map((name, i) => [name, i + 1]))
+  const matches = new Map<string, string | undefined>()
+  const ids = new Set<string>()
+  for (const m of s.modules) {
+    if (ids.has(m.id)) return indices
+    ids.add(m.id)
+    if (!m.loaded) continue
+    const key = moduleKey(m.name)
+    if (positions.has(key)) matches.set(key, matches.has(key) ? undefined : m.id)
+  }
+  for (const [name, index] of positions) {
+    const id = matches.get(name)
+    if (id && moduleOps.includes(records.get(s.moduleRefs[id] ?? '') ?? '')) indices.set(id, index)
+  }
+  return indices
 }
 
 type Role = 'site' | 'conflict' | 'target' | 'slot' | 'device' | 'callback' | 'frame' | 'thread'
@@ -92,7 +149,7 @@ function inspect(file: CaseFile, s: Sample, q: DriverQuestion) {
       .map((e) => [e.id, e])
   )
   const valid = (ref: string | undefined, ...ops: string[]) => !!ref && ops.includes(records.get(ref)?.op ?? '')
-  const moduleValid = (m: NativeModule) => valid(s.moduleRefs[m.id], 'modules', 'module', 'reload')
+  const moduleValid = (m: NativeModule) => valid(s.moduleRefs[m.id], ...moduleOps)
   const ready = !!s.open && valid(s.open.ref, 'open') && !s.symbolSnapshot && ['ready', 'partial'].includes(s.status)
   const power = ready && s.power && valid(s.power.ref, 'power', 'powerDetails') ? s.power : undefined
   const fault = ready && s.fault && valid(s.fault.ref, 'fault', 'faultDetails') ? s.fault : undefined
@@ -357,7 +414,7 @@ export function namedReview(file: CaseFile, samples: Sample[], q: DriverQuestion
     hypotheses: Hypothesis[] = []
   if (q.inherited) {
     if (!q.keys.length) return { lines: ['无法安全沿用上一轮的对象。请在当前范围重新点名一个驱动。'], refs, hypotheses }
-    lines.push('本机沿用上一轮点名的模块。')
+    lines.push('本机沿用上一轮核对的点名模块。')
   }
   if (!q.keys.length)
     return { lines: ['未能识别完整模块名称，请给出带扩展名的文件名，含空格时使用引号。'], refs, hypotheses }
