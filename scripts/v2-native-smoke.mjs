@@ -474,6 +474,16 @@ test('真实 DbgEng 与采集器联动，复核延迟加载、重开后按需恢
       }
       return { record, collector, signal }
     }
+    await t.test('0x9F/3 无类型时保留当前 CPU 的停机栈，不能以此提名请求责任模块', async () => {
+      const { record } = await examine({ 'power-no-types': powerFixture('power') })
+      const [s] = record.samples
+      const stack = s.stacks.find(st => st.value.threadId === 'current')
+      assert.ok(stack?.value.frames.some(f => f.moduleId === 'm1'), '对照要求停机栈保留 ExampleIO')
+      assert.equal(s.power.value.layers.length, 0)
+      assert.equal(s.power.value.threadId, undefined)
+      assert.deepEqual(describe(s).candidates, [])
+      assert.match(describe(s).gaps.join(' '), /当前 CPU.*请求/)
+    })
     await t.test('无 PDB 的 PnP 同址只算同址，访问违规缺参和零执行均保留部分证据', async () => {
       const { record, collector, signal } = await examine({
         'no-types': powerFixture('pnp'), 'short-av': faultAccessFixture('short'), 'execute-zero': executeZeroFixture()

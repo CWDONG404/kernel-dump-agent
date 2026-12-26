@@ -268,8 +268,12 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
     if(frames.some(f=>f.mapping!=='unique'))gaps.push('有栈帧无法唯一映射到模块，调用路径仅供局部核对')
     if(incomplete?.has(stack.ref)&&gaps.length===start)gaps.push('部分调用栈未完整核实，需检查原始记录')
     if(gaps.length>start)refs.push(stack.ref)
-    // 当前 CPU 的停止路径保留在原始记录，禁止用它填补持锁线程或零地址执行前的调用方。
-    if(subtype(s)===4&&thread!==linkedId||thread===s.power?.value.threadId&&thread!==linkedId||
+    // 处理电源超时的 CPU 不一定参与了受阻请求。未绑定的栈仍可检查，不能代替请求或锁主证据。
+    if(subtype(s)===3 && thread==='current' && frames.length && !linkedId && !activeSite(s)) {
+      gaps.push('当前 CPU 的停机栈不能替代受阻请求或关联线程的路径')
+      refs.push(stack.ref)
+    }
+    if((subtype(s)===3||subtype(s)===4)&&thread!==linkedId||thread===s.power?.value.threadId&&thread!==linkedId||
       exceptionFamily(code)&&BigInt(base.value.args[1]!)===0n)continue
     for(const frame of stack.value.frames){
       if(frame.mapping!=='unique'||candidates.length>=10) continue

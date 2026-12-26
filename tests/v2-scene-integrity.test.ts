@@ -23,6 +23,20 @@ function packet(file:CaseFile) {
   return JSON.parse(request.user).samples[1]
 }
 
+test('0x9F/3 请求槽失去归属时不能以停止 CPU 栈代替请求或已核实关联线程',async()=>{
+  const {file}=await practice()
+  const s=file.samples[1]!
+  const before=describe(s)
+  assert.ok(before.candidates.length)
+  const p=s.power!.value
+  assert.ok(s.stacks.some(st=>st.value.threadId==='current' && st.value.frames.length))
+  p.layers=[]
+  p.devices=[]
+  p.threadObject='unavailable'
+  assert.deepEqual(describe(s).candidates,[])
+  assert.match(describe(s).gaps.join(' '),/当前 CPU.*请求/)
+})
+
 test('0x9F/4 参数指针、TRIAGE 签名和当前 CPU 栈均不能单独指认持锁线程', async()=>{
   const {file}=await practice()
   const s=file.samples[1]!, open=s.open!.value
