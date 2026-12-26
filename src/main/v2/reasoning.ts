@@ -62,6 +62,11 @@ export function prioritize(file:CaseFile,scope:AskScope,goal:Goal) {
 }
 
 export interface Option {action:Action; purpose:string; group:'交接'|'操作'|'线程'|'路径'|'类型'|'版本'}
+function targetQuestion(goal:Goal,query:string) {
+  return ['deeper','compare','explain','other'].includes(goal)&&
+    /访问(?:的)?(?:目标|地址)|被访问(?:的)?地址|access (?:target|address)/i.test(query)&&
+    !/反证|反例|推翻|排除|受害|并发|继续(?:深挖|调查|追查)|根因|来源|上游|其他驱动|还有谁|[.](?:sys|dll|exe)\b/i.test(query)
+}
 export function options(file:CaseFile,scope:AskScope,query:string):Option[]{
   const list:Option[]=[]
   const goal=intent(query)
@@ -109,7 +114,8 @@ export function options(file:CaseFile,scope:AskScope,query:string):Option[]{
 /** 无模型时只做明确可解释的调查规则。每次新读后根据已知事实重建选项。 */
 export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
   const goal=intent(turn.goal)
-  if(!['disprove','threads','deeper','compare','symbols','participants'].includes(goal))return
+  const targetOnly=targetQuestion(goal,turn.goal)
+  if(!targetOnly&&!['disprove','threads','deeper','compare','symbols','participants'].includes(goal))return
   const selected=inScope(file,turn.scope)
   const attempted=new Set(turn.steps.flatMap(st=>st.action?[actionKey(st.action)+'@'+st.action.sample]:[]))
   const candidates=options(file,turn.scope,turn.goal).filter(o=>{
@@ -118,6 +124,7 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
     // 本地规则对完全重复的文件只补查一次，显式指定单个样本时仍可查询。
     return !selected.some(t=>t.file.sha256&&s.file.sha256===t.file.sha256&&t.id<s.id)
   })
+  if(targetOnly)return candidates.find(o=>o.action.op==='faultDetails')
   const first=(group:Option['group'])=>candidates.find(o=>o.group===group)
   if(goal==='symbols'){
     if(file.replay||!/(检查|实测|核查|核实|补查|验证|check|probe)/i.test(turn.goal))return
@@ -381,6 +388,28 @@ function symbolChanges(file:CaseFile,s:Sample,refs:string[]) {
   }
   return s.id+' · '+changes.join('')
 }
+function targetAnswer(file:CaseFile,s:Sample,refs:string[]){
+  const records=new Map(file.evidence.filter(e=>e.target===s.id&&e.epoch===s.epoch&&
+    ['dbgeng','replay'].includes(e.source)&&['complete','partial'].includes(e.coverage)).map(e=>[e.id,e]))
+  if(!s.open||!records.has(s.open.ref)||['failed','cancelled','opening'].includes(s.status))return '本次现场读取未完成，暂时无法核对访问目标。'
+  refs.push(s.open.ref)
+  if(!exceptionFamily(s.open.value.code))return '该停止码不适用当前 0x7E 访问目标检查。'
+  if(!s.fault||!records.has(s.fault.ref))return '缺少有效的异常记录，无法核实访问目标。'
+  refs.push(s.fault.ref)
+  const f=s.fault.value
+  if(f.exceptionRecord==='mismatch'||f.contextIP==='mismatch')return '异常记录或上下文与停止参数冲突，暂不采用访问目标。'
+  if(!canFaultDetails(s))return '当前记录未能核实访问违规的指令和操作数，不能推断目标。'
+  if(!f.detailed)return '尚未取得可核验的访问目标细项。请核对异常记录及转储覆盖情况。'
+  const target=accessModule(s)
+  const moduleRef=target&&s.moduleRefs[target.id]
+  const access=({read:'读取',write:'写入',execute:'执行'} as const)[f.access!]
+  const where=target&&moduleRef&&records.has(moduleRef)?'落在 '+target.name+' 的已加载映像范围内':
+    f.targetClass==='zero'?'为零地址':f.targetClass==='low'?'为低地址':'没有可核实的唯一映像归属'
+  if(moduleRef&&records.has(moduleRef))refs.push(moduleRef)
+  const coverage=f.targetPage==='unavailable'?'目标处的一个字节不可读，不能推断崩溃时的访问权限。':
+    f.targetPage==='captured'?'目标处可读到一个字节，不能证明整个对象有效。':'没有目标字节的读取结果。'
+  return access+'目标'+where+'。'+coverage
+}
 export function interpret(file:CaseFile,turn:Turn) {
   const goal=intent(turn.goal)
   const j=current(file)
@@ -390,7 +419,10 @@ export function interpret(file:CaseFile,turn:Turn) {
   const refs:string[]=[]
   const text:string[]=[]
   const linked=goal==='compare'||goal==='disprove'||goal==='deeper'
-  if(goal==='choose'){
+  if(targetQuestion(goal,turn.goal)){
+    for(const s of samples)text.push(s.id+' · '+targetAnswer(file,s,refs))
+    text.push('访问目标与执行指令的位置要分开看。地址落入某一映像不能证明对象来源或损坏责任。')
+  }else if(goal==='choose'){
     const first=prioritize(file,turn.scope,goal).find(s=>s.open)
     if(first){
       refs.push(first.open!.ref,...j.findings.find(f=>f.target===first.id)!.refs)
