@@ -1,0 +1,40 @@
+import type { Action, Experiment, GrantInput, ManualEntry, Replay, Scope, Snapshot, Strategy, Target } from './case'
+import type { ModelSettings, SaveModelSettings } from './model'
+
+export interface ReportOptions {names?:boolean;versions?:boolean;notes?:boolean}
+export interface ReportPreview {html:string;summary:string;version:number;token:string}
+export type InvestigationInput={scope:Scope;goal:string;method:'local'|'model';strategy:Strategy;grant?:GrantInput}
+export type TrialInput=Omit<Experiment,'id'|'ref'|'at'>
+export type Request =
+  | {op:'demo';branch:Replay}
+  | {op:'pick';append:boolean}
+  | {op:'open'|'remove';id:string}
+  | {op:'rename';title:string}
+  | {op:'home'|'cancel'|'dismiss'|'probe'|'revoke'|'license'}
+  | {op:'consent';id:string;allow:boolean}
+  | {op:'configure';profile:SaveModelSettings}
+  | {op:'ask';input:InvestigationInput}
+  | {op:'manual';entry:ManualEntry}
+  | {op:'trial';entry:TrialInput}
+  | {op:'tool';action:Action}
+  | {op:'addRoot'|'addPdb'|'download'|'retry'|'relink'|'locate';sample:Target}
+  | {op:'cache';sample:Target;enabled:boolean}
+  | {op:'removeRoot';sample:Target;index:number}
+  | {op:'reload';sample:Target;moduleId?:string}
+  | {op:'export'|'copy';caseId:string;token:string}
+  | {op:'enhance';source:'download'|'file'}
+export type CommandResult={ok:boolean;detail?:string;ref?:string}
+export type Viewport='minimize'|'maximize'|'close'
+export interface Desktop {
+  snapshot:()=>Promise<Snapshot>
+  subscribe:(listener:(state:Snapshot)=>void)=>()=>void
+  send:(request:Request)=>Promise<CommandResult>
+  drop:(files:File[],append:boolean)=>Promise<CommandResult>
+  raw:(caseId:string,ref:string)=>Promise<string>
+  report:(caseId:string,options:ReportOptions)=>Promise<ReportPreview>
+  settings:()=>Promise<ModelSettings>
+  window:(action:Viewport)=>void
+}
+declare global {
+  interface Window { kda:Desktop }
+}

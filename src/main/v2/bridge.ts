@@ -36,7 +36,7 @@ const shapes: Record<NativeOp,z.ZodType> = {
 }
 const envelope = z.object({ id:text, op:text, ok:z.boolean(), complete:z.boolean(), elapsedMs:z.number().nonnegative(), reason:text.optional(), output:text, data:z.unknown() })
 const MAX_FRAME = 8 * 1024 * 1024
-export interface BridgeOptions { exe: string; args?: string[]; timeout?: number; idle?: number; scratch?:string }
+export interface BridgeOptions { exe: string; args?: string[]; timeout?: number; idle?: number; scratch?:string; validate?:()=>Promise<void> }
 type Frame = { id:string; op:NativeOp; finish:(value:NativeResult | Error)=>void }
 
 // stdout 只接受有序的 JSONL 帧。命令被中断后永远不复用旧管道或其隐式上下文。
@@ -136,6 +136,8 @@ export class EnginePool {
     if (bound?.engine.alive && bound.stamp===target.file.stamp && bound.path===target.file.path &&
         bound.roots===symbolPath && bound.epoch===target.epoch) return { engine:bound.engine, opened:undefined }
     this.close(key)
+    await this.options.validate?.()
+    signal.throwIfAborted()
     const engine = new Engine(this.options)
     this.bindings.set(key,{engine,stamp:target.file.stamp,path:target.file.path,roots:symbolPath,epoch:target.epoch})
     try {

@@ -1,0 +1,387 @@
+import { randomUUID } from 'node:crypto'
+import { join } from 'node:path'
+import { z } from 'zod'
+import {
+  current, type CaseFile, type IndexRow, type PermissionPreview, type Snapshot, type Activity,
+  type Target, type ManualEntry, type Turn
+} from '../../shared/v2/case'
+import type { Request, ReportOptions, ReportPreview, CommandResult } from '../../shared/v2/desktop'
+import { type ModelGateway } from './models'
+import { type Vault } from './vault'
+import { Journal, addSample, newCase, requireSample, summary } from './journal'
+import { Collector, actionShape, errorText } from './collector'
+import { Investigator, investigationInput, type Consent } from './agent'
+import { EnginePool } from './bridge'
+import { createExercise } from './replay'
+import { hashFile, inspect, verifyStamp } from './files'
+import { describe, revise, subtype } from './judgment'
+import { importantModules, SymbolManagement } from './symbol-management'
+import { bugSummary, buildReport } from './reports'
+
+const id=z.uuid()
+const sample=z.enum(['A','B','C'])
+const text=(max:number)=>z.string().trim().min(1).max(max)
+export const reportShape=z.strictObject({names:z.boolean().optional(),versions:z.boolean().optional(),notes:z.boolean().optional()})
+export const requestShape=z.discriminatedUnion('op',[
+  z.strictObject({op:z.literal('demo'),branch:z.enum(['counterexample','similar','partial'])}),
+  z.strictObject({op:z.literal('pick'),append:z.boolean()}),
+  z.strictObject({op:z.enum(['open','remove']),id}),
+  z.strictObject({op:z.literal('rename'),title:text(80)}),
+  z.strictObject({op:z.enum(['home','cancel','dismiss','probe','revoke','license'])}),
+  z.strictObject({op:z.literal('consent'),id,allow:z.boolean()}),
+  z.strictObject({op:z.literal('configure'),profile:z.strictObject({
+    provider:z.enum(['openai','deepseek','kimi','compatible','ollama','lmstudio']),baseUrl:text(512),model:text(160),
+    protocol:z.enum(['auto','chat','responses']),timeoutMs:z.int().min(1000).max(300000),
+    keyMode:z.enum(['memory','encrypted','remove']).optional(),apiKey:z.string().max(8192).optional()
+  })}),
+  z.strictObject({op:z.literal('ask'),input:investigationInput}),
+  z.strictObject({op:z.literal('manual'),entry:z.strictObject({sample,title:text(100),text:text(256*1024),
+    state:z.enum(['unknown','queued','forwarded']).optional(),phase:text(64).optional(),moduleId:z.string().regex(/^m\d+$/).optional()})}),
+  z.strictObject({op:z.literal('trial'),entry:z.strictObject({target:z.enum(['all','A','B','C']),build:text(100),scene:text(128),
+    note:z.string().trim().max(2048),runs:z.int().min(1).max(1000000),outcome:z.enum(['pass','crash','notReached','missing'])})}),
+  z.strictObject({op:z.literal('tool'),action:actionShape}),
+  z.strictObject({op:z.enum(['addRoot','addPdb','download','retry','relink','locate']),sample}),
+  z.strictObject({op:z.literal('cache'),sample,enabled:z.boolean()}),
+  z.strictObject({op:z.literal('removeRoot'),sample,index:z.int().min(0).max(19)}),
+  z.strictObject({op:z.literal('reload'),sample,moduleId:z.string().regex(/^m\d+$/).optional()}),
+  z.strictObject({op:z.enum(['export','copy']),caseId:id,token:id}),
+  z.strictObject({op:z.literal('enhance'),source:z.enum(['download','file'])})
+])
+export interface Runtime { exe:string; dia:boolean }
+export type Picker='dump'|'root'|'pdb'|'relink'|'package'
+export interface Host {
+  verify?:(runtime:Runtime)=>Promise<void>
+  choose:(kind:Picker)=>Promise<string[]>
+  output:(type:'export'|'copy',data:string,signal?:AbortSignal)=>Promise<boolean>
+  locate:(file:string)=>void
+  license:()=>Promise<void>
+  enhance:(source:'download'|'file',confirm:Consent,signal:AbortSignal,update:(bytes:number,total:number)=>void)=>Promise<Runtime|undefined>
+}
+type StateUpdate=(state:Snapshot)=>void
+type Gate={preview:PermissionPreview;resolve:(value:boolean)=>void}
+export class Workspace {
+  private journal?:Journal
+  private pool?:EnginePool
+  private activity?:Activity
+  private abort?:AbortController
+  private waiting?:Gate
+  private reportTicket?:ReportPreview & {caseId:string;options:ReportOptions}
+  private draft?:Turn
+  private error?:string
+  private history:{items:IndexRow[];locked:number}
+  private runtime?:Runtime
+  private engineIssue?:string
+  private closed=false
+  constructor(
+    private dataDir:string, private vault:Vault<CaseFile,IndexRow>,readonly gateway:ModelGateway,private host:Host,
+    private publish:StateUpdate,initial?:Runtime,reason?:string
+  ) {
+    this.history=vault.list()
+    if(initial)this.attach(initial)
+    else this.engineIssue=reason??'本机引擎尚未就绪，请检查安装'
+  }
+  private attach(runtime:Runtime) {
+    this.runtime=runtime
+    this.engineIssue=undefined
+    this.pool?.close()
+    this.pool=new EnginePool({exe:runtime.exe,scratch:join(this.dataDir,'scratch'),validate:async()=>this.host.verify?.(runtime)})
+  }
+  snapshot():Snapshot {
+    const file=this.journal?.file??null
+    const early=file?.samples.some(s=>s.status==='opening')?file.samples.filter(s=>s.open).map(describe):undefined
+    return {file,history:this.history.items,locked:this.history.locked,temporary:this.vault.temporary,
+      task:this.activity,preview:this.waiting?.preview,draft:this.draft,error:this.error,engine:!!this.runtime,dia:!!this.runtime?.dia,
+      engineIssue:this.engineIssue,early}
+  }
+  private emit() {
+    if(!this.closed)this.publish(this.snapshot())
+  }
+  private progress=(state:Omit<Activity,'at'>)=>{
+    this.activity={...state,at:this.activity?.at??new Date().toISOString()}
+    this.emit()
+  }
+  private get active() {
+    if(!this.journal)throw new Error('请先打开案件')
+    return this.journal
+  }
+  private collector(){
+    return new Collector(this.active,{pool:this.pool,progress:this.progress,latency:55})
+  }
+  private switchTo(journal?:Journal) {
+    this.pool?.close()
+    this.reportTicket=undefined
+    this.journal=journal
+  }
+  private create(file:CaseFile) {
+    this.vault.create(file,summary(file))
+    this.switchTo(new Journal(file,this.vault))
+  }
+  private consent:Consent=(preview,signal)=>{
+    signal.throwIfAborted()
+    if(this.waiting)throw new Error('已有待处理的授权')
+    return new Promise<boolean>(resolve=>{
+      const reject=()=>gate.resolve(false)
+      const gate:Gate={preview,resolve:answer=>{
+        signal.removeEventListener('abort',reject)
+        if(this.waiting===gate)this.waiting=undefined
+        this.emit()
+        resolve(answer&&!signal.aborted)
+      }}
+      signal.addEventListener('abort',reject,{once:true})
+      this.waiting=gate
+      this.emit()
+    })
+  }
+  private async busy(label:string,work:(signal:AbortSignal)=>Promise<Partial<CommandResult>|void>):Promise<CommandResult>{
+    if(this.closed||this.abort)return {ok:false,detail:'有一项操作正在进行，请先等待或停止'}
+    this.error=undefined
+    this.abort=new AbortController()
+    const {signal}=this.abort
+    this.progress({target:'all',label})
+    let result:CommandResult={ok:true}
+    try {
+      result={ok:true,...await work(signal)}
+    }catch(e){
+      result=signal.aborted?{ok:true,detail:'已停止，现有记录保留'}:{ok:false,detail:errorText(e)}
+      if(!signal.aborted)this.error=result.detail
+    }finally{
+      if(!this.closed) {
+        try {
+          const file=this.journal?.file
+          if(file&&file.samples.some(s=>s.status==='opening')){
+            for(const s of file.samples.filter(s=>s.status==='opening')){
+              s.status=signal.aborted?'cancelled':'failed'
+              s.error=signal.aborted?'已取消，可以稍后重试':this.error??'调查未完成'
+            }
+            revise(file,'初查中断')
+          }
+          if(file&&this.journal)this.journal.save()
+          this.history=this.vault.list()
+        }catch{
+          this.error='本地案件写入失败。请检查磁盘空间和访问权限，当前视图可能尚未保存。'
+          result={ok:false,detail:this.error}
+        }
+      }
+      this.abort=undefined
+      this.activity=undefined
+      this.draft=undefined
+      this.emit()
+    }
+    return result
+  }
+  private requireCase(caseId:string) {
+    const journal=this.active
+    if(this.closed||!id.safeParse(caseId).success||caseId!==journal.file.id)throw new Error('案件已变化，请重新打开相应内容')
+    return journal
+  }
+  raw(caseId:string,ref:string) {
+    return this.requireCase(caseId).raw(z.string().max(20).regex(/^E\d{3,}$/).parse(ref))
+  }
+  report(caseId:string,input:ReportOptions):ReportPreview {
+    const file=this.requireCase(caseId).file
+    const judgment=current(file)
+    if(!judgment)throw new Error('初查完成后才可导出')
+    const options=reportShape.parse(input)
+    const view={html:buildReport(file,options),summary:bugSummary(file,options),version:judgment.version,token:randomUUID()}
+    const previous=this.reportTicket
+    // 任务开始时 UI 可能同步刷新同一份预览。内容及选项都相同时沿用仍未使用的令牌。
+    if(this.abort&&previous?.caseId===caseId&&previous.version===view.version&&
+       previous.html===view.html&&previous.summary===view.summary&&JSON.stringify(previous.options)===JSON.stringify(options)){
+      return {...view,token:previous.token}
+    }
+    this.reportTicket={...view,caseId,options}
+    return view
+  }
+  private consumeReport(caseId:string,token:string) {
+    const file=this.requireCase(caseId).file
+    const ticket=this.reportTicket
+    if(!ticket||ticket.caseId!==caseId||ticket.token!==token)throw new Error('报告预览已失效，请重新预览')
+    // 同版判断下仍可能有新增调查记录。核对两种输出的完整内容，只交付原先预览的文本。
+    this.reportTicket=undefined
+    if(current(file)?.version!==ticket.version||buildReport(file,ticket.options)!==ticket.html||
+       bugSummary(file,ticket.options)!==ticket.summary)throw new Error('报告内容已变化，请重新预览')
+    return ticket
+  }
+  private async importFiles(paths:string[],append:boolean,signal:AbortSignal){
+    const list=z.array(z.string().min(1).max(32767)).min(1).max(3).parse(paths)
+    if(!this.runtime)throw new Error(this.engineIssue??'调试引擎不可用')
+    const existing=append?this.active.file:null
+    if(existing?.replay)throw new Error('教学材料与本机案件必须分开。请新建案件。')
+    if((existing?.samples.length??0)+list.length>3)throw new Error('当前案件不能超过三份样本')
+    const infos=await Promise.all(list.map(inspect))
+    signal.throwIfAborted()
+    if(!existing)this.create(newCase(infos[0]!.name.replace(/\.dmp$/i,'').slice(0,64)+(list.length>1?' · '+list.length+' 份转储':'')))
+    const samples=infos.map(info=>addSample(this.active.file,info))
+    this.active.save()
+    await this.collector().initial(samples,signal)
+  }
+  drop(paths:string[],append:boolean){
+    return this.busy('验证文件头',signal=>this.importFiles(paths,append,signal))
+  }
+  private manual(input:ManualEntry) {
+    const journal=this.active
+    const s=requireSample(journal.file,input.sample)
+    const old=s.waits
+    const m=s.modules.find(m=>m.id===input.moduleId&&m.loaded)
+    if(input.state&&(!s.power?.value.irp||subtype(s)!==3||!input.phase||!m||!s.power.value.layers.some(l=>l.moduleId===m.id)))throw new Error('交接标注必须绑定本样本的电源请求、栈层和操作阶段')
+    const entry=journal.add(s.id,{title:input.title,detail:'用户提供的补充记录，尚未独立核实',op:'manual',source:'manual',
+      coverage:'complete',replaces:input.state?old?.ref:undefined},input)
+    if(input.state) s.waits={ref:entry.id,value:{state:input.state,phase:input.phase!,owner:m!.name,basis:'用户提供了外部手工标注，仍需独立核实。',origin:'manual'}}
+    revise(journal.file,'人工补证',[s.id+' · 收到人工记录 '+entry.id+'，原始观察未被修改'])
+    return entry.id
+  }
+
+  async request(raw:unknown):Promise<CommandResult> {
+    const parsed=requestShape.safeParse(raw)
+    if(!parsed.success)return {ok:false,detail:'请检查必填内容、选项或参数格式'}
+    const r:Request=parsed.data
+    if(r.op==='cancel'){this.abort?.abort();this.pool?.close();return {ok:true}}
+    if(r.op==='dismiss'){this.error=undefined;this.emit();return {ok:true}}
+    if(r.op==='consent'){
+      if(!this.waiting||this.waiting.preview.id!==r.id)return {ok:false,detail:'预览已经失效'}
+      this.waiting.resolve(r.allow)
+      return {ok:true}
+    }
+    if(r.op==='license'){
+      try{await this.host.license();return {ok:true}}catch{return {ok:false,detail:'无法打开许可文件'}}
+    }
+    if(r.op==='revoke'){
+      if(this.journal){
+        if(this.abort&&this.draft?.method==='model')this.abort.abort()
+        delete this.journal.file.grant
+        this.journal.save()
+        this.emit()
+      }
+      return {ok:true,detail:'模型授权已撤销。已发送的请求无法撤回。'}
+    }
+    return this.busy('处理操作',async signal=>{
+      if(r.op==='demo'){
+        const file=createExercise(r.branch)
+        this.create(file)
+        await this.collector().initial(file.samples,signal)
+        return
+      }
+      if(r.op==='pick'){
+        const paths=await this.host.choose('dump')
+        if(paths.length)await this.importFiles(paths,r.append,signal)
+        return
+      }
+      if(r.op==='home'){this.switchTo();return}
+      if(r.op==='open'){
+        const journal=new Journal(this.vault.load(r.id),this.vault)
+        journal.recover()
+        this.switchTo(journal)
+        return
+      }
+      if(r.op==='remove'){
+        if(this.journal?.file.id===r.id)this.switchTo()
+        this.vault.remove(r.id)
+        return {detail:'已移除本地案件。原始文件、公共缓存和已导出的副本保持不变。'}
+      }
+      if(r.op==='enhance'){
+        if(this.runtime?.dia)return {detail:'专业符号组件已就绪'}
+        const runtime=await this.host.enhance(r.source,this.consent,signal,(done,total)=>this.progress({target:'all',label:'准备开发者符号组件',done,total}))
+        if(runtime){this.attach(runtime);return {detail:'已验证开发者组件。请在符号中心重载目标以更新调查。'}}
+        return
+      }
+      if(r.op==='configure'){
+        await this.gateway.saveSettings(r.profile)
+        if(this.journal)delete this.journal.file.grant
+        return {detail:'模型配置已保存，尚未发送请求。'}
+      }
+      if(r.op==='probe'){
+        const settings=await this.gateway.getSettings()
+        const allow=await this.consent({id:randomUUID(),kind:'probe',title:'测试模型能力',destination:settings.baseUrl,
+          detail:'不会发送案件数据。即使是本机地址，服务也可能转发请求。测试可能产生费用。',
+          payload:JSON.stringify({model:settings.model,protocol:settings.protocol,checks:['连通性','函数调用','结构化结果','必要时尝试 JSON 模式'],data:'内置合成问题与随机校验码'},null,2),
+          budget:'最多 5 次请求，每次最多 1024 输出 token'},signal)
+        if(!allow)return {detail:'已放弃测试'}
+        this.progress({target:'all',label:'正在探测协议与工具能力'})
+        await this.gateway.testConnection(signal)
+        return {detail:'测试完成，请核对实际支持的能力。'}
+      }
+      const journal=this.active
+      const file=journal.file
+      if(r.op==='rename'){file.title=r.title;return}
+      if(r.op==='export'||r.op==='copy'){
+        const view=this.consumeReport(r.caseId,r.token)
+        signal.throwIfAborted()
+        const saved=await this.host.output(r.op,r.op==='export'?view.html:view.summary,signal)
+        if(saved)return {detail:r.op==='copy'?'缺陷摘要已复制到剪贴板':'独立 HTML 报告已保存'}
+        return
+      }
+      if(r.op==='trial'){
+        if(r.entry.target!=='all')requireSample(file,r.entry.target)
+        const entry=journal.add(r.entry.target,{op:'experiment',title:'复测记录',detail:r.entry.build+' · '+r.entry.scene+' · '+r.entry.runs+' 次',
+          source:'manual',coverage:'complete'},r.entry)
+        file.experiments.push({...r.entry,id:randomUUID(),at:entry.at,ref:entry.id})
+        revise(file,'记录复测',['新增复测 '+entry.id+'，保留历史故障判断，单次未复现不足以判定修复'])
+        return {ref:entry.id,detail:'复测记录已保存'}
+      }
+      if(r.op==='manual')return {ref:this.manual(r.entry),detail:'已单独标记为人工补证'}
+      const collector=this.collector()
+      if(r.op==='ask'){
+        await new Investigator(collector,{model:this.gateway,consent:this.consent,update:(turn,label)=>{
+          this.draft=turn
+          this.progress({target:turn.scope,label})
+        }}).ask(r.input,signal)
+        return
+      }
+      if(r.op==='tool'){
+        const step=await collector.run(r.action,'用户发起的只读查询',signal,true)
+        revise(file,step.sample+' · '+step.title)
+        return {ref:step.refs[0],detail:step.outcome}
+      }
+      if(!('sample' in r))throw new Error('无效操作')
+      const s=requireSample(file,r.sample as Target)
+      const management=new SymbolManagement(collector,join(this.dataDir,'public-cache'),this.consent,this.progress)
+      if(file.replay)throw new Error('合成练习没有对应的本地文件')
+      switch(r.op){
+        case 'retry':await collector.retry(s,signal);break
+        case 'locate':await verifyStamp(s.file);this.host.locate(s.file.path);break
+        case 'relink':{
+          if(!s.file.sha256)throw new Error('原件未保留完整指纹，请新建案件以避免错误关联')
+          const [path]=await this.host.choose('relink')
+          if(!path)return
+          const data=await inspect(path)
+          data.sha256=s.file.sha256
+          await hashFile(data,signal,(done)=>this.progress({target:s.id,label:'核对新位置的文件内容',done,total:data.bytes}))
+          this.pool?.close(s.id)
+          s.file=data
+          journal.add(s.id,{op:'relink',source:'file',title:'重新关联原件',detail:'完整 SHA-256 一致',coverage:'complete'},data)
+          return {detail:'文件内容一致，已更新本机位置。'}
+        }
+        case 'addRoot':{
+          const dirs=await this.host.choose('root')
+          if(dirs.length)await management.configure(s,[...dirs,...s.roots],signal,'更新本地符号目录')
+          break
+        }
+        case 'removeRoot':
+          if(!s.roots[r.index])throw new Error('目录顺序有变化，请重新选择')
+          await management.configure(s,s.roots.filter((_,i)=>i!==r.index),signal,'移除本地符号目录')
+          break
+        case 'addPdb':{
+          const [path]=await this.host.choose('pdb')
+          if(path)await management.includePdb(s,path,signal)
+          break
+        }
+        case 'download':return {detail:await management.public(s,signal)}
+        case 'cache':
+          if(r.enabled&&!s.publicRoots?.length)throw new Error('尚未获取本案的公共缓存')
+          s.publicSymbols=r.enabled
+          await management.configure(s,s.roots,signal,r.enabled?'启用本案已核实的公共缓存':'停止使用公共缓存')
+          break
+        case 'reload':
+          await collector.resymbol(s,r.moduleId?[r.moduleId]:importantModules(s),signal,'重新核实符号')
+          return {detail:'已复核本样本的符号与现场，详见版本记录。'}
+      }
+    })
+  }
+  close(){
+    this.closed=true
+    this.reportTicket=undefined
+    this.abort?.abort()
+    this.pool?.close()
+    this.vault.close()
+  }
+}

@@ -97,6 +97,54 @@ test('单样本不泄漏其他样本，变更范围需要重新授权',async t=>
   assert.equal(t2.calls,0)
   assert.match(t2.stop,/授权/)
 })
+test('同一案件可复用额度，每条新问题原文仍须单独核准，不会随匿名选项自动脱敏',async t=>{
+  const {collector,file}=await practice()
+  const {model,bodies,close}=await simulatedGateway()
+  t.after(close)
+  const approvals:{payload:string;detail:string;budget?:string}[]=[]
+  let approve=true
+  const agent=new Investigator(collector,{model,consent:async preview=>{
+    approvals.push(preview)
+    return approve
+  }})
+  const grant={...allowance,requests:10,bytes:180000,fields:{...allowance.fields,question:true}}
+  const first=await agent.ask({...base,grant},fresh())
+  assert.equal(first.calls,3)
+  assert.equal(approvals.length,1)
+  assert.equal(approvals[0]?.payload,bodies[0])
+  assert.match(approvals[0]!.detail,/不会自动移除/)
+  assert.match(approvals[0]!.budget!,/下个问题原文需重新确认/)
+  assert.equal(file.grant?.remaining,7)
+  approve=false
+  const other=await agent.ask({...base,grant:undefined,goal:'新增问题 LOCAL_ONLY_817'},fresh())
+  assert.equal(other.calls,0)
+  assert.match(other.stop,/拒绝/)
+  assert.equal(approvals.length,2)
+  assert.match(approvals[1]!.payload,/LOCAL_ONLY_817/)
+  assert.equal(file.grant?.remaining,7)
+  assert.equal(file.sends.length,3)
+  approve=true
+  const final=await agent.ask({...base,grant:undefined,goal:'另外说明 QUESTION_909'},fresh())
+  assert.equal(final.calls,1)
+  assert.equal(approvals.length,3)
+  assert.equal(approvals[2]!.payload,bodies[3])
+  assert.match(bodies[3]!,/QUESTION_909/)
+  assert.doesNotMatch(bodies.join(' '),/LOCAL_ONLY_817/)
+  assert.equal(file.grant?.remaining,6)
+})
+test('未启用问题原文时，复用案件范围仅发送问题类别，原始文字不进入历史投影',async t=>{
+  const {collector}=await practice()
+  const {model,bodies,close}=await simulatedGateway()
+  t.after(close)
+  let count=0
+  const agent=new Investigator(collector,{model,consent:async()=>++count===1})
+  const first=await agent.ask({...base,grant:{...allowance,requests:8,bytes:160000}},fresh())
+  const next=await agent.ask({...base,grant:undefined,goal:'标记 LOCAL_ONLY_913'},fresh())
+  assert.equal(first.calls,3)
+  assert.equal(next.calls,1)
+  assert.equal(count,1)
+  assert.doesNotMatch(bodies.join(' '),/LOCAL_ONLY_913|MARKER_42/)
+})
 for (const [title,patch] of [
   ['伪造证据',{refs:['E9998']}],['未授权动作',{select:['shell']}],['重复动作',{select:['K1','K1']}],
   ['编造驱动',{interpretation:'根因是 FakeDriver.sys'}],['虚假归因',{interpretation:'确认根因，99%'}]

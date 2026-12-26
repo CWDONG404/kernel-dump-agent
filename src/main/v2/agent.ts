@@ -122,17 +122,22 @@ export class Investigator {
           turn.stop='案件授权已过期、目标或配置已变化，需重新核对'
           return
         }
-        if(mustApprove||grant?.pause){
-          const extra=[fields.names?'模块名':'匿名模块',fields.versions?'系统与模块版本':'不含版本',fields.question?'本轮问题原文':'仅问题类型'].join(' · ')
+        // 案件授权可以复用已选结构化字段。新问题中的自由文本每轮都须先展示，避免自动外发后续补充。
+        const newQuestion=fields.question&&turn.calls===0
+        if(mustApprove||grant?.pause||newQuestion){
+          const extra=[fields.names?'含模块名':'模块字段匿名',fields.versions?'含系统与模块版本':'隐藏版本字段',
+            fields.question?'发送本轮问题原文，文字中的名称、版本和敏感信息不会自动移除':'仅问题类型'].join(' · ')
+          const frequency=(grant?.pause??ask.grant?.pause)?'逐次确认':
+            fields.question?'本轮范围内可自动追加，下个问题原文需重新确认':'授权范围内后续自动发送'
           const ok=await this.hooks.consent?.({
-            id:p.requestId,kind:'model',title:mustApprove?'核准本案模型访问':'核准本次模型请求',destination:p.endpoint,
+            id:p.requestId,kind:'model',title:mustApprove?'核准本案模型访问':newQuestion?'核准本轮问题原文':'核准本次模型请求',destination:p.endpoint,
             detail:[p.model,p.protocol,selected.join(' / '),extra].join(' · '),
             budget:'当前 '+p.bytes+' B · 余额 '+requests+' 次 / '+bytes+' B · 每次最多 1000 输出 token'+
-            ((grant?.pause??ask.grant?.pause)?' · 逐次确认':' · 范围内后续自动发送')+(mustApprove?' · 仅本案 8 小时':''),
+            ' · '+frequency+(mustApprove?' · 仅本案 8 小时':''),
             payload:body
           },active)
-          if(!ok){turn.stop='用户拒绝发送，已保留本地证据';return}
           active.throwIfAborted()
+          if(!ok){turn.stop='用户拒绝发送，已保留本地证据';return}
           if(!grant){
             grant={provider:p.provider,model:p.model,configId:p.configId,endpoint:p.endpoint,scope:selected,fields,created:when(),
               expires:new Date(Date.now()+8*3600000).toISOString(),pause:ask.grant!.pause,remaining:requests,byteBalance:bytes}
