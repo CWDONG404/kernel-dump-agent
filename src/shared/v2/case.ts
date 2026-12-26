@@ -1,5 +1,6 @@
 import type { NativeFault, NativeLookup, NativeModule, NativeOpen, NativePower, NativeStack, NativeThreads } from './native'
 import type { ModelReceipt, ModelRequestPreview } from './model'
+import type { LabId, LabRole } from './lab'
 
 export const targets = ['A','B','C'] as const
 export type Target = typeof targets[number]
@@ -39,7 +40,7 @@ export interface Evidence {
   replaces?:string
 }
 export interface FileInfo {
-  lab?:'image'|'null'
+  lab?:LabRole
   path:string
   name:string
   bytes:number
@@ -159,6 +160,8 @@ export interface Judgment {
 }
 export interface Hypothesis {
   id:string
+  /** 仅用于本机显示两次独立核对。不携带可跨机器解释的绝对内核地址。 */
+  position?:{anchor:Target;peer:Target;kind:'low'|'image';rva:string;predicted:string;faultRefs:[string,string]}
   title:string
   prediction:string
   verdict:'open'|'supported'|'challenged'|'blocked'
@@ -264,7 +267,7 @@ export interface CaseFile {
   turns:Turn[]
   experiments:Experiment[]
   replay?:Replay
-  lab?:'access-v1'
+  lab?:LabId
   grant?:Grant
   sends:SendRecord[]
   notices:string[]
@@ -274,7 +277,7 @@ export interface IndexRow {
   title:string
   updated:string
   replay?:Replay
-  lab?:'access-v1'
+  lab?:LabId
   codes:string[]
   count:number
   version:number

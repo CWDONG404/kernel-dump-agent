@@ -1,6 +1,8 @@
 import type { Sample } from './case'
 import type { NativeFault, NativeModule, NativePower, NativePowerLayer } from './native'
 
+export const moduleKey=(name:string)=>name.toLowerCase().split(/[\\/]/).at(-1)??''
+
 const address = (value?: string) => value && /^0x[0-9a-f]{1,16}$/i.test(value) ? BigInt(value) : undefined
 const same = (a?: string, b?: string) => !!address(a) && address(a) === address(b)
 const av = (code?: string) => {

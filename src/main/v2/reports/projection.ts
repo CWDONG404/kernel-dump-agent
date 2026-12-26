@@ -9,6 +9,7 @@ import { accessModule, callbackModule, canFaultDetails, nullExecution, powerThre
 import { accessText, pdoText, threadText, stopException } from '../../../shared/v2/scene'
 import { hasModuleRecord, retainedScope, stackCoverage } from './coverage'
 import { faultComparison, observedThread, powerComparison } from './comparison'
+import { positionObservation } from '../access-peer'
 
 export interface ReportOptions {
   names?: boolean
@@ -269,9 +270,13 @@ function pairView(pair: Pair, file: CaseFile, index: Index) {
     ? powerComparison(a, b, index.lookup) ?? faultComparison(a, b, index.lookup) : undefined
   if (!observation && a?.open && b?.open && pair.kind !== 'duplicate')
     observation = comparison?.observation ?? (a.open.value.code === b.open.value.code ? '停止码一致。' : '停止码不同。')
+  const extra = comparison && a && b ? positionObservation(file, a, b) : undefined
+  const position = extra && extra.refs.every(id => index.lookup(id)) ? extra : undefined
+  if (position) observation += position.text + position.limit
   const observed = isHandoff ? [a.waits?.ref, b.waits?.ref, a.power?.ref, b.power?.ref]
+    : position ? [...position.refs, ...comparison?.refs ?? []]
     : comparison?.refs ?? (pair.kind === 'duplicate' ? pair.refs : [a?.open?.ref, b?.open?.ref])
-  const meaning = comparison?.next ?? label({
+  const meaning = position?.next ?? comparison?.next ?? label({
     separate: isHandoff && x?.state && y?.state && x.state !== y.state && x.state !== 'unknown' && y.state !== 'unknown'
       ? '交接差异反驳了两边都停在发送前的解释。分开复现，继续检查共同上游。'
       : '存在不同的现场记录。分开复现，继续检查共同上游。',

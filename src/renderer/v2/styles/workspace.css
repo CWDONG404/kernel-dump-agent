@@ -874,6 +874,40 @@ p.fine-print {
     padding: 9px;
   }
 }
+.position-proof {
+  display: grid;
+  gap: 7px;
+  padding: 14px 18px 13px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.position-proof p {color: var(--muted); font-size:12.5px}
+.position-line {
+  display: grid;
+  grid-template-columns: minmax(76px,auto) minmax(90px,1fr) minmax(76px,auto);
+  align-items: center;
+  gap: 12px;
+  font-size:13px;
+  font-weight:500;
+}
+.position-line > :last-child {text-align:right}
+.position-mid {font-size:12px;display:flex;align-items:center;gap:10px;color:var(--muted);justify-content:center;line-height:24px}
+.position-mid.aligned {color:var(--green)}
+.position-mid.different {color:var(--amber)}
+.position-mid.aligned::before,.position-mid.aligned::after {
+  content:"";
+  height:1px;
+  background:currentColor;
+  opacity:.5;
+  flex:1;
+}
+.position-proof > .inline {border-top:1px solid var(--line);margin-top:3px;padding-top:10px;row-gap:6px}
+@container content (max-width:400px) {
+  .position-proof {padding:10px}
+  .position-line {font-size:12px;gap:5px;grid-template-columns:auto minmax(80px,1fr) auto}
+  .position-mid {font-size:11px;gap:4px;line-height:17px}
+}
 .scene-check {
   color: var(--muted);
   font-size: 12px;

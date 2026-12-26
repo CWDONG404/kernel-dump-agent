@@ -17,6 +17,7 @@ import {
   Trash2
 } from 'lucide-react'
 import { handoffId, type IndexRow, type Replay } from '../../shared/v2/case'
+import { labIds, labLabels, type LabId } from '../../shared/v2/lab'
 import { Button, cn, DemoLabel, Hint, Note, stamp, useUI } from './common'
 
 // 切片示意只出现在导入页。单文件标记与分层视图共用相同的几何构造。
@@ -94,6 +95,8 @@ export const branchNames: Record<Replay, string> = {
 export function DemoLauncher({ compact = false }: { compact?: boolean }) {
   const { send, state } = useUI()
   const [branch, setBranch] = useState<Replay>('counterexample')
+  const [scenario, setScenario] = useState<LabId>('access-v1')
+  const peers = scenario !== 'access-v1'
   return (
     <div className="exercises">
       <section className={cn('demo-launch', compact && 'compact')}>
@@ -117,7 +120,7 @@ export function DemoLauncher({ compact = false }: { compact?: boolean }) {
         </div>
         <div className="grow">
           <div className="inline wrap">
-            <h3>同一处崩溃，访问了什么？</h3>
+            <h3>{peers ? '先查 A，下一份该查谁？' : '同一处崩溃，访问了什么？'}</h3>
             <Hint tone="ok">合成实读</Hint>
           </div>
           <p>
@@ -125,17 +128,35 @@ export function DemoLauncher({ compact = false }: { compact?: boolean }) {
               ? '需恢复本机调试引擎。'
               : state.temporary
                 ? '需恢复安全存储，临时会话可使用下方回放。'
-                : '本机生成两份 0x7E 转储，用 DbgEng 核对访问目标。'}
+                : peers
+                  ? '本机生成三份 0x7E 转储。甲、乙、丙只改变 A 的访问目标。'
+                  : '本机生成两份 0x7E 转储，用 DbgEng 核对访问目标。'}
           </p>
         </div>
-        <Button
-          kind="soft"
-          disabled={!!state.task || !state.engine || state.temporary}
-          onClick={() => send({ op: 'labSample' })}
-          data-testid="start-lab"
-        >
-          开始实读 <ArrowRight size={15} />
-        </Button>
+        <div className="inline demo-controls">
+          <div className="select-wrap">
+            <select
+              aria-label="合成实读场景"
+              value={scenario}
+              onChange={(e) => setScenario(e.target.value as LabId)}
+            >
+              {labIds.map((id) => (
+                <option key={id} value={id}>
+                  {labLabels[id]}
+                </option>
+              ))}
+            </select>
+            <ChevronDown size={14} />
+          </div>
+          <Button
+            kind="soft"
+            disabled={!!state.task || !state.engine || state.temporary}
+            onClick={() => send({ op: 'labSample', scenario })}
+            data-testid="start-lab"
+          >
+            开始实读 <ArrowRight size={15} />
+          </Button>
+        </div>
       </section>
       <section className={cn('demo-launch', compact && 'compact')}>
         <div className="demo-icon">

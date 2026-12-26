@@ -7,8 +7,7 @@ import {
   type Target
 } from '../../shared/v2/case'
 import type { NativeModule } from '../../shared/v2/native'
-import { accessModule, canFaultDetails, mappedModule } from '../../shared/v2/operation'
-import { moduleKey } from './judgment'
+import { accessModule, canFaultDetails, mappedModule, moduleKey } from '../../shared/v2/operation'
 
 // 明确选样才缩小调查。普通的“比较访问目标”仍逐份检查；不根据用户输入的地址发起读取。
 export function peerQuestion(query: string): { id?: Target } | undefined {
@@ -58,8 +57,10 @@ function observe(records: Map<string, Evidence>, s: Sample) {
     f.accessStatus !== 'verified' ||
     f.contextIP !== 'match' ||
     !f.savedIP ||
+    !/^0x[0-9a-f]{1,16}$/i.test(f.savedIP) ||
     BigInt(f.savedIP) !== BigInt(f.ip) ||
-    !f.rva
+    !f.rva ||
+    !/^0x[0-9a-f]{1,16}$/i.test(f.rva)
   )
     return
   const verified = (id: string | undefined, ops: string[]) => {
@@ -127,7 +128,9 @@ function sameSite(a: Observation, b: Observation) {
 // 模型只获得经核对的位置关系。不发送模块原名、地址、RVA、指纹、构建标识或用户选择的起点。
 export function peerProjection(file: CaseFile, left: Sample, right: Sample) {
   if (!left.fault?.value.detailed && !right.fault?.value.detailed) return
+  if (![left, right].every((s) => ['A', 'B', 'C'].includes(s.id)) || left.id === right.id) return
   const records = new Map(file.evidence.map((e) => [e.id, e]))
+  if (records.size !== file.evidence.length) return
   const a = observe(records, left),
     b = observe(records, right)
   if (!a || !b || left.file.sha256 === right.file.sha256) return
@@ -138,6 +141,43 @@ export function peerProjection(file: CaseFile, left: Sample, right: Sample) {
     sameLowOffset: a.nearZero && b.nearZero ? a.address === b.address : undefined,
     refs: unique([...a.refs, ...b.refs])
   }
+}
+
+/** 公开报告和当前判断共用一套位置解释。绝对地址、偏移和映像名均不进入该投影。 */
+export function positionObservation(file: CaseFile, a: Sample, b: Sample) {
+  const relation = peerProjection(file, a, b)
+  if (!relation) return
+  const {
+    leftTargetAtRightIP: left,
+    rightTargetAtLeftIP: right,
+    sameSiteAndOperation,
+    sameLowOffset,
+    refs
+  } = relation
+  const limit = '位置线索不能证明调用关系或共同根因。'
+  const next = '核对两次访问的操作数来源、对象生命周期和复现条件。'
+  if (left && right) return { text: '两份访问目标分别对齐对方的故障指令偏移。', limit, next, refs }
+  if (left || right) {
+    const from = left ? a.id : b.id,
+      to = left ? b.id : a.id
+    const checked = (left ? b : a).fault?.value.detailed
+    const different = (left ? right : left) === false
+    const text = from + ' 的访问目标与 ' + to + ' 的故障指令在相容映像中的偏移相符。'
+    return {
+      text,
+      limit: !checked ? '反向位置待核实。' : different ? '反向偏移或映像标识不符。' : '反向位置未能对齐。',
+      next: checked ? next : '补查 ' + to + ' 的访问目标，独立验证反向位置。',
+      refs
+    }
+  }
+  if (sameSiteAndOperation && sameLowOffset !== undefined)
+    return {
+      text: '故障指令位置与访问操作相符，访问的低地址' + (sameLowOffset ? '相同。' : '不同。'),
+      limit,
+      next,
+      refs,
+      conflict: !sameLowOffset
+    }
 }
 
 interface Result {
@@ -151,7 +191,8 @@ export function findPeer(file: CaseFile, samples: Sample[], id: Target | undefin
   const records = new Map(file.evidence.map((e) => [e.id, e]))
   const anchor = samples.find((s) => s.id === id)
   const unavailable = (message: string, refs: string[] = []): Result => ({ lines: [message], refs })
-  if (!anchor || samples.length < 2)
+  if (records.size !== file.evidence.length) return unavailable('存在重复的证据编号，暂停定向对照。')
+  if (!id || !anchor || samples.length < 2)
     return unavailable(
       '请在当前提问范围内指定一个起点和至少一份对照。例如，选中 A / C 后提问“以样本 A 为起点，按访问目标找对照”。'
     )
@@ -230,6 +271,14 @@ export function findPeer(file: CaseFile, samples: Sample[], id: Target | undefin
   const proof = unique([...a.refs, ...b.refs])
   const hypothesis: Hypothesis = {
     id: 'X' + id + peer,
+    position: {
+      anchor: id,
+      peer,
+      kind: low ? 'low' : 'image',
+      rva: describe(b.rva),
+      predicted: describe(low ? a.address : a.rva),
+      faultRefs: [anchor.fault!.ref, b.s.fault!.ref]
+    },
     title,
     prediction,
     verdict,

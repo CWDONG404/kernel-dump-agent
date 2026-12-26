@@ -23,7 +23,8 @@ import {
 } from 'lucide-react'
 import { compareHandoff, handoff } from '../../shared/v2/handoff'
 import { framePosition, idDisplay, stackChoice, threadMatches } from '../../shared/v2/stack'
-import { nullExecution, powerThreadVerified, threadLabel } from '../../shared/v2/operation'
+import { canFaultDetails, nullExecution, powerThreadVerified, threadLabel } from '../../shared/v2/operation'
+import { peerPrompt } from '../../shared/v2/lab'
 import { accessText, exceptionName, pdoText, pnpTimeout, threadText } from '../../shared/v2/scene'
 import { RequestLayer, AccessFacts, PowerFacts, operationFacts } from './Operation'
 import { argumentLabels } from '../../shared/bugcheck'
@@ -138,6 +139,13 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
           : 'attention'
   const sameStop = new Set(file.samples.map((s) => s.open?.value.code)).size === 1
   const lead = sameStop ? judgment?.findings[0] : undefined
+  const peers = file.lab && file.lab !== 'access-v1'
+  const directed = file.turns
+    .findLast((t) => t.endVersion === judgment?.version && t.hypotheses.some((h) => h.position))
+    ?.hypotheses.find((h) => h.position)?.position
+  const differentPair =
+    directed && ![pair.left + pair.right, pair.right + pair.left].includes(directed.anchor + directed.peer)
+  const targets = file.lab === 'access-v1' && file.samples.some((s) => !s.fault?.value.detailed)
   return (
     <div className="finding-header">
       <div className="inline">
@@ -156,7 +164,9 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
           {pair.left} / {pair.right}
         </strong>
         　{pair.reason}
-        {pairs.some((p) => p !== pair && p.kind === 'unknown') && ' 其余证据不足的样本单独保留。'}
+        {differentPair
+          ? ' ' + directed.anchor + ' / ' + directed.peer + ' 另有访问位置线索，见下方定向对照。'
+          : pairs.some((p) => p !== pair && p.kind === 'unknown') && ' 其余证据不足的样本单独保留。'}
       </p>
       <div className="inline header-actions">
         <Button kind="soft" size="sm" icon={Network} onClick={() => go('graph', 'all')}>
@@ -173,20 +183,25 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
             size="sm"
             icon={ScanSearch}
             disabled={busy}
+            data-testid={peers ? 'peer-from-a' : undefined}
             onClick={() =>
               question(
-                file.lab && file.samples.some((s) => !s.fault?.value.detailed)
-                  ? '请补查这两份转储的访问目标'
-                  : '请寻找能推翻这几次蓝屏属于同一缺陷的证据',
+                peers
+                  ? peerPrompt('A')
+                  : targets
+                    ? '请补查这两份转储的访问目标'
+                    : '请寻找能推翻这几次蓝屏属于同一缺陷的证据',
                 'all'
               )
             }
           >
-            {file.lab && file.samples.some((s) => !s.fault?.value.detailed)
-              ? '补查访问目标'
-              : file.samples.length > 2
-                ? '全案寻找反例'
-                : '寻找反例'}
+            {peers
+              ? '从 A 找对照'
+              : targets
+                ? '补查访问目标'
+                : file.samples.length > 2
+                  ? '全案寻找反例'
+                  : '寻找反例'}
           </Button>
         )}
         <div className="grow" />
@@ -223,12 +238,76 @@ function PairRows({ pairs, historical = false }: { pairs: Pair[]; historical?: b
     </div>
   )
 }
+// 同一版证据下，两次位置核验分行显示。没有可核对的反向位置时不绘制连接。
+function PositionCheck() {
+  const { file, judgment, go } = useCase()
+  const turn = file.turns.findLast(
+    (t) => t.endVersion === judgment?.version && t.hypotheses.some((h) => h.position)
+  )
+  const h = turn?.hypotheses.find((h) => h.position)
+  if (!h?.position) return null
+  const { anchor, peer, kind, rva, predicted, faultRefs } = h.position
+  const a = file.samples.find((s) => s.id === anchor),
+    b = file.samples.find((s) => s.id === peer)
+  if (
+    !a ||
+    !b ||
+    a.fault?.ref !== faultRefs[0] ||
+    b.fault?.ref !== faultRefs[1] ||
+    a.symbolSnapshot ||
+    b.symbolSnapshot
+  )
+    return null
+  const low = kind === 'low',
+    ok = h.verdict === 'supported',
+    bad = h.verdict === 'challenged'
+  const pair = [anchor, peer].sort().join('')
+  const label = { supported: '位置相符', challenged: '发现反例', open: '等待补查', blocked: '缺少证据' }[h.verdict]
+  const line = (from: string, to: string, offset: string, verified: boolean) => (
+    <div className="position-line">
+      <span>{from}</span>
+      <span className={cn('position-mid mono', verified && 'aligned', !verified && bad && 'different')}>
+        {verified ? offset : label}
+      </span>
+      <span>{to}</span>
+    </div>
+  )
+  return (
+    <Block
+      icon={ScanSearch}
+      title="定向对照"
+      tail={
+        <Button size="sm" kind="ghost" onClick={() => go('compare', 'all', pair)}>
+          并排查看 {anchor} / {peer}
+          <ArrowUpRight size={14} />
+        </Button>
+      }
+    >
+      <div className="position-proof" data-testid="position-check">
+        {line(anchor + (low ? ' 故障指令' : ' 访问目标'), peer + ' 故障指令', 'RVA ' + rva, true)}
+        {line(
+          anchor + (low ? ' 访问目标' : ' 故障指令'),
+          peer + ' 访问目标',
+          (low ? '低地址 ' : 'RVA ') + predicted,
+          ok
+        )}
+        <div className="inline wrap">
+          <p className="grow">
+            {ok ? '位置相符，不足以判定同一缺陷。' : bad ? '对照的目标不同，原位置假设受到反驳。' : h.prediction}
+          </p>
+          <Refs ids={[...faultRefs, ...h.support, ...h.against]} limit={2} />
+        </div>
+      </div>
+    </Block>
+  )
+}
 function MultiOverview({ pairs }: { pairs: Pair[] }) {
   const { file, judgment, go, select } = useCase()
   const primary = firstPair(pairs)!
   return (
     <>
       <JudgmentHead pair={primary} pairs={pairs} />
+      <PositionCheck />
       <Block
         title="故障现场"
         icon={Activity}
@@ -664,7 +743,7 @@ export function StackView({ s }: { s: Sample }) {
 }
 
 function SingleOverview({ row, s }: { row: Finding; s: Sample }) {
-  const { send, modal, go, busy, file, raw } = useCase()
+  const { send, modal, go, busy, file, raw, question } = useCase()
   const gaps = s.coverageRefs ?? []
   if (!s.open)
     return (
@@ -711,6 +790,19 @@ function SingleOverview({ row, s }: { row: Finding; s: Sample }) {
           <Button size="sm" kind="soft" icon={Network} onClick={() => go('graph', s.id)}>
             追踪证据
           </Button>
+          {!file.replay &&
+            file.samples.length >= 2 &&
+            canFaultDetails(s) &&
+            file.samples.some((t) => t !== s && canFaultDetails(t)) && (
+              <Button
+                size="sm"
+                icon={ScanSearch}
+                disabled={busy}
+                onClick={() => question(peerPrompt(s.id), 'all', true)}
+              >
+                全案找对照
+              </Button>
+            )}
           {!file.replay && (
             <Button size="sm" icon={SquareTerminal} onClick={() => modal('manual', undefined, s.id)}>
               WinDbg 接管

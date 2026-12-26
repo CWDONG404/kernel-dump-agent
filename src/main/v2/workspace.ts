@@ -14,6 +14,7 @@ import { Investigator, investigationInput, type Consent } from './agent'
 import { EnginePool } from './bridge'
 import { bindHandoff } from '../../shared/v2/handoff'
 import { canFaultDetails } from '../../shared/v2/operation'
+import { labIds, type LabId } from '../../shared/v2/lab'
 import { createExercise } from './replay'
 import { createLab, rejectLabPath, removeLab, verifyLab } from './lab'
 import { hashFile, inspect, verifyStamp } from './files'
@@ -27,7 +28,7 @@ const text=(max:number)=>z.string().trim().min(1).max(max)
 export const reportShape=z.strictObject({names:z.boolean().optional(),versions:z.boolean().optional(),notes:z.boolean().optional()})
 export const requestShape=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('demo'),branch:z.enum(['counterexample','similar','partial'])}),
-  z.strictObject({op:z.literal('labSample')}),
+  z.strictObject({op:z.literal('labSample'),scenario:z.enum(labIds).optional()}),
   z.strictObject({op:z.literal('pick'),append:z.boolean()}),
   z.strictObject({op:z.enum(['open','remove']),id}),
   z.strictObject({op:z.literal('rename'),title:text(80)}),
@@ -222,11 +223,11 @@ export class Workspace {
        bugSummary(file,ticket.options)!==ticket.summary)throw new Error('报告内容已变化，请重新预览')
     return ticket
   }
-  private async startLab(signal:AbortSignal){
+  private async startLab(signal:AbortSignal,scenario:LabId='access-v1'){
     if(!this.runtime)throw new Error('实读演练需要本机 DbgEng。'+(this.engineIssue??'调试引擎不可用。'))
     if(this.vault.temporary)throw new Error('实读演练需要本地历史可用，请先恢复安全存储或使用合成回放。')
-    this.progress({target:'all',label:'在本机生成两份合成转储'})
-    const file=await createLab(this.dataDir,signal)
+    this.progress({target:'all',label:'在本机生成'+(scenario==='access-v1'?'两':'三')+'份合成转储'})
+    const file=await createLab(this.dataDir,signal,scenario)
     try{
       signal.throwIfAborted()
       await this.create(file,signal)
@@ -307,7 +308,7 @@ export class Workspace {
       return {ok:true,detail:'模型授权已撤销。已发送的请求无法撤回。'}
     }
     return this.busy('处理操作',async signal=>{
-      if(r.op==='labSample')return this.startLab(signal)
+      if(r.op==='labSample')return this.startLab(signal,r.scenario)
       if(r.op==='demo'){
         const file=createExercise(r.branch)
         await this.create(file,signal)
@@ -336,7 +337,7 @@ export class Workspace {
         if(this.journal?.file.id===r.id)this.switchTo()
         this.vault.remove(r.id)
         if(lab)return {detail:await removeLab(this.dataDir,lab)?
-          '已移除实读演练及其两份合成转储。':'已移除演练历史。未能完整清理演练目录，变化或无法核验的文件会保留。'}
+          '已移除实读演练及其合成转储。':'已移除演练历史。未能完整清理演练目录，变化或无法核验的文件会保留。'}
         return {detail:'已移除本地案件。原始文件、公共缓存和已导出的副本保持不变。'}
       }
       if(r.op==='enhance'){
@@ -384,7 +385,7 @@ export class Workspace {
       if(r.op==='manual')return {ref:this.manual(r.entry),detail:'已单独标记为人工补证'}
       if(file.lab){
         if(!['ask','tool','retry','reload','locate'].includes(r.op))
-          throw new Error('实读演练仅使用两份合成转储，不支持重新关联、添加外部符号或下载缓存。')
+          throw new Error('实读演练仅使用本机生成的合成转储，不支持重新关联、添加外部符号或下载缓存。')
         if(!this.runtime)throw new Error('实读演练需要本机 DbgEng，当前仅可查看历史。')
         await verifyLab(this.dataDir,file,signal)
       }

@@ -80,13 +80,14 @@ test('实读演练移除时跳过替换、硬链接、变更内容与额外文�
   }
 })
 
-test('实读演练只接受无参数操作，缺引擎或缺安全存储时不创建、不开回放', async t => {
+test('实读演练只接受受控题号，缺引擎或缺安全存储时不创建、不开回放', async t => {
   const dir = await temp(t)
   const w = new Workspace(dir, new Vault<CaseFile, IndexRow>(':memory:'), new ModelGateway({ directory: dir }), host, () => {})
   const temporary = new Workspace(dir, new Vault<CaseFile, IndexRow>(':memory:'), new ModelGateway({ directory: dir }),
     host, () => {}, { exe: '', dia: false })
   try {
     assert.equal((await w.request({ op: 'labSample', path: 'not-allowed' })).ok, false)
+    assert.equal((await w.request({ op: 'labSample', scenario: '../unlisted' })).ok, false)
     assert.match((await w.request({ op: 'labSample' })).detail!, /DbgEng/)
     assert.match((await temporary.request({ op: 'labSample' })).detail!, /安全存储/)
     assert.equal(w.snapshot().file, null)
@@ -96,6 +97,27 @@ test('实读演练只接受无参数操作，缺引擎或缺安全存储时不�
     w.close()
     temporary.close()
   }
+})
+
+test('三份实读材料只有 A 随题目变动，篡改题号或换入另一份对照拒绝核验', async t=>{
+  const dir=await temp(t)
+  const rows=[]
+  for(const scenario of ['peer-1-v1','peer-2-v1','peer-3-v1'] as const){
+    const file=await createLab(dir,fresh(),scenario)
+    assert.equal(file.samples.length,3)
+    assert.equal(summary(file).lab,scenario)
+    await verifyLab(dir,file,fresh())
+    const [a,b,c]=file.samples.map(s=>s.file.sha256)
+    rows.push({a,b,c})
+    await assert.rejects(verifyLab(dir,{...file,lab:scenario==='peer-1-v1'?'peer-2-v1':'peer-1-v1'},fresh()),/停止/)
+    const swapped=structuredClone(file)
+    swapped.samples[1]!.file=swapped.samples[2]!.file
+    await assert.rejects(verifyLab(dir,swapped,fresh()),/停止/)
+    assert.equal(await removeLab(dir,file),true)
+  }
+  assert.equal(new Set(rows.map(r=>r.a)).size,3)
+  for(const s of ['b','c'] as const)assert.equal(new Set(rows.map(r=>r[s])).size,1)
+  assert.deepEqual(await readdir(join(dir,'lab-samples')),[])
 })
 
 test('启动被拒绝时保留失败证据，历史样本被替换后不再调查，移除时保留替换件', async t => {

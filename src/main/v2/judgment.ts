@@ -6,11 +6,12 @@ import {
 } from '../../shared/v2/case'
 import type { NativeModule } from '../../shared/v2/native'
 import { activeSite, compareHandoff, deviceCorroborated, handoff, requestSites } from '../../shared/v2/handoff'
-import { accessModule, accessStatus, callbackModule, canFaultDetails, linkedThread, mappedModule,
+import { accessModule, accessStatus, callbackModule, canFaultDetails, linkedThread, mappedModule, moduleKey,
   nullExecution, pdoCheck, powerThreadAddressMatch, powerThreadVerified, targetLabel, threadLabel } from '../../shared/v2/operation'
+import { positionObservation } from './access-peer'
 
 export const folded=(n:string)=>n.toLowerCase().replace(/\.(sys|exe|dll)$/,'')
-export const moduleKey=(name:string)=>name.toLowerCase().split(/[\\/]/).at(-1)??''
+export { moduleKey }
 export const isSystemPath=(n:string)=>/^(nt|ntkrnlmp|ntoskrnl|hal|wdf01000|fltmgr|ndis|storport|pci|acpi|dxgkrnl|win32kfull|win32kbase|ntfs|tcpip|classpnp|usbhub3|ksecdd|verifier|kernelbase)$/.test(folded(n))
 export const exceptionFamily=(code:number)=>code===0x7e||code===0x1000007e
 // 0x3B 的参数 3 指向 CONTEXT。它没有 0x7E 的独立异常记录，不可要求或声称两项印证。
@@ -431,6 +432,19 @@ export function revise(file:CaseFile,trigger:string,extra:string[]=[]):Judgment 
   const incomplete=new Set(file.evidence.filter(e=>e.coverage!=='complete').map(e=>e.id))
   const findings=file.samples.map(s=>describeSample(s,incomplete))
   const pairs=file.samples.flatMap((s,i)=>file.samples.slice(i+1).map(t=>compare(s,t,findings)))
+  // 两个位置假设可同时成立：某对的指令相似，另一对的访问目标互相对齐。
+  // 新的观察会修改论据与下一步，不能据此把两份事故合并。
+  for(const row of pairs){
+    if(row.kind!=='similar'&&row.kind!=='unknown')continue
+    const a=file.samples.find(s=>s.id===row.left)!,b=file.samples.find(s=>s.id===row.right)!
+    const position=positionObservation(file,a,b)
+    if(!position)continue
+    row.refs=unique([...row.refs,...position.refs])
+    if(position.conflict)row.conflicts.push(position.text)
+    else row.common.push(position.text)
+    row.reason=position.text+' '+position.limit
+    row.next=position.next
+  }
   const changes:string[]=[...extra]
   for(const row of pairs) {
     const old=prev?.pairs.find(p=>p.left===row.left&&p.right===row.right)

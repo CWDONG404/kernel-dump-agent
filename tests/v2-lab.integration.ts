@@ -10,6 +10,8 @@ import { bindLocalProbe, localWorker } from '../src/main/v2/files'
 import { Vault } from '../src/main/v2/vault'
 import { Workspace, type Host } from '../src/main/v2/workspace'
 import { current, type CaseFile, type IndexRow } from '../src/shared/v2/case'
+import { peerPrompt } from '../src/shared/v2/lab'
+import { buildGraph } from '../src/shared/v2/graph'
 
 const keyring = { seal: (s: string) => Buffer.from(s), open: (b: Uint8Array) => Buffer.from(b).toString() }
 const host: Host = {
@@ -94,6 +96,45 @@ test('实读演练全流程 · 本机 DbgEng 初查、重开历史、访问目�
     assert.ok(removed.ok, removed.detail)
     assert.equal(w.snapshot().history.length, 0)
     assert.equal(existsSync(dirname(path)), false)
+    for(const [scenario,peer] of [['peer-1-v1','B'],['peer-2-v1','C'],['peer-3-v1',null]] as const){
+      const started=await w.request({op:'labSample',scenario})
+      assert.ok(started.ok,started.detail)
+      const sampleId=w.snapshot().file!.id
+      const ask={op:'ask',input:{goal:peerPrompt('A'),scope:'all',method:'local',strategy:'D3'}}
+      const done=await w.request(ask)
+      assert.ok(done.ok,done.detail)
+      w.close()
+      w=start()
+      assert.ok((await w.request({op:'open',id:sampleId})).ok)
+      const group=w.snapshot().file!
+      const turn=group.turns.at(-1)!
+      const h=turn.hypotheses.find(h=>h.position)
+      assert.deepEqual(turn.steps.map(st=>st.sample),peer?['A',peer]:['A'])
+      if(peer){
+        assert.equal(h?.position?.peer,peer)
+        assert.equal(h?.verdict,'supported')
+        const graph=buildGraph(group,'all','detail')
+        const node=graph.nodes.find(n=>n.title===h!.title)
+        assert(node)
+        for(const id of h!.position!.faultRefs)assert(node.refs.includes(id))
+        const text=peer==='B'?'两份访问目标分别对齐对方的故障指令偏移':'访问的低地址相同'
+        assert(current(group)?.changes.some(x=>x.includes(text)))
+        const report=w.report(sampleId,{})
+        for(const content of [report.summary,report.html]){
+          assert(content.includes(text))
+          assert.doesNotMatch(content,/0x12000|0x3420|0xffff|ExampleIO|lab-samples/i)
+        }
+      } else {
+        assert.equal(h,undefined)
+        assert.match(turn.answer,/停止定向补查/)
+      }
+      assert.equal((await w.request(ask)).ok,true)
+      assert.equal(group.turns.at(-1)!.actions,0)
+      assert.equal(bodies.length,0)
+      assert.ok((await w.request({op:'home'})).ok)
+      assert.ok((await w.request({op:'remove',id:sampleId})).ok)
+      assert.equal(existsSync(dirname(group.samples[0]!.file.path)),false)
+    }
   } finally {
     w.close()
   }

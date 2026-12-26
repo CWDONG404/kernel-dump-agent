@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { current, stopCode, targets, type CaseFile, type Evidence, type FileInfo, type IndexRow, type Replay, type Sample, type Scope, type Target } from '../../shared/v2/case'
 import { receipt, type Vault } from './vault'
+import { labSpecs } from '../../shared/v2/lab'
 
 export function newCase(title:string,replay?:Replay):CaseFile {
   const at=new Date().toISOString()
@@ -16,8 +17,9 @@ export function summary(file:CaseFile):IndexRow {
 export function addSample(file:CaseFile,info:FileInfo) {
   const id=targets.find(x=>!file.samples.some(s=>s.id===x))
   if(!id)throw new Error('每案最多调查三份样本')
-  if(file.lab ? file.replay||id==='C'||info.lab!==(id==='A'?'image':'null') : info.lab)
-    throw new Error('实读演练只允许本机生成的两份合成转储，不能混入其他样本。')
+  const spec=file.lab&&labSpecs(file.lab).find(s=>s.id===id)
+  if(file.lab ? file.replay||!spec||info.lab!==spec.mode||info.name!==spec.name : info.lab)
+    throw new Error('实读演练只允许本机按题目生成的合成转储，不能混入其他样本。')
   const sample:Sample={id,file:info,epoch:1,status:'opening',modules:[],moduleRefs:{},stacks:[],symbols:[],lookups:[],roots:[],publicSymbols:false,actions:{}}
   file.samples.push(sample)
   // 新样本无论是否位于已有 scope 都不得静默继承案件外发授权。

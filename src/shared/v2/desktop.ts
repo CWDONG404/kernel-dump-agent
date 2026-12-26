@@ -1,5 +1,6 @@
 import type { Action, AskScope, Coverage, Experiment, GrantInput, ManualEntry, Replay, Snapshot, Strategy, Target } from './case'
 import type { ModelSettings, SaveModelSettings } from './model'
+import type { LabId } from './lab'
 
 export interface ReportOptions {names?:boolean;versions?:boolean;notes?:boolean}
 export interface ReportPreview {html:string;summary:string;version:number;token:string}
@@ -12,7 +13,7 @@ export type RootSelection={
 export type Request =
   | RootSelection
   | {op:'demo';branch:Replay}
-  | {op:'labSample'}
+  | {op:'labSample';scenario?:LabId}
   | {op:'pick';append:boolean}
   | {op:'open'|'remove';id:string}
   | {op:'rename';title:string}

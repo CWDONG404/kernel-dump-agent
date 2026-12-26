@@ -88,7 +88,7 @@ async function check(d, scale) {
     const metrics = await page.evaluate(() => {
       const overs = []
       for (const el of document.querySelectorAll(
-        '.shell,.top-bar,.page-header,.workspace,.stage,.page-content,.home,.chat-log,.composer-box,.copilot,.status-bar,.surface[open],.surface-body,.settings-body,.model-fields,.model-actions,.consent-policy,.form-stack,.raw-layout,.graph-toolbar,.report-view,.dialog-pad,.scene-list,.module-table,.matrix-wrap,.symbol-config,.nav-upper'
+        '.shell,.top-bar,.page-header,.workspace,.stage,.page-content,.home,.chat-log,.composer-box,.copilot,.status-bar,.surface[open],.surface-body,.settings-body,.model-fields,.model-actions,.consent-policy,.form-stack,.raw-layout,.graph-toolbar,.report-view,.dialog-pad,.scene-list,.module-table,.matrix-wrap,.symbol-config,.nav-upper,.position-proof,.position-line,.demo-controls'
       )) {
         const rect = el.getBoundingClientRect()
         if (!rect.width || !rect.height) continue
@@ -895,6 +895,66 @@ async function check(d, scale) {
   await btn('确认移除').click()
   await d.waitForState((s) => !s.task && !s.history.some((row) => row.id === lab.file.id))
   result('实读演练 · 本机生成、重开、两次真实补查、可解释差异、标记报告和演练移除')
+  for (const [scenario, peer] of [
+    ['peer-1-v1', 'B'],
+    ['peer-2-v1', 'C'],
+    ['peer-3-v1', null]
+  ]) {
+    await idleToast()
+    await page.getByLabel('合成实读场景').selectOption(scenario)
+    if (peer === 'B') await screen('peer-launch')
+    await test('start-lab').click()
+    const initial = await d.waitForState((s) => s.file?.lab === scenario && !s.task)
+    assert.equal(initial.file.samples.length, 3)
+    await test('peer-from-a').click()
+    const group = await d.waitForState((s) => s.file?.turns.length === 1 && !s.task)
+    const query = group.file.turns[0]
+    assert.deepEqual(
+      query.steps.map((st) => st.sample),
+      peer ? ['A', peer] : ['A']
+    )
+    assert(query.steps.every((st) => st.source === 'new' && st.action.op === 'faultDetails'))
+    await test('completed-turn').waitFor()
+    if (peer) {
+      const panel = test('position-check')
+      await panel.waitFor()
+      const value = await panel.innerText()
+      assert.match(value, peer === 'B' ? /RVA 0x12000/ : /低地址 0x0/)
+      await screen(peer === 'B' ? 'peer-alignment' : 'peer-zero')
+      if (peer === 'B') {
+        await panel.locator('.ref').first().click()
+        await test('raw-content').waitFor()
+        assert.match(await test('raw-content').innerText(), /targetMapping/)
+        await close()
+        await resize(1110, 670)
+        await screen('peer-narrow')
+        await resize(1440, 900)
+      }
+      await btn('并排查看 A / ' + peer).click()
+      assert.equal(await page.locator('.pair-picker .selected span').first().innerText(), 'A / ' + peer)
+      assert.equal(await page.getByLabel('提问范围').inputValue(), 'A' + peer)
+      await nav('overview')
+      await test('select-' + peer).click()
+      await btn('全案找对照').click()
+      await page.waitForFunction(
+        (id) => document.querySelector('textarea[aria-label="调查问题"]')?.value.includes('样本 ' + id),
+        peer
+      )
+      assert.equal(await page.getByLabel('提问范围').inputValue(), 'all')
+      assert.equal(await test('completed-turn').count(), 1)
+      await page.getByLabel('调查问题').fill('')
+    } else {
+      assert.match(await test('completed-turn').innerText(), /停止定向补查/)
+      assert.equal(await test('position-check').count(), 0)
+      await screen('peer-stop')
+    }
+    await key('Control+n')
+    await test('home').waitFor()
+    await page.getByTitle('移除案件 ' + group.file.title).click()
+    await btn('确认移除').click()
+    await d.waitForState((s) => !s.task && !s.history.some((row) => row.id === group.file.id))
+  }
+  result('三样本实读 · 映像选 B、低地址选 C、无区分线索不补查，与真实记录和选定样本对一致')
   // 补零文件只用于核验分块读取，不能用于评估真实转储的吞吐量。
   await page.evaluate(() => {
     const watch = new MutationObserver(() => {
