@@ -19,6 +19,9 @@ import {
   coverageNames,
   current,
   pairNames,
+  pairScopes,
+  type Pair,
+  type AskScope,
   stopCode,
   strengthNames,
   symbolNames,
@@ -45,6 +48,9 @@ export const destinations = {
 } satisfies Record<string, { name: string; icon: LucideIcon }>
 export type Page = keyof typeof destinations
 export const pages = Object.keys(destinations) as Page[]
+export function onlyPair(pair: Pick<Pair, 'left' | 'right'> | undefined): AskScope | undefined {
+  return pair && pairScopes.find((id) => id === pair.left + pair.right)
+}
 export type DialogName =
   | 'history'
   | 'rename'
@@ -65,6 +71,8 @@ export interface UI {
   page: Page
   pairKey: string
   setPair: (key: string) => void
+  askScope: AskScope
+  askOnly: (scope: AskScope) => void
   go: (page: Page, scope?: Scope, pair?: string) => void
   scope: Scope
   target: Target
@@ -74,7 +82,7 @@ export interface UI {
   raw: (ref: string) => void
   send: (r: Request) => Promise<CommandResult>
   toast: (value: string, level?: Tone) => void
-  question: (goal: string, scope?: Scope) => void
+  question: (goal: string, scope?: AskScope) => void
   showAgent: (on: boolean) => void
   agentOpen: boolean
   settings?: ModelSettings

@@ -4,6 +4,21 @@ import type { ModelReceipt, ModelRequestPreview } from './model'
 export const targets = ['A','B','C'] as const
 export type Target = typeof targets[number]
 export type Scope = Target | 'all'
+// 调查可选一对样本。证据、人工标记、复测和图谱仍沿用各自的原始归属。
+export const pairScopes = ['AB','AC','BC'] as const
+export const askScopes = ['all',...targets,...pairScopes] as const
+export type AskScope = typeof askScopes[number]
+const scopeTargets:Record<AskScope,readonly Target[]>={
+  all:targets,A:['A'],B:['B'],C:['C'],AB:['A','B'],AC:['A','C'],BC:['B','C']
+}
+/** all 返回所有可能的编号。实际调查与授权还要同案件中现有的样本取交集。 */
+export function askTargets(scope:AskScope):readonly Target[] {
+  return Object.hasOwn(scopeTargets,scope)?scopeTargets[scope]:[]
+}
+export function scopeLabel(scope:AskScope):string {
+  const ids=askTargets(scope)
+  return scope==='all'?'全案':ids.length===1?'样本 '+ids[0]:ids.join(' / ')||'未分配'
+}
 export type EvidenceSource = 'dbgeng' | 'replay' | 'manual' | 'file' | 'symbols' | 'model'
 export type Coverage = 'complete'|'partial'|'absent'|'failed'|'cancelled'
 export interface Evidence {
@@ -157,7 +172,7 @@ export interface Action {
   offset?:number
 }
 export interface Step {
-  sample:Scope
+  sample:AskScope
   title:string
   purpose:string
   outcome:string
@@ -170,7 +185,7 @@ export interface Turn {
   id:string
   at:string
   goal:string
-  scope:Scope
+  scope:AskScope
   method:'local'|'model'
   strategy:Strategy
   startVersion:number
@@ -258,7 +273,7 @@ export interface IndexRow {
 }
 export interface Activity {
   label:string
-  target:Scope
+  target:AskScope
   at:string
   done?:number
   total?:number

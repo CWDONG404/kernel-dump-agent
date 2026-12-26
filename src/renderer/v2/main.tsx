@@ -27,7 +27,7 @@ import {
   Sun,
   X
 } from 'lucide-react'
-import { current, stopCode, type Scope, type Snapshot } from '../../shared/v2/case'
+import { askTargets, current, stopCode, type Scope, type AskScope, type Snapshot } from '../../shared/v2/case'
 import type { CommandResult, Request } from '../../shared/v2/desktop'
 import type { ModelSettings } from '../../shared/v2/model'
 import {
@@ -42,6 +42,7 @@ import {
   cn,
   destinations,
   pages,
+  onlyPair,
   sampleName,
   useUI,
   type DialogSpec,
@@ -50,7 +51,7 @@ import {
   type UI
 } from './common'
 import { Home } from './Home'
-import { Overview, Compare, Versions, Lab } from './Overview'
+import { Overview, Compare, Versions, Lab, firstPair } from './Overview'
 import { Graph } from './Graph'
 import { Symbols, Records, RawPanel } from './Evidence'
 import { Chat, type Prompt } from './Chat'
@@ -328,7 +329,7 @@ function StatusBar() {
       {task ? (
         <div className="inline progress-item" role="status">
           <LoaderCircle className="spin purple" size={13} />
-          {task.target !== 'all' && <Badge id={task.target} />}
+          {task.target !== 'all' && askTargets(task.target).map((id) => <Badge key={id} id={id} />)}
           <strong>{task.label}</strong>
           {!!task.total && <progress max={task.total} value={task.done ?? 0} />}
           {time > 0 && <span>{time}s</span>}
@@ -389,6 +390,7 @@ function Workbench() {
   const [page, setPage] = useState<Page>('overview')
   const [scope, select] = useState<Scope>('all')
   const [pairKey, setPair] = useState('')
+  const [askOverride, askOnly] = useState<AskScope>()
   const [symbolTarget, pickSymbol] = useState<Scope>('A')
   const [popup, open] = useState<DialogSpec>()
   const [ids, raw] = useState<string>()
@@ -415,6 +417,7 @@ function Workbench() {
   const modal: UI['modal'] = (name, value, target) => open({ name, value, target })
   const go: UI['go'] = (p, s, pair) => {
     if (pair) setPair(pair)
+    if (s || pair || p === 'compare') askOnly(undefined)
     if (page !== p) {
       setPage(p)
       if (p === 'graph') dock(false)
@@ -464,6 +467,7 @@ function Workbench() {
         count = s.file?.samples.length ?? 0
       if (id !== last.current.id) {
         setPair('')
+        askOnly(undefined)
         close()
         raw(undefined)
         setPrompt(undefined)
@@ -538,15 +542,26 @@ function Workbench() {
     file?.samples.find((s) => s.id === (page === 'symbols' && scope === 'all' ? symbolTarget : scope))?.id ??
     file?.samples[0]?.id ??
     'A'
+  const pairs = file ? (current(file)?.pairs ?? []) : []
+  const pair =
+    page === 'compare' && file?.samples.length === 3
+      ? onlyPair(pairs.find((p) => p.left + p.right === pairKey) ?? firstPair(pairs))
+      : undefined
   const ui: UI = {
     state,
     pairKey,
-    setPair,
+    setPair: (k) => {
+      setPair(k)
+      askOnly(undefined)
+    },
+    askOnly,
+    askScope: askOverride ?? pair ?? scope,
     scope,
     target,
     page,
     go,
     select: (s) => {
+      askOnly(undefined)
       if (s !== 'all') pickSymbol(s)
       select(s)
     },
@@ -563,7 +578,7 @@ function Workbench() {
     toggleTheme,
     question: (goal, s) => {
       if (!file || state.task) return
-      if (s) select(s)
+      if (s) askOnly(s)
       setPrompt({ goal, scope: s })
       dock(true)
     }

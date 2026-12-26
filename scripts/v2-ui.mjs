@@ -303,8 +303,10 @@ async function check(d, scale) {
   await close()
   await btn('对比样本 A / C').click()
   assert.equal(await page.locator('.pair-picker .selected').innerText(), 'A / C')
+  assert.equal(await page.getByLabel('提问范围').inputValue(), 'AC')
   await page.locator('.pair-picker').getByText('B / C').click()
   assert.equal(await page.locator('.pair-picker .selected').innerText(), 'B / C')
+  assert.equal(await page.getByLabel('提问范围').inputValue(), 'BC')
   await screen('compare')
   for (const id of ['C', 'B']) {
     await btn('记录 ' + id).click()
@@ -514,6 +516,7 @@ async function check(d, scale) {
   await idleToast()
   await close()
   await btn('使用已测试的模型').click()
+  await page.getByLabel('提问范围').selectOption('BC')
   const secretText = '合成提问 · 请反驳共同缺陷意见 本行不应上传'
   await page.getByLabel('调查问题').fill(secretText)
   await test('send').click()
@@ -523,6 +526,10 @@ async function check(d, scale) {
   await test('consent').waitFor()
   assert.equal(mock.requests.length, 0)
   const preview = await page.locator('.consent-text').textContent()
+  assert.deepEqual(
+    JSON.parse(JSON.parse(preview).messages.at(-1).content).samples.map((s) => s.sample),
+    ['B', 'C']
+  )
   const policyText = await test('consent-policy').innerText()
   assert.match(policyText, /后续请求可自动发送/)
   assert.match(policyText, /本案上限 6 次/)
@@ -535,10 +542,32 @@ async function check(d, scale) {
   assert.equal(mock.requests.length, 3)
   assert.equal(mock.requests[0].body, preview)
   assert.equal(pair(investigation.file).kind, 'separate')
+  assert.deepEqual(investigation.file.grant.scope, ['B', 'C'])
+  assert.equal(investigation.file.turns[0].scope, 'BC')
+  for (const r of mock.requests) {
+    const body = JSON.parse(JSON.parse(r.body).messages.at(-1).content)
+    assert.deepEqual(
+      body.samples.map((s) => s.sample),
+      ['B', 'C']
+    )
+    assert.deepEqual(
+      body.pairs.map((p) => p.pair),
+      ['BC']
+    )
+    assert.ok(body.choices.every((c) => c.actions.every((a) => a.sample !== 'A')))
+  }
   assert.equal(investigation.file.turns[0].actions, 2)
   assert(mock.requests.every((x) => !x.body.includes('本行不应上传') && !x.body.includes('AsterFlt')))
   await page.locator('.model-note').waitFor()
   await screen('model-result')
+  await page.getByLabel('提问范围').selectOption('AC')
+  await page.getByLabel('调查问题').fill('换成另外一对，会超出上次授权吗？')
+  await test('send').click()
+  await text('本案模型授权').waitFor()
+  assert.equal(mock.requests.length, 3)
+  await close()
+  await page.getByLabel('调查问题').clear()
+  await page.getByLabel('提问范围').selectOption('BC')
   await test('settings').click()
   await test('setting-privacy').click()
   await screen('privacy')

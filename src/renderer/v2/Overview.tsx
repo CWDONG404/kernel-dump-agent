@@ -44,6 +44,7 @@ import {
   Empty,
   Hint,
   Note,
+  onlyPair,
   PairBadge,
   Refs,
   sampleName,
@@ -53,7 +54,7 @@ import {
   useCase
 } from './common'
 export const priority: Record<PairKind, number> = { separate: 0, joint: 1, duplicate: 2, similar: 3, unknown: 4 }
-const firstPair = (pairs: Pair[]) => [...pairs].sort((a, b) => priority[a.kind] - priority[b.kind])[0]
+export const firstPair = (pairs: Pair[]) => [...pairs].sort((a, b) => priority[a.kind] - priority[b.kind])[0]
 const outcome = (s: Sample) => {
   const link = handoff(s)
   if (link.status === 'unbound') return '标注待复核'
@@ -851,9 +852,14 @@ export function Compare() {
               kind="soft"
               icon={ScanSearch}
               disabled={busy}
-              onClick={() => question('请尝试推翻这几次蓝屏属于同一问题的判断', 'all')}
+              onClick={() =>
+                question(
+                  '请尝试推翻这两次蓝屏属于同一问题的判断',
+                  file.samples.length > 2 ? onlyPair(currentPair) : 'all'
+                )
+              }
             >
-              {file.samples.length > 2 ? '全案反证' : '跨样本反证'}
+              {file.samples.length > 2 ? '仅核查 ' + currentPair.left + ' / ' + currentPair.right : '跨样本反证'}
             </Button>
           )}
         </div>

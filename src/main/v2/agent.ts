@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import {
-  current, unique, type Grant, type GrantInput, type PermissionPreview, type Scope, type SendRecord, type Step,
+  askScopes, askTargets, current, unique, type AskScope, type Grant, type GrantInput, type PermissionPreview, type SendRecord, type Step,
   type Strategy, type Target, type Turn
 } from '../../shared/v2/case'
 import { type Collector, errorText } from './collector'
@@ -12,14 +12,14 @@ import { revise } from './judgment'
 
 export const limits=Object.freeze({actions:8,calls:3,elapsedMs:90_000,bytes:72_000,outputTokens:3000,inputTokens:24000})
 export interface InvestigationInput {
-  scope:Scope
+  scope:AskScope
   goal:string
   method:'model'|'local'
   strategy:Strategy
   grant?:GrantInput
 }
 export const investigationInput=z.strictObject({
-  scope:z.enum(['all','A','B','C']),goal:z.string().trim().min(1).max(2400),
+  scope:z.enum(askScopes),goal:z.string().trim().min(1).max(2400),
   method:z.enum(['model','local']),strategy:z.enum(['D3','B+']),
   grant:z.strictObject({
     fields:z.strictObject({question:z.boolean(),names:z.boolean(),versions:z.boolean()}),
@@ -53,6 +53,9 @@ export class Investigator {
     const samples=file.samples.map(sample=>({sample,id:sample.id}))
     const caseId=file.id
     const selected=inScope(file,ask.scope).map(s=>s.id)
+    const requested=askTargets(ask.scope)
+    if(requested.length===2&&(selected.length!==2||requested.some(id=>!current(file)?.findings.some(f=>f.target===id))))
+      throw new Error('提问范围中的样本缺失或尚未完成初查，请重新选择样本')
     if(!selected.length||!current(file))throw new Error('请等待初查完成，再选择样本开始提问')
     const t=Date.now()
     const v=current(file)!.version
@@ -75,6 +78,7 @@ export class Investigator {
     }
     const take=async (choice:Option)=>{
       active.throwIfAborted()
+      if(!selected.includes(choice.action.sample))throw new Error('调查动作超出本轮样本范围')
       if(turn.actions>=limits.actions)throw new Error('已达到单次问题的工具上限')
       turn.actions++
       note(choice.purpose)

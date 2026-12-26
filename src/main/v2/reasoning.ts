@@ -1,6 +1,6 @@
 import {
-  actionNames,current,pairNames,roleNames,strengthNames,symbolNames,unique,
-  type Action,type CaseFile,type Finding,type Hypothesis,type Sample,type Scope,type Turn
+  actionNames,askTargets,current,pairNames,roleNames,scopeLabel,strengthNames,symbolNames,unique,
+  type Action,type AskScope,type CaseFile,type Finding,type Hypothesis,type Sample,type Turn
 } from '../../shared/v2/case'
 import { actionKey } from './collector'
 import { activeSite, compareHandoff, compareTargets, handoff } from '../../shared/v2/handoff'
@@ -28,8 +28,22 @@ export function intent(text:string):Goal {
   ]
   return patterns.find(([pat])=>pat.test(text))?.[1]??'other'
 }
-export const inScope=(file:CaseFile,scope:Scope)=>file.samples.filter(s=>scope==='all'||s.id===scope)
-export function prioritize(file:CaseFile,scope:Scope,goal:Goal) {
+export function inScope(file:CaseFile,scope:AskScope) {
+  const targets=askTargets(scope)
+  const selected=file.samples.filter(s=>targets.includes(s.id))
+  // 在入口校验以外，独立生成工具菜单时也不能将无效的双选静默降为单份。
+  if(targets.length===2&&(selected.length!==2||selected[0]!.id===selected[1]!.id))return []
+  return selected
+}
+export function pairsInScope(file:CaseFile,scope:AskScope){
+  const ids=new Set(inScope(file,scope).map(s=>s.id))
+  return current(file)?.pairs.filter(p=>ids.has(p.left)&&ids.has(p.right)&&p.left!==p.right)??[]
+}
+export function evidenceInScope(file:CaseFile,scope:AskScope){
+  const ids=new Set(inScope(file,scope).map(s=>s.id))
+  return new Set(file.evidence.filter(e=>e.source!=='model'&&(e.target==='all'?scope==='all':ids.has(e.target))).map(e=>e.id))
+}
+export function prioritize(file:CaseFile,scope:AskScope,goal:Goal) {
   const selected=inScope(file,scope)
   function value(s:Sample){
     if(!s.open)return -100
@@ -48,7 +62,7 @@ export function prioritize(file:CaseFile,scope:Scope,goal:Goal) {
 }
 
 export interface Option {action:Action; purpose:string; group:'交接'|'操作'|'线程'|'路径'|'类型'|'版本'}
-export function options(file:CaseFile,scope:Scope,query:string):Option[]{
+export function options(file:CaseFile,scope:AskScope,query:string):Option[]{
   const list:Option[]=[]
   const goal=intent(query)
   for(const s of prioritize(file,scope,goal)) {
@@ -138,13 +152,14 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
     candidates.find(o=>o.group==='类型'&&!turn.steps.some(st=>st.action?.op==='lookup'&&st.sample===o.action.sample))??
     candidates.find(o=>o.group==='版本'&&!turn.steps.some(st=>st.action?.op==='module'&&st.sample===o.action.sample))
 }
-export function hypotheses(file:CaseFile,scope:Scope):Hypothesis[] {
+export function hypotheses(file:CaseFile,scope:AskScope):Hypothesis[] {
   const result:Hypothesis[]=[]
   const j=current(file)
   if(!j)return []
-  if(scope==='all')for(const pair of j.pairs) {
+  const samples=inScope(file,scope)
+  for(const pair of pairsInScope(file,scope)) {
     if(pair.kind==='duplicate')continue
-    const a=file.samples.find(s=>s.id===pair.left)!,b=file.samples.find(s=>s.id===pair.right)!
+    const a=samples.find(s=>s.id===pair.left)!,b=samples.find(s=>s.id===pair.right)!
     if(subtype(a)===3&&subtype(b)===3) {
       const comparison=compareHandoff(a,b)
       const aligned=comparison.comparable&&pair.kind!=='unknown'
@@ -179,7 +194,7 @@ export function hypotheses(file:CaseFile,scope:Scope):Hypothesis[] {
         support:pair.kind==='similar'?pair.refs:[],against:[],next:pair.next})
     }
   }
-  for(const s of inScope(file,scope)){
+  for(const s of samples){
     const f=j.findings.find(f=>f.target===s.id)
     if(!s.open||!f)continue
     if(s.fault){
@@ -197,7 +212,7 @@ export function hypotheses(file:CaseFile,scope:Scope):Hypothesis[] {
           prediction:'用异常记录中的访问地址和完整模块表相交。命中范围不能证明模块拥有该对象。',
           verdict:target?'supported':outside?'challenged':'blocked',support:target?refs:[],against:outside?refs:[],next:f.next})
       }
-    } else if(subtype(s)===3&&(scope!=='all'||file.samples.length===1)){
+    } else if(subtype(s)===3&&samples.length===1){
       const wait=handoff(s).status==='linked'?s.waits:undefined
       result.push({id:'Q'+s.id,title:s.id+' 的请求尚未转交下层'+(wait?.value.origin==='manual'?'（人工标注，待复核）':''),prediction:'相同请求的队列记录应显示发送条件仍未满足。',
         verdict:wait?.value.state==='queued'?'supported':wait?.value.state==='forwarded'?'challenged':'blocked',
@@ -215,7 +230,8 @@ export function hypotheses(file:CaseFile,scope:Scope):Hypothesis[] {
       prediction:'已枚举的另一线程应有独立栈记录，且帧地址唯一落在相同映像。',verdict:'supported',
       support:hit.refs,against:[],next:'复核是否访问同一对象。仅在同一模块内不能证明发生并发冲突。'})
   }
-  return result
+  const allowed=evidenceInScope(file,scope)
+  return result.map(h=>({...h,support:h.support.filter(r=>allowed.has(r)),against:h.against.filter(r=>allowed.has(r))}))
 }
 
 
@@ -271,7 +287,8 @@ function releaseAnswer(file:CaseFile,turn:Turn,refs:string[]) {
   const versions=(text:string)=>[...text.matchAll(/(?:^|[^\w.])v?(\d+(?:\.\d+){1,5})(?![\w.])/gi)].map(m=>m[1]!)
   const wanted=versions(turn.goal)
   const records=new Map(file.evidence.map(e=>[e.id,e]))
-  const relevant=file.experiments.filter(x=>(turn.scope==='all'||turn.scope===x.target)&&
+  const selected=inScope(file,turn.scope).map(s=>s.id)
+  const relevant=file.experiments.filter(x=>(x.target==='all'?turn.scope==='all':selected.includes(x.target))&&
     (!wanted.length||versions(x.build).some(v=>wanted.includes(v))))
   const trials=relevant.filter(x=>{
     const e=records.get(x.ref)
@@ -280,7 +297,7 @@ function releaseAnswer(file:CaseFile,turn:Turn,refs:string[]) {
   const text:string[]=[]
   if(!trials.length) {
     text.push('目前无法判断。'+(wanted.length?'没有与指定版本对应的可核验复测记录。':
-      turn.scope==='all'?'本案没有可核验的复测记录。':'没有单独关联到样本 '+turn.scope+' 的可核验复测记录。'))
+      turn.scope==='all'?'本案没有可核验的复测记录。':'没有单独关联到'+scopeLabel(turn.scope)+' 的可核验复测记录。'))
   }else{
     const builds=unique(trials.map(x=>x.build))
     if(builds.length>1)text.push('记录涉及多个构建，不能按录入先后指定哪个是新版本。请按构建号分别核对。')
@@ -411,7 +428,7 @@ export function interpret(file:CaseFile,turn:Turn) {
     for(const f of rows){refs.push(...f.refs);text.push(f.target+' · '+(f.gaps.slice(0,2).join('。')||'需补充独立复现和修复验证')+'。'+f.next)}
     text.push('交接时附同批次配置、最短复现步骤和失败前后的版本对照。摘要与离线证据可从导出菜单取得。')
   }else if(samples.length>1&&linked) {
-    const pairs=[...j.pairs].sort((a,b)=>Number(a.kind==='unknown')-Number(b.kind==='unknown'))
+    const pairs=pairsInScope(file,turn.scope).sort((a,b)=>Number(a.kind==='unknown')-Number(b.kind==='unknown'))
     if(pairs.length===0)text.push('尚未完成第二个样本的初查。')
     for(const p of pairs){
       text.push(p.left+' / '+p.right+' · '+pairNames[p.kind]+'。'+p.reason)
@@ -440,7 +457,8 @@ export function interpret(file:CaseFile,turn:Turn) {
       if(turn.steps.some(st=>st.sample===s.id&&st.action?.op==='threads'))text.push(threadSummary(s,refs))
     }
   }
-  return {answer:text.join('\n\n'),refs:unique([...refs,...turn.steps.filter(st=>st.source!=='model').flatMap(st=>st.refs)])}
+  const allowed=evidenceInScope(file,turn.scope)
+  return {answer:text.join('\n\n'),refs:unique([...refs,...turn.steps.filter(st=>st.source!=='model').flatMap(st=>st.refs)]).filter(r=>allowed.has(r))}
 }
 export function choiceName(action:Action) {
   return [action.sample,actionNames[action.op],action.threadId??action.name??action.moduleId,action.field].filter(Boolean).join(' · ')

@@ -1,7 +1,7 @@
 import { BUGCHECK_NAMES } from '../../../shared/bugcheck'
 import {
   coverageNames, current, pairNames, roleNames, sourceNames, stopCode, strengthNames, symbolNames,
-  type Candidate, type CaseFile, type Evidence, type Finding, type Pair, type Sample, type Scope
+  type AskScope, type Candidate, type CaseFile, type Evidence, type Finding, type Pair, type Sample
 } from '../../../shared/v2/case'
 import type { NativeModule } from '../../../shared/v2/native'
 import { activeSite, compareHandoff, handoff } from '../../../shared/v2/handoff'
@@ -22,7 +22,7 @@ type Flags = ReturnType<typeof flags>
 const numberText = (n?: number) => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? String(n) : '—'
 const label = (labels: Record<string, string>, key?: string, fallback = '未确认') =>
   key && Object.hasOwn(labels, key) ? labels[key]! : fallback
-const scope = (id: Scope) => label({ A: 'A', B: 'B', C: 'C', all: '全案' }, id, '未分配')
+const scope = (id: AskScope) => label({ A: 'A', B: 'B', C: 'C', all: '全案', AB: 'A / B', AC: 'A / C', BC: 'B / C' }, id, '未分配')
 const strengthTone = (level?: string): Tone => level === 'direct' ? 'ok' : level === 'conflict' ? 'bad' : 'wait'
 const pairTone = (kind: string): Tone => kind === 'separate' ? 'bad' : kind === 'duplicate' ? 'neutral' : 'wait'
 const symbol = (m?: NativeModule) => label(symbolNames, m?.symbolState, '未核实')

@@ -1,9 +1,9 @@
-import type { Action, Experiment, GrantInput, ManualEntry, Replay, Scope, Snapshot, Strategy, Target } from './case'
+import type { Action, AskScope, Experiment, GrantInput, ManualEntry, Replay, Snapshot, Strategy, Target } from './case'
 import type { ModelSettings, SaveModelSettings } from './model'
 
 export interface ReportOptions {names?:boolean;versions?:boolean;notes?:boolean}
 export interface ReportPreview {html:string;summary:string;version:number;token:string}
-export type InvestigationInput={scope:Scope;goal:string;method:'local'|'model';strategy:Strategy;grant?:GrantInput}
+export type InvestigationInput={scope:AskScope;goal:string;method:'local'|'model';strategy:Strategy;grant?:GrantInput}
 export type TrialInput=Omit<Experiment,'id'|'ref'|'at'>
 export type Request =
   | {op:'demo';branch:Replay}

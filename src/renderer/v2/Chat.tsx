@@ -21,12 +21,20 @@ import {
   Sparkles,
   Square
 } from 'lucide-react'
-import { type GrantInput, type Scope, type Turn, formatSize } from '../../shared/v2/case'
+import {
+  type AskScope,
+  type GrantInput,
+  type Turn,
+  formatSize,
+  askTargets,
+  pairScopes,
+  scopeLabel
+} from '../../shared/v2/case'
 import { cn, Button, Dot, Field, Hint, hour, Note, Refs, Surface, Switch, useCase, when } from './common'
 import { useGrantWindow } from './Settings'
 export interface Prompt {
   goal: string
-  scope?: Scope
+  scope?: AskScope
 }
 function Transcript({ turn, working = false }: { turn: Turn; working?: boolean }) {
   const [open, setOpen] = useState(false)
@@ -37,7 +45,7 @@ function Transcript({ turn, working = false }: { turn: Turn; working?: boolean }
   return (
     <div className="turn" data-testid={working ? 'working-turn' : 'completed-turn'}>
       <div className="author-line">
-        <span>{turn.scope === 'all' ? '全案' : '样本 ' + turn.scope}</span> · {hour(turn.at)}
+        <span>{scopeLabel(turn.scope)}</span> · {hour(turn.at)}
       </div>
       <div className="question">{turn.goal}</div>
       <div className="agent-name">
@@ -79,7 +87,7 @@ function Transcript({ turn, working = false }: { turn: Turn; working?: boolean }
                       }
                     />
                     <b>
-                      {step.sample === 'all' ? '全案' : step.sample} · {step.title}
+                      {scopeLabel(step.sample)} · {step.title}
                     </b>
                   </span>
                   <p>{step.purpose}</p>
@@ -158,8 +166,20 @@ const freshGrant = (): GrantInput => ({
 })
 
 export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => void }) {
-  const { file, sample, page, scope, select, state, settings, showAgent, send, modal, busy, agentOpen } =
-    useCase()
+  const {
+    file,
+    sample,
+    page,
+    askScope: scope,
+    askOnly,
+    state,
+    settings,
+    showAgent,
+    send,
+    modal,
+    busy,
+    agentOpen
+  } = useCase()
   const [value, setValue] = useState('')
   const [selectedModel, setSelectedModel] = useState<string>()
   const [strategy, setStrategy] = useState<'D3' | 'B+'>('D3')
@@ -172,6 +192,8 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
   const input = useRef<HTMLTextAreaElement>(null)
   const busyRef = useRef(false)
   const multi = file.samples.length > 1
+  const selectedSamples = file.samples.filter((s) => askTargets(scope).includes(s.id))
+  const group = selectedSamples.length > 1
   const model = selectedModel === settings?.configId && !!settings?.capabilities
   const inWindow = useGrantWindow(file.grant?.expires)
   useEffect(() => {
@@ -183,9 +205,8 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
     inWindow &&
     file.grant.remaining > 0 &&
     file.grant.byteBalance > 0 &&
-    (scope === 'all'
-      ? file.samples.every((s) => file.grant?.scope.includes(s.id))
-      : file.grant.scope.includes(scope))
+    selectedSamples.length > 0 &&
+    selectedSamples.every((s) => file.grant?.scope.includes(s.id))
   const consent = granted ? file.grant : undefined
   const investigate = async (draft: Prompt, permission?: GrantInput) => {
     if (!draft.goal.trim() || busy || busyRef.current) return
@@ -241,20 +262,19 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
       el.style.height = Math.min(144, Math.max(50, el.scrollHeight)) + 'px'
     }
   }, [value, agentOpen])
-  const questions =
-    multi && scope === 'all'
-      ? [
-          '这几次蓝屏是同一个问题吗？',
-          '请寻找能够推翻共同缺陷的证据',
-          '哪份样本最值得进一步分析？',
-          '目前交给研发还缺什么证据？'
-        ]
-      : [
-          '为什么优先检查这个驱动？',
-          '尝试推翻当前判断，它可能只是受害者吗？',
-          '继续检查其他线程',
-          '当前符号能支持这个判断吗？'
-        ]
+  const questions = group
+    ? [
+        '这几次蓝屏是同一个问题吗？',
+        '请寻找能够推翻共同缺陷的证据',
+        '哪份样本最值得进一步分析？',
+        '目前交给研发还缺什么证据？'
+      ]
+    : [
+        '为什么优先检查这个驱动？',
+        '尝试推翻当前判断，它可能只是受害者吗？',
+        '继续检查其他线程',
+        '当前符号能支持这个判断吗？'
+      ]
   const draft = state.draft
   const ready = !!file.judgments.length
   return (
@@ -401,17 +421,17 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
           <div className="quick-row">
             {[questions[1]!, questions.at(-1)!].map((q, i) => (
               <button key={q} onClick={() => investigate({ goal: q })}>
-                {i === 0 ? '寻找反例' : scope === 'all' && multi ? '交接缺口' : '核对符号'}
+                {i === 0 ? '寻找反例' : group ? '交接缺口' : '核对符号'}
               </button>
             ))}
-            <button onClick={() => modal('tool', undefined, sample.id)}>只读工具</button>
+            <button onClick={() => modal('tool', undefined, selectedSamples[0]?.id ?? sample.id)}>只读工具</button>
           </div>
         )}
         <div className="composer">
-          {page === 'symbols' && scope === 'all' && multi && (
+          {page === 'symbols' && scope !== sample.id && multi && (
             <div className="scope-hint">
-              正在核对 {sample.id}，提问范围为全案。
-              <button className="link" onClick={() => select(sample.id)}>
+              正在核对 {sample.id}，提问范围为{scopeLabel(scope)}。
+              <button className="link" onClick={() => askOnly(sample.id)}>
                 只问 {sample.id}
               </button>
             </div>
@@ -423,9 +443,15 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
                 aria-label="提问范围"
                 disabled={busy}
                 value={multi ? scope : sample.id}
-                onChange={(e) => select(e.target.value as Scope)}
+                onChange={(e) => askOnly(e.target.value as AskScope)}
               >
                 {multi && <option value="all">全案 · {file.samples.length} 份</option>}
+                {file.samples.length === 3 &&
+                  pairScopes.map((p) => (
+                    <option key={p} value={p}>
+                      只问 {scopeLabel(p)}
+                    </option>
+                  ))}
                 {file.samples.map((s) => (
                   <option key={s.id} value={s.id}>
                     样本 {s.id}
@@ -446,7 +472,11 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
             disabled={!ready}
             value={value}
             placeholder={
-              scope === 'all' && multi ? '询问这些样本，或提出新的假设…' : '询问现场、驱动或继续补查…'
+              group
+                ? scope === 'all'
+                  ? '询问这些样本，或提出新的假设…'
+                  : '只问 ' + scopeLabel(scope) + '，核对共性与反例…'
+                : '询问现场、驱动或继续补查…'
             }
             aria-label="调查问题"
             maxLength={2400}
@@ -526,9 +556,8 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
           <div className="form-stack">
             <Note>
               授权仅覆盖
-              {(pending.scope ?? scope) === 'all' ? '当前全案样本' : '样本 ' + (pending.scope ?? scope)}
-              。默认发送问题类型、停止码、模块别名与符号状态、提取的现场特征、记录编号和可选动作。授权最长 8
-              小时。
+              {(pending.scope ?? scope) === 'all' ? '当前全案样本' : scopeLabel(pending.scope ?? scope)}
+              。默认发送问题类型、停止码、模块别名与符号状态、提取的现场特征、记录编号和可选动作。授权最长 8 小时。
             </Note>
             {file.grant && (
               <Note tone="attention">
@@ -543,7 +572,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
                   [
                     '保留可识别的模块基础名',
                     '允许对照驱动版本和系统构建',
-                    '可能包含敏感文字，每个新问题单独确认'
+                    '原文可能含其他样本或敏感内容，每个新问题单独确认'
                   ][i]
                 }
                 checked={grant.fields[k]}
