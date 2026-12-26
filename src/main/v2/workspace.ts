@@ -65,6 +65,7 @@ export interface Host {
 }
 type StateUpdate=(state:Snapshot)=>void
 type Gate={preview:PermissionPreview;resolve:(value:boolean)=>void}
+class ImportIssue extends Error {}
 export class Workspace {
   private journal?:Journal
   private pool?:EnginePool
@@ -74,6 +75,7 @@ export class Workspace {
   private reportTicket?:ReportPreview & {caseId:string;options:ReportOptions}
   private draft?:Turn
   private error?:string
+  private importIssue=false
   private history:{items:IndexRow[];locked:number}
   private runtime?:Runtime
   private engineIssue?:string
@@ -97,7 +99,7 @@ export class Workspace {
     const early=file?.samples.some(s=>s.status==='opening')?file.samples.filter(s=>s.open).map(describe):undefined
     return {file,history:this.history.items,locked:this.history.locked,temporary:this.vault.temporary,
       task:this.activity,preview:this.waiting?.preview,draft:this.draft,error:this.error,engine:!!this.runtime,dia:!!this.runtime?.dia,
-      engineIssue:this.engineIssue,early}
+      engineIssue:this.engineIssue,importIssue:this.importIssue,early}
   }
   private emit() {
     if(!this.closed)this.publish(this.snapshot())
@@ -148,6 +150,7 @@ export class Workspace {
   private async busy(label:string,work:(signal:AbortSignal)=>Promise<Partial<CommandResult>|void>):Promise<CommandResult>{
     if(this.closed||this.abort)return {ok:false,detail:'有一项操作正在进行，请先等待或停止'}
     this.error=undefined
+    this.importIssue=false
     this.abort=new AbortController()
     const {signal}=this.abort
     this.progress({target:'all',label})
@@ -156,7 +159,10 @@ export class Workspace {
       result={ok:true,...await work(signal)}
     }catch(e){
       result=signal.aborted?{ok:true,detail:'已停止，现有记录保留'}:{ok:false,detail:errorText(e)}
-      if(!signal.aborted)this.error=result.detail
+      if(!signal.aborted) {
+        this.error=result.detail
+        this.importIssue=e instanceof ImportIssue
+      }
     }finally{
       if(!this.closed) {
         try {
@@ -172,6 +178,7 @@ export class Workspace {
           this.history=this.vault.list()
         }catch{
           this.error='本地案件写入失败。请检查磁盘空间和访问权限，当前视图可能尚未保存。'
+          this.importIssue=false
           result={ok:false,detail:this.error}
         }
       }
@@ -239,8 +246,17 @@ export class Workspace {
     if(existing?.lab)throw new Error('不能向实读演练追加其他转储，请新建案件。')
     if((existing?.samples.length??0)+list.length>3)throw new Error('当前案件不能超过三份样本')
     for(const path of list)rejectLabPath(this.dataDir,path)
-    const infos=await Promise.all(list.map(inspect))
+    // 报出不合格文件在本次选择中的位置，避免在错误提示里列出完整本机路径。全部核对通过再建案。
+    const checked=await Promise.allSettled(list.map(inspect))
     signal.throwIfAborted()
+    const failures=checked.flatMap((r,i)=>{
+      if(r.status==='fulfilled')return []
+      const reason=r.reason
+      const detail=reason instanceof Error&&!('code' in reason)?errorText(reason):'无法完整读取文件头，请检查原件和读取权限。'
+      return [(list.length>1?'第 '+(i+1)+' 份 · ':'')+detail]
+    })
+    if(failures.length)throw new ImportIssue(failures.join('\n'))
+    const infos=checked.flatMap(r=>r.status==='fulfilled'?[r.value]:[])
     if(!existing)await this.create(newCase(infos[0]!.name.replace(/\.dmp$/i,'').slice(0,64)+(list.length>1?' · '+list.length+' 份转储':'')),signal)
     const samples=infos.map(info=>addSample(this.active.file,info))
     this.active.save()
@@ -268,7 +284,7 @@ export class Workspace {
     if(!parsed.success)return {ok:false,detail:'请检查必填内容、选项或参数格式'}
     const r:Request=parsed.data
     if(r.op==='cancel'){this.abort?.abort();this.pool?.close();return {ok:true}}
-    if(r.op==='dismiss'){this.error=undefined;this.emit();return {ok:true}}
+    if(r.op==='dismiss'){this.error=undefined;this.importIssue=false;this.emit();return {ok:true}}
     if(r.op==='consent'){
       if(!this.waiting||this.waiting.preview.id!==r.id)return {ok:false,detail:'预览已经失效'}
       this.waiting.resolve(r.allow)

@@ -1310,6 +1310,30 @@ progress::-webkit-progress-value {
   color: var(--muted);
   margin: 9px 0 26px;
 }
+.dropzone.input-issue {
+  border-color: color-mix(in srgb, var(--amber) 70%, var(--line));
+  background: color-mix(in srgb, var(--amber) 3%, var(--card));
+}
+.input-issue .memory-slices {
+  opacity: 0.56;
+  flex-shrink: 0;
+  width: 31%;
+}
+.drop-explain {
+  margin-bottom: 18px;
+}
+.drop-explain svg {
+  color: var(--amber);
+}
+.drop-explain p {
+  color: var(--bright);
+  margin: 8px 0 4px;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.input-issue .button.ghost {
+  margin-left: 10px;
+}
 .privacy-line {
   color: var(--muted);
   display: flex;

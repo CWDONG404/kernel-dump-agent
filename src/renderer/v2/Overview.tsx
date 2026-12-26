@@ -24,11 +24,12 @@ import {
 import { compareHandoff, handoff } from '../../shared/v2/handoff'
 import { framePosition, idDisplay, stackChoice, threadMatches } from '../../shared/v2/stack'
 import { nullExecution, powerThreadVerified, threadLabel } from '../../shared/v2/operation'
-import { accessText, exceptionName, pdoText, threadText } from '../../shared/v2/scene'
+import { accessText, exceptionName, pdoText, pnpTimeout, threadText } from '../../shared/v2/scene'
 import { RequestLayer, AccessFacts, PowerFacts, operationFacts } from './Operation'
 import { argumentLabels } from '../../shared/bugcheck'
 import {
   displayAddress,
+  pairNames,
   roleNames,
   stopCode,
   strengthNames,
@@ -43,7 +44,7 @@ import {
   Block,
   Button,
   cn,
-  Dot,
+  pairTones,
   Empty,
   Hint,
   Note,
@@ -278,6 +279,7 @@ function MultiOverview({ pairs }: { pairs: Pair[] }) {
                   ) : (
                     f && <StrengthBadge value={f.level} />
                   )}
+                  {s.status === 'partial' && <small>部分可读</small>}
                 </div>
                 <ChevronRight size={15} />
               </button>
@@ -385,6 +387,7 @@ function Scene({ s }: { s: Sample }) {
   const p = s.power?.value
   const base = s.open!.value
   const labels = argumentLabels(stopCode(base.code), base.args[0])
+  const timeout = pnpTimeout(s)
   const state = (item?: string) => (item === 'match' ? '吻合' : item === 'mismatch' ? '冲突' : '未核实')
   return (
     <>
@@ -398,9 +401,12 @@ function Scene({ s }: { s: Sample }) {
         {base.args.map((arg, i) => (
           <div key={i}>
             <small>
-              Arg {i + 1}　{labels[i]}
+              Arg {i + 1}　{labels[i] === '持锁线程' ? '持锁线程指针' : labels[i]}
             </small>
-            <strong className="mono">{displayAddress(arg)}</strong>
+            <strong className="mono">
+              {displayAddress(arg)}
+              {i === 1 && timeout && <span className="timeout-seconds">　{timeout}</span>}
+            </strong>
           </div>
         ))}
       </div>
@@ -658,7 +664,8 @@ export function StackView({ s }: { s: Sample }) {
 }
 
 function SingleOverview({ row, s }: { row: Finding; s: Sample }) {
-  const { send, modal, go, busy, file } = useCase()
+  const { send, modal, go, busy, file, raw } = useCase()
+  const gaps = s.coverageRefs ?? []
   if (!s.open)
     return (
       <Empty
@@ -680,10 +687,22 @@ function SingleOverview({ row, s }: { row: Finding; s: Sample }) {
   return (
     <>
       <div className="finding-header">
-        <div className="inline">
+        <div className="inline wrap">
           <span className="stop-pill mono">{row.code}</span>
           <span className="stop-name mono">{row.name}</span>
           <div className="grow" />
+          {s.status === 'partial' && (
+            <button
+              type="button"
+              className="link coverage-link"
+              title="核对本次初查或重载中未取得完整结果的调试记录"
+              data-testid="baseline-gaps"
+              onClick={() => (gaps.length ? raw(gaps.join(',')) : go('records', s.id))}
+            >
+              <CircleAlert size={13} /> 部分可读{gaps.length ? ' · ' + gaps.length + ' 条受限' : ''}
+              <ChevronRight size={12} />
+            </button>
+          )}
           <StrengthBadge value={row.level} />
         </div>
         <h1>{row.headline}</h1>
@@ -851,21 +870,17 @@ export function Compare() {
             <button
               key={p.left + p.right}
               aria-pressed={p === currentPair}
+              title={pairNames[p.kind]}
+              aria-label={p.left + ' / ' + p.right + ' · ' + pairNames[p.kind]}
               className={p === currentPair ? 'selected' : ''}
               onClick={() => setPair(p.left + p.right)}
             >
-              {p.left} / {p.right}
-              <Dot
-                tone={
-                  p.kind === 'separate'
-                    ? 'bad'
-                    : p.kind === 'joint'
-                      ? 'ok'
-                      : p.kind === 'unknown'
-                        ? 'attention'
-                        : 'purple'
-                }
-              />
+              <span>
+                {p.left} / {p.right}
+              </span>
+              <span className={pairTones[p.kind]}>
+                {{ duplicate: '重复', similar: '相似', joint: '合查', separate: '分查', unknown: '不足' }[p.kind]}
+              </span>
             </button>
           ))}
         </div>

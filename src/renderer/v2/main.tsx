@@ -222,6 +222,13 @@ function Sidebar() {
                   <strong>{sampleName(s)}</strong>
                   <small>
                     {s.open ? stopCode(s.open.value.code) : s.status === 'opening' ? '正在读取' : '未取得停止码'}
+                    {s.symbolSnapshot
+                      ? ' · 历史'
+                      : s.status === 'partial'
+                        ? ' · 部分可读'
+                        : s.status === 'failed'
+                          ? ' · 失败'
+                          : ''}
                   </small>
                 </span>
                 <Dot
@@ -567,7 +574,10 @@ function Workbench() {
       if (op === 'configure' || op === 'probe') await refreshModel()
     }
   }
-  const send: UI['send'] = (r) => dispatch(window.kda.send(r), r.op)
+  const send: UI['send'] = (r) => {
+    if (r.op === 'dismiss' || r.op === 'pick') setMessage(undefined)
+    return dispatch(window.kda.send(r), r.op)
+  }
   useEffect(() => {
     let received = false
     const sync = (s: Snapshot) => {
@@ -693,13 +703,16 @@ function Workbench() {
   }
   const drop = (files: File[], append: boolean) => {
     close()
-    void dispatch(window.kda.drop(files, append))
+    setMessage(undefined)
+    void dispatch(window.kda.drop(files, append), 'pick')
   }
   const dockWidth = Math.max(
     326,
     Math.min(size || Math.max(356, width * 0.28), 560, width - (collapsed ? 622 : 740))
   )
   const error = state.error
+  const homeError = !file && state.importIssue && error
+  const overlayError = homeError ? undefined : error
   return (
     <AppContext.Provider value={ui}>
       <div
@@ -769,19 +782,19 @@ function Workbench() {
         {popup && <Dialog key={popup.name} spec={popup} files={dropFiles} onDrop={drop} />}
         {ids && file && <RawPanel ids={ids} onClose={() => raw(undefined)} />}
         {state.preview && <Consent key={state.preview.id} data={state.preview} />}
-        {(error || message) && (
+        {(error || message) && !(homeError && (!message || message.text === error)) && (
           <Feedback>
-            <div role="status" className={'toast inline ' + (error ? 'bad' : message?.tone)}>
+            <div role="status" className={'toast inline ' + (overlayError ? 'bad' : message?.tone)}>
               <button
                 className="toast-dismiss"
                 aria-label="关闭提示"
                 onClick={() => {
-                  if (error) void send({ op: 'dismiss' })
+                  if (overlayError) void send({ op: 'dismiss' })
                   setMessage(undefined)
                 }}
               >
-                {error || message?.tone !== 'ok' ? <CircleAlert size={16} /> : <Check size={16} />}
-                <span>{error || message?.text}</span>
+                {overlayError || message?.tone !== 'ok' ? <CircleAlert size={16} /> : <Check size={16} />}
+                <span>{overlayError || message?.text}</span>
                 <X size={14} />
               </button>
               {!error && message?.ref && file?.id === message.caseId && !ids && !popup && (

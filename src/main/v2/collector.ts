@@ -634,11 +634,18 @@ export class Collector {
       this.journal.save()
     }
   }
+  private finishBaseline(s:Sample,start:number) {
+    s.coverageRefs=this.file.evidence.slice(start)
+      .filter(e=>e.target===s.id&&e.epoch===s.epoch&&e.coverage!=='complete')
+      .map(e=>e.id)
+    s.status=s.moduleCoverage==='complete'&&!s.coverageRefs.length?'ready':'partial'
+  }
   async initial(samples:Sample[],signal:AbortSignal) {
     for(const s of samples) {
       signal.throwIfAborted()
       s.status='opening'
       delete s.error
+      delete s.coverageRefs
       this.progress(s.id,'打开转储')
       const start=this.file.evidence.length
       try {
@@ -656,7 +663,7 @@ export class Collector {
         this.progress(s.id,'已读取第一批证据')
         await this.modules(s,signal)
         if(this.file.replay&&s.id==='A')await this.run({sample:s.id,op:'wait'},'探测小型快照的队列覆盖',signal)
-        s.status=s.moduleCoverage==='complete'&&!this.file.evidence.slice(start).some(e=>e.coverage!=='complete')?'ready':'partial'
+        this.finishBaseline(s,start)
       }catch(error) {
         s.status=signal.aborted?'cancelled':'failed'
         s.error=errorText(error)
@@ -843,7 +850,7 @@ export class Collector {
     if(previousFault&&!s.fault||previousPower&&!s.power||
       previousStacks.some(old=>!s.stacks.some(next=>next.value.threadId===old.value.threadId)))
       throw new Error('重载后的现场缺失先前可读取的故障位置、请求或调用栈')
-    s.status=s.moduleCoverage==='complete'&&!this.file.evidence.slice(start).some(e=>e.coverage!=='complete')?'ready':'partial'
+    this.finishBaseline(s,start)
     return changes
   }
 }

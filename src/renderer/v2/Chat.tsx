@@ -26,6 +26,7 @@ import {
   type GrantInput,
   type Turn,
   formatSize,
+  current,
   askTargets,
   pairScopes,
   scopeLabel
@@ -275,6 +276,9 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
       el.style.height = Math.min(144, Math.max(50, el.scrollHeight)) + 'px'
     }
   }, [value, agentOpen])
+  const candidate = current(file)
+    ?.findings.find((f) => f.target === selectedSamples[0]?.id)
+    ?.candidates.find((c) => c.role !== 'observer')
   const questions = group
     ? [
         file.lab ? '请补查这两份转储的访问目标' : '这几次蓝屏是同一个问题吗？',
@@ -283,8 +287,8 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
         '目前交给研发还缺什么证据？'
       ]
     : [
-        '为什么优先检查这个驱动？',
-        '尝试推翻当前判断，它可能只是受害者吗？',
+        candidate ? '为什么优先检查这个驱动？' : '现在能确认哪些现场信息？',
+        candidate ? '尝试推翻当前判断，它可能只是受害者吗？' : '目前交给研发还缺什么证据？',
         '继续检查其他线程',
         '当前符号能支持这个判断吗？'
       ]
@@ -393,7 +397,11 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
             </div>
             <p>
               {file.lab
-                ? '正在使用本机 DbgEng 读取两份合成转储。选择下方问题，核对相同故障位置背后的访问差异。'
+                ? !ready
+                  ? '正在使用本机 DbgEng 读取两份合成转储。'
+                  : group
+                    ? '已用本机 DbgEng 读取两份合成转储。选择下方问题，核对相同故障位置背后的访问差异。'
+                    : '当前只查样本 ' + selectedSamples[0]?.id + '。切换到全案可比较两次访问的目标。'
                 : file.replay
                   ? '这是合成练习。试着追问交接状态，观察新证据如何改变判断。'
                   : model

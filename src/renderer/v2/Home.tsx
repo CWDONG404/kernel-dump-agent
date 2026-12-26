@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   BookOpen,
+  CircleAlert,
   ChevronDown,
   FileStack,
   Files,
@@ -242,6 +243,7 @@ export function CaseList({ rows, showId, evidence }: { rows: IndexRow[]; showId?
 export function Home() {
   const { state, send, modal } = useUI()
   const { history, task } = state
+  const failure = state.importIssue ? state.error : undefined
   const recent = history.slice(0, 4)
   return (
     <main className="home scroll" data-testid="home">
@@ -257,14 +259,27 @@ export function Home() {
             快速指南 <ArrowUpRight size={14} />
           </Button>
         </div>
-        <section className="dropzone" aria-label="转储导入区域">
+        <section className={cn('dropzone', !!failure && 'input-issue')} aria-label="转储导入区域">
           <MemorySlices />
           <div className="drop-inner">
-            <div className="inline">
-              <ArrowDownToLine size={22} />
-              <h2>将转储文件拖到这里</h2>
-            </div>
-            <p>支持 1 – 3 份 Windows x64 内核转储，文件格式为 .dmp</p>
+            {failure ? (
+              <div role="alert" className="drop-explain">
+                <div className="inline">
+                  <CircleAlert size={20} />
+                  <h2>未导入这批文件</h2>
+                </div>
+                <p>{failure}</p>
+                <small>请选择 1 – 3 份本机 Windows x64 内核转储（.dmp，文件头 PAGEDU64）。</small>
+              </div>
+            ) : (
+              <>
+                <div className="inline">
+                  <ArrowDownToLine size={22} />
+                  <h2>将转储文件拖到这里</h2>
+                </div>
+                <p>支持 1 – 3 份 Windows x64 内核转储，文件格式为 .dmp</p>
+              </>
+            )}
             <Button
               icon={FolderOpen}
               kind="solid"
@@ -274,8 +289,13 @@ export function Home() {
               loading={!!task}
               onClick={() => send({ op: 'pick', append: false })}
             >
-              选择文件 <kbd>Ctrl O</kbd>
+              {failure ? '重新选择' : '选择文件'} <kbd>Ctrl O</kbd>
             </Button>
+            {failure && (
+              <Button kind="ghost" onClick={() => send({ op: 'dismiss' })}>
+                关闭提示
+              </Button>
+            )}
           </div>
         </section>
         <div className="privacy-line">

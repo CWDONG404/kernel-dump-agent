@@ -32,6 +32,14 @@ export function stopException(s: Sample) {
   if (open && [0x7e, 0x1000007e, 0x3b, 0x1e].includes(open.code)) return exceptionName(open.args[0])
 }
 
+// 0x9F 仅子型 4 的第二个参数是秒数。保留原始十六进制，不借用其他子型的地址来换算。
+export function pnpTimeout(s: Sample) {
+  const open = s.open?.value
+  if (!open || open.code !== 0x9f || !/^0x0*4$/i.test(open.args[0] ?? '')) return
+  const raw = open.args[1] ?? ''
+  if (/^0x[0-9a-f]{1,16}$/i.test(raw)) return BigInt(raw).toString() + ' 秒'
+}
+
 export type CheckText = {
   label: string
   state: 'fact' | 'conflict' | 'missing'

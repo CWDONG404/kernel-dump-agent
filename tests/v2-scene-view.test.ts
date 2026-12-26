@@ -4,7 +4,21 @@ import { practice } from '../scripts/v2-harness'
 import { revise } from '../src/main/v2/judgment'
 import { project } from '../src/main/v2/reports/projection'
 import { buildGraph } from '../src/shared/v2/graph'
-import { exceptionName, stopException } from '../src/shared/v2/scene'
+import { exceptionName, pnpTimeout, stopException } from '../src/shared/v2/scene'
+
+test('只对 PnP 同步超时解释第 2 参数，不能把设备指针或格式异常值换算为秒', async () => {
+  const { s } = await setup()
+  const open = s.open!.value
+  open.args[1] = '0x0000000000000258'
+  assert.equal(pnpTimeout(s), undefined)
+  open.args[0] = '0x04'
+  assert.equal(pnpTimeout(s), '600 秒')
+  open.code = 0x7e
+  assert.equal(pnpTimeout(s), undefined)
+  open.code = 0x9f
+  open.args[1] = '600'
+  assert.equal(pnpTimeout(s), undefined)
+})
 
 test('异常名称只接受已知的完整状态码或正确符号扩展，不能将指针尾部误认成异常', async () => {
   assert.equal(exceptionName('0xffffffffc0000096')?.name, 'STATUS_PRIVILEGED_INSTRUCTION')

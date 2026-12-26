@@ -191,15 +191,15 @@ export function Dot({ tone = 'neutral' }: { tone?: Tone }) {
 export function Badge({ id }: { id: Scope }) {
   return <span className={'target-badge target-' + id}>{id === 'all' ? '全' : id}</span>
 }
+export const pairTones: Record<PairKind, Tone> = {
+  duplicate: 'info',
+  separate: 'bad',
+  similar: 'purple',
+  joint: 'ok',
+  unknown: 'attention'
+}
 export function PairBadge({ kind }: { kind: PairKind }) {
-  const tones: Record<PairKind, Tone> = {
-    duplicate: 'info',
-    separate: 'bad',
-    similar: 'purple',
-    joint: 'ok',
-    unknown: 'attention'
-  }
-  return <Hint tone={tones[kind]}>{pairNames[kind]}</Hint>
+  return <Hint tone={pairTones[kind]}>{pairNames[kind]}</Hint>
 }
 export function StrengthBadge({ value }: { value: Strength }) {
   return (
