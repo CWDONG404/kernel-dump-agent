@@ -439,7 +439,7 @@ export class Workspace {
           break
         case 'addPdb':{
           const [path]=await this.host.choose('pdb')
-          if(path)await management.includePdb(s,path,signal)
+          if(path)return management.includePdb(s,path,signal)
           break
         }
         case 'download':return {detail:await management.public(s,signal)}

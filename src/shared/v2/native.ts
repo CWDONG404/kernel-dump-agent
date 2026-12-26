@@ -1,7 +1,7 @@
 // dump-engine.exe --v2。地址与 64 位值均用十六进制字符串，绝不经 JS Number。
 // 请求为扁平 JSONL，整数参数也需用十进制字符串。单个进程只拥有一个已打开的转储。
 export type NativeSymbolState =
-  | 'not_attempted' | 'deferred' | 'not_found' | 'mismatch'
+  | 'not_attempted' | 'deferred' | 'no_identity' | 'not_found' | 'mismatch'
   | 'exports' | 'matched' | 'unverified' | 'error' | 'unloaded'
 
 export interface NativeModule {

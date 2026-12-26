@@ -326,7 +326,7 @@ export const strengthNames:Record<Strength,string> = {direct:'现场已核',link
 export const roleNames:Record<Role,string> = {site:'故障位置',request:'请求经过',participant:'栈内参与',observer:'系统路径',possibleVictim:'可能受影响'}
 export const coverageNames:Record<Coverage,string> = {complete:'范围完整',partial:'部分可读',absent:'未取得数据',failed:'失败',cancelled:'中断'}
 export const symbolNames:Record<NativeModule['symbolState'],string> = {
-  not_attempted:'未尝试',deferred:'延迟加载',not_found:'未找到',mismatch:'标识不符',exports:'仅导出',
+  not_attempted:'未尝试',deferred:'延迟加载',no_identity:'缺目标标识',not_found:'未找到',mismatch:'标识不符',exports:'仅导出',
   matched:'已匹配',unverified:'未独立核实',error:'加载失败',unloaded:'已卸载'
 }
 export const actionNames:Record<InvestigationAction,string> = {

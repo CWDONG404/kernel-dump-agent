@@ -240,9 +240,11 @@ SymbolReport Session::Inspect(const Module& item) {
         return finish("error", "已核验本机 PE 别名，但调试器需要与转储记录同名的映像，请补充 " + item.name + "。");
     if (!files.pdb.empty())
         return finish("error", "已找到本机候选 PDB，但引擎没有加载。请检查 PDB、调试器与 DIA 运行库。");
-    if (cur.SymbolType == DEBUG_SYMTYPE_NONE || cur.SymbolType == DEBUG_SYMTYPE_DEFERRED)
-        return finish("not_found", expected.identity.Known() ? "指定目录没有可用的匹配符号。" :
-            "缺少 CodeView 身份或相应 PE，无法定位可用 PDB。");
+    if (cur.SymbolType == DEBUG_SYMTYPE_NONE || cur.SymbolType == DEBUG_SYMTYPE_DEFERRED) {
+        if (!expected.identity.Known())
+            return finish("no_identity", "缺少 CodeView 身份，请添加含同构建映像与 PDB 的目录以核实目标。");
+        return finish("not_found", "已取得预期 PDB 身份，但指定目录没有可用的匹配符号。");
+    }
     return finish("unverified", "引擎使用其他符号格式，无法核验 PDB。");
 }
 

@@ -18,7 +18,7 @@ const page = { total: count, offset: count, nextOffset: count.nullable() }
 const moduleShape = z.looseObject({
   id: text.regex(/^m\d+$/), name: text, index: count, size: count, timestamp: count, checksum: count,
   base: addr, end: addr, loaded: z.boolean(), symbolType: text, attempted: z.boolean(),
-  symbolState: z.enum(['not_attempted','deferred','not_found','mismatch','exports','matched','unverified','error','unloaded']),
+  symbolState: z.enum(['not_attempted','deferred','no_identity','not_found','mismatch','exports','matched','unverified','error','unloaded']),
   version: text.optional(), pdbAge: count.optional(), pdbGuid: text.optional(), pdbName: text.optional(), pdbPath: text.optional()
 })
 const location = { ip: addr, mapping: z.enum(['unique','ambiguous','missing','partial']), moduleId: text.optional(), module: text.optional() }

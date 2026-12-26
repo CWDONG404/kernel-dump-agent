@@ -1,22 +1,29 @@
 import { randomUUID } from 'node:crypto'
-import { basename, dirname, extname } from 'node:path'
-import type { Sample } from '../../shared/v2/case'
+import { basename, dirname, extname, normalize } from 'node:path'
+import type { Evidence, Sample } from '../../shared/v2/case'
+import type { NativeModule } from '../../shared/v2/native'
+import { importantModules } from '../../shared/v2/symbols'
 import { type Consent } from './agent'
 import { type Collector, type Progress, type SymbolPaths } from './collector'
 import { filePath, localTarget } from './files'
-import { folded } from './judgment'
+import { canonicalGuid, validAge } from './symbol-source/identity'
 import {
   fetchPublicKernelImage, fetchPublicSymbols, planModuleSymbols, resolvePublicKernelImage, verifyPdb,
-  type PublicSymbolRequest
+  type PdbVerification, type PublicSymbolRequest
 } from './symbol-source'
 
-export function importantModules(s:Sample) {
-  const ids=[s.modules.find(m=>m.loaded&&/^(nt|ntoskrnl|ntkrnlmp)$/.test(folded(m.name)))?.id,s.fault?.value.moduleId,
-    ...s.power?.value.layers.map(l=>l.moduleId)??[],...s.stacks.flatMap(st=>st.value.frames.slice(0,8).map(f=>f.moduleId))]
-  return [...new Set(ids.filter((id):id is string=>!!id&&s.modules.some(m=>m.id===id&&m.loaded)))].slice(0,12)
-}
+export { importantModules }
 
 const sameName=(x?:string,y?:string)=>!!x&&!!y&&x.toLowerCase()===y.toLowerCase()
+type PdbTarget=NativeModule & {pdbName:string;pdbGuid:string;pdbAge:number}
+type PdbCheck={target:PdbTarget;entry:Evidence}
+function knownPdb(m:NativeModule):m is PdbTarget {
+  return m.loaded&&m.symbolState!=='no_identity'&&!!m.pdbName&&!!canonicalGuid(m.pdbGuid??'')&&validAge(m.pdbAge??0)
+}
+function receipt(row:Evidence,ok=false) {
+  return {ok,coverage:row.coverage,ref:row.id,detail:row.detail+' · '+row.id}
+}
+
 export class SymbolManagement {
   constructor(private collector:Collector,private cacheDir:string,private consent:Consent,private progress:Progress) {}
   private validate(s:Sample) {
@@ -31,27 +38,84 @@ export class SymbolManagement {
   }
   async includePdb(s:Sample,path:string,signal:AbortSignal) {
     this.validate(s)
-    const checked=filePath(path,true)
-    if(extname(checked).toLowerCase()!=='.pdb')throw new Error('仅接受 PDB 文件')
-    await localTarget(checked,'file')
     signal.throwIfAborted()
-    const targets=s.modules.filter(m=>m.loaded&&sameName(m.pdbName,basename(checked)))
-    const ids:string[]=[]
+    const journal=this.collector.journal
+    const refuse=(status:string,detail:string,name?:string)=>receipt(journal.add(s.id,{
+      op:'verify',title:'未采用所选 PDB',source:'symbols',coverage:'failed',detail:detail+' 本次未加入目录。'
+    },{status,name,detail}))
+    if(s.symbolSnapshot)return refuse('historical','当前仅保留历史视图，请先按现有授权重载或显式添加目录。')
+    let checked:string
+    try { checked=filePath(path,true) }
+    catch { return refuse('invalid_path','请选择本机固定磁盘上的常规 PDB 文件。') }
+    if(extname(checked).toLowerCase()!=='.pdb')return refuse('invalid_extension','仅接受 PDB 文件。')
+    // 私有 PDB 的名称可以不同于驱动名。只使用已知的预期 CodeView 身份，不用同名映像或历史候选反推。
+    const name=basename(checked)
+    const targets=s.modules.filter(knownPdb).filter(m=>sameName(m.pdbName,name))
+    if(!targets.length) {
+      const unknown=!s.modules.some(knownPdb)||s.modules.some(m=>m.loaded&&sameName(m.pdbName,name))
+      const why=unknown?'缺少可核对的预期 PDB 名称、GUID 或 Age。':'文件名与已加载模块的已知 PDB 名称不符。'
+      return refuse(unknown?'no_identity':'name_mismatch',why+'请选择原名的匹配 PDB，或用“添加目录”提供同构建映像和符号。',name)
+    }
+    try { await localTarget(checked,'file') }
+    catch(error) {
+      const reason=error instanceof Error&&!('code' in error)?error.message:'无法核实文件，请确认本机文件仍可读。'
+      return refuse('unavailable',reason,name)
+    }
+    const results=new Map<string,PdbVerification>()
+    const attempts:PdbCheck[]=[]
     for(const m of targets) {
-      if(!m.pdbGuid||m.pdbAge===undefined)continue
-      const status=await verifyPdb(checked,m.pdbGuid,m.pdbAge)
-      const text={matched:'标识一致，等待重载验证',mismatch:'标识不符，未采用',invalid:'格式不支持',failed:'读取失败','too-large':'超过单文件限制'}[status]
-      const e=this.collector.journal.add(s.id,{op:'verify',title:'候选 PDB 核验',detail:m.name+' · '+text,
-        source:'symbols',coverage:status==='matched'?'complete':'failed'},{module:m.name,pdb:checked,guid:m.pdbGuid,age:m.pdbAge,status})
+      signal.throwIfAborted()
+      const key=canonicalGuid(m.pdbGuid)+'/'+m.pdbAge
+      const status=results.get(key)??await verifyPdb(checked,m.pdbGuid,m.pdbAge)
+      results.set(key,status)
+      const text={matched:'标识一致，等待重载验证',mismatch:'GUID 或 Age 不符，未采用',invalid:'文件格式不支持',failed:'读取失败','too-large':'超过单文件限制'}[status]
+      const e=journal.add(s.id,{op:'verify',title:'候选 PDB 核验',detail:m.name+' · '+text,
+        source:'symbols',coverage:status==='matched'?'complete':'failed'},
+        {module:m.name,moduleId:m.id,pdb:checked,guid:m.pdbGuid,age:m.pdbAge,expectedFrom:m.expectedFrom,status})
       s.symbols.push({at:e.at,moduleId:m.id,before:m,ref:e.id,status:text,detail:e.detail})
-      if(status==='matched')ids.push(m.id)
+      attempts.push({target:m,entry:e})
     }
-    if(!ids.length&&targets.some(m=>m.pdbGuid&&m.pdbAge!==undefined))throw new Error('PDB 未通过核验，原符号环境保持不变。请查看核验记录。')
-    if(!targets.length){
-      const key=folded(basename(checked,'.pdb'))
-      ids.push(...s.modules.filter(m=>m.loaded&&folded(m.name)===key).map(m=>m.id))
+    signal.throwIfAborted()
+    const matches=attempts.filter(x=>x.entry.coverage==='complete')
+    if(!matches.length)return receipt(attempts.at(-1)!.entry)
+    const states=[...results.values()]
+    if(states.filter(v=>v==='matched').length!==1||states.some(v=>v!=='matched'&&v!=='mismatch'))
+      return refuse('inconsistent','多次读取返回了不一致的文件身份，请确认文件稳定后重试。',name)
+    const start=journal.file.evidence.length
+    try {
+      await this.configure(s,[dirname(checked),...s.roots],signal,'加入已核验 PDB 的父目录',matches.map(x=>x.target.id))
+    }catch(error){
+      const rollback=journal.file.evidence.slice(start).find(e=>e.target===s.id&&e.op==='symbol-rollback')
+      if(rollback)return receipt(rollback)
+      throw error
     }
-    await this.configure(s,[dirname(checked),...s.roots],signal,'加入所选 PDB 的父目录',ids)
+    return this.loadedPdb(s,checked,attempts,start)
+  }
+  // 文件身份通过只允许进入重载阶段。实际命中必须由本次重载的引擎路径和独立核实的身份共同支持。
+  private loadedPdb(s:Sample,checked:string,attempts:PdbCheck[],start:number) {
+    const journal=this.collector.journal
+    const loaded=new Map(s.modules.map(m=>[m.id,m]))
+    const reloads=new Set(journal.file.evidence.slice(start).filter(e=>e.target===s.id&&e.epoch===s.epoch&&
+      e.source==='dbgeng'&&e.op==='reload'&&(e.coverage==='complete'||e.coverage==='partial')).map(e=>e.id))
+    const checks=attempts.map(({target,entry})=>{
+      const refs={moduleId:target.id,verifyRef:entry.id}
+      if(entry.coverage!=='complete')return {...refs,status:'rejected'}
+      const m=loaded.get(target.id), reloadRef=s.moduleRefs[target.id]
+      const guid=canonicalGuid(target.pdbGuid)
+      const matched=reloadRef&&reloads.has(reloadRef)&&m&&knownPdb(m)&&m.symbolState==='matched'&&
+        sameName(m.pdbName,target.pdbName)&&canonicalGuid(m.pdbGuid)===guid&&m.pdbAge===target.pdbAge&&
+        canonicalGuid(m.actualPdbGuid??'')===guid&&m.actualPdbAge===target.pdbAge
+      const status=!matched||!m.pdbPath?'unconfirmed':sameName(normalize(m.pdbPath),checked)?'selected':'other'
+      return {...refs,reloadRef,status,pdbPath:m?.pdbPath}
+    })
+    const used=checks.filter(x=>x.status==='selected').length
+    const detail=['文件通过核验，父目录已纳入本样本的搜索范围。',
+      used?used+' 个模块已加载所选 PDB。':'',
+      checks.some(x=>x.status==='rejected')?'另有同名目标的身份不匹配。':'',
+      checks.some(x=>x.status==='other')?'有模块实际使用了其他路径下的匹配 PDB。':'',
+      checks.some(x=>x.status==='unconfirmed')?'未确认所选文件对相关模块生效，请核对同构建映像、DIA 和重载记录。':''].join('')
+    return receipt(journal.add(s.id,{op:'pdb-selection',title:'核对所选 PDB 的实际加载结果',source:'symbols',
+      coverage:used===checks.length?'complete':'partial',detail},{selected:checked,checks}),used>0)
   }
   async public(s:Sample,signal:AbortSignal) {
     this.validate(s)

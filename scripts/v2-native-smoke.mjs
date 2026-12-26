@@ -311,6 +311,17 @@ test('结束、硬取消和重新打开不复用旧句柄', async () => {
   assert.equal(success(session(data, open, fault)[1]).moduleId, 'm1') // EOF
 })
 
+test('原件没有 CodeView 且未提供同构建映像，重载也不得报为已知目标查找未命中', () => {
+  const [, page, requested] = session(fixtureDump(), open, { ...modules, moduleId: 'm1' }, driver, close)
+  const initial = success(page).modules[0]
+  assert.equal(initial.attempted, false)
+  const m = success(requested).module
+  assert.equal(m.attempted, true)
+  assert.equal(m.pdbGuid, undefined)
+  assert.equal(m.symbolState, 'no_identity')
+  assert.match(m.reason, /CodeView/)
+})
+
 test('自有 PE/PDB 的未命中、错误身份、符号重载、导出、类型及字段', () => {
   const sample = buildExample(workspace)
   const wrong = buildExample(workspace, 2)
