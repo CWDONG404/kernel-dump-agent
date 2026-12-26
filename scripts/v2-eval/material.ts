@@ -140,6 +140,7 @@ export async function versions(native: boolean) {
     ...['material', 'design', 'observation', 'experiment', 'service', 'review'].map((n) => 'scripts/v2-eval/' + n + '.ts'),
     ...[
       'agent',
+      'model-facts',
       'bridge',
       'collector',
       'reload-dependencies',

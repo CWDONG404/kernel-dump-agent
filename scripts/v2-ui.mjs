@@ -35,7 +35,7 @@ function output(name) {
   return path
 }
 const root = createDesktopRun('ui')
-const mock = await createDesktopModel()
+const mock = await createDesktopModel({ contradict: true })
 const native = fixtureDump()
 const trials = [
   ['合成 · 线程异常.dmp', native],
@@ -728,6 +728,17 @@ async function check(d, scale) {
   assert.equal(investigation.file.turns[0].actions, 2)
   assert(mock.requests.every((x) => !x.body.includes('本行不应上传') && !x.body.includes('AsterFlt')))
   await page.locator('.model-note').waitFor()
+  const discrepancy = test('claim-review')
+  assert.match(await discrepancy.innerText(), /可能不符 · 模型未引/)
+  assert.deepEqual(
+    investigation.file.turns[0].modelChecks.map((row) => [row.sample, row.cited, row.mismatch]),
+    [
+      ['B', true, false],
+      ['C', false, true]
+    ]
+  )
+  assert(investigation.file.turns[0].localRefs.includes(investigation.file.samples[2].waits.ref))
+  await discrepancy.evaluate((el) => el.scrollIntoView({ block: 'center' }))
   await screen('model-result')
   await page.getByLabel('提问范围').selectOption('AC')
   await page.getByLabel('调查问题').fill('换成另外一对，会超出上次授权吗？')
@@ -902,7 +913,10 @@ async function check(d, scale) {
   ]) {
     await idleToast()
     await page.getByLabel('合成实读场景').selectOption(scenario)
-    if (peer === 'B') await screen('peer-launch')
+    if (peer === 'B') {
+      await test('start-lab').scrollIntoViewIfNeeded()
+      await screen('peer-launch')
+    }
     await test('start-lab').click()
     const initial = await d.waitForState((s) => s.file?.lab === scenario && !s.task)
     assert.equal(initial.file.samples.length, 3)

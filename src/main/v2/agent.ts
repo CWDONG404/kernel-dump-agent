@@ -9,6 +9,7 @@ import { ModelGatewayError, type ModelGateway } from './models'
 import { decodePlan, preparePlan } from './planning'
 import { goals, hypotheses, inScope, intent, interpret, nextLocal, type Option } from './reasoning'
 import { revise } from './judgment'
+import { checkModelFacts } from './model-facts'
 
 export const limits=Object.freeze({actions:8,calls:3,elapsedMs:90_000,bytes:72_000,outputTokens:3000,inputTokens:24000})
 export interface InvestigationInput {
@@ -93,6 +94,7 @@ export class Investigator {
       if(result.source!=='existing') {
         turn.modelNote=undefined
         turn.modelRefs=undefined
+        turn.modelChecks=undefined
         revise(file,result.sample+' · '+result.title)
         turn.hypotheses=hypotheses(file,ask.scope,ask.goal,turn.startVersion)
         journal.save()
@@ -231,6 +233,7 @@ export class Investigator {
         turn.plan!.push(output.hypothesis)
         turn.modelNote=output.interpretation
         turn.modelRefs=unique(output.refs)
+        turn.modelChecks=checkModelFacts(file,turn,plan.refs)
         step({sample:turn.scope,title:'模型提出待核实的解释',purpose:output.hypothesis,outcome:output.test,source:'model',refs:output.refs,ms:reply.receipt.durationMs})
         if(!items.length){turn.stop='模型停止补查，当前解释保留为待复核意见';return}
         let added=0
@@ -254,6 +257,7 @@ export class Investigator {
     }
     const result=interpret(file,turn)
     turn.answer=result.answer
+    turn.localRefs=result.refs
     turn.refs=unique([...result.refs,...(turn.modelRefs??[])])
     turn.endVersion=current(file)!.version
     turn.elapsedMs=Date.now()-t

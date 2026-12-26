@@ -46,6 +46,9 @@ function Transcript({ turn, working = false }: { turn: Turn; working?: boolean }
   const old = !!judgment && turn.endVersion < judgment.version
   const newSteps = turn.steps.filter((s) => s.source === 'new' || s.source === 'replay')
   const historical = turn.steps.filter((s) => s.source === 'existing')
+  const contested = turn.modelChecks?.some((c) => c.mismatch)
+  const missing = turn.modelChecks?.some((c) => !c.cited)
+  const local = turn.localRefs ?? (turn.modelNote ? [] : turn.refs)
   return (
     <div className="turn" data-testid={working ? 'working-turn' : 'completed-turn'}>
       <div className="author-line">
@@ -121,13 +124,39 @@ function Transcript({ turn, working = false }: { turn: Turn; working?: boolean }
             </button>
           )}
           <div className="answer">{turn.answer}</div>
-          <Refs ids={turn.refs} limit={5} />
+          <Refs ids={local} limit={5} />
           {turn.modelNote && (
             <div className="model-note">
-              <span>模型意见 · 需复核</span>
-              <small>复测与符号重载历史由本机核对，模型只看到授权内容。</small>
+              <span>模型意见 · {contested ? '与记录可能冲突' : '需复核'}</span>
+              <small>模型只看到授权内容。引证可定位，语义仍需核对。</small>
+              {turn.modelChecks?.length ? (
+                <div className={cn('claim-review', contested && 'disputed')} data-testid="claim-review">
+                  <strong>
+                    {contested ? '请先复核标记的陈述' : missing ? '部分现场记录未被引用' : '核对本轮现场记录'}
+                  </strong>
+                  {turn.modelChecks.map((c) => (
+                    <div key={c.sample + c.ref} className={cn('claim-row', c.mismatch && 'disputed')}>
+                      <div>
+                        <b>{c.sample}</b> {c.observation}
+                      </div>
+                      <div className="inline">
+                        <small>
+                          {c.mismatch ? '可能不符 · ' : ''}
+                          {c.cited ? '模型已引' : '模型未引'}
+                        </small>
+                        <Refs ids={[c.ref]} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
               <p>{turn.modelNote}</p>
               <Refs ids={turn.modelRefs ?? []} />
+              {!turn.localRefs && (
+                <div>
+                  <small>旧记录合并引用</small> <Refs ids={turn.refs} />
+                </div>
+              )}
             </div>
           )}
           {turn.hypotheses.length > 0 && (

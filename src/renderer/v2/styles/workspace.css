@@ -874,6 +874,52 @@ p.fine-print {
     padding: 9px;
   }
 }
+.claim-review {
+  margin: 10px 0 8px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+}
+.claim-review > strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--text);
+  font-weight: 600;
+}
+.claim-review.disputed {
+  border-color: color-mix(in srgb, var(--amber) 46%, var(--line));
+}
+.claim-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: 8px;
+  row-gap: 0;
+  border-top: 1px solid var(--line);
+  padding: 6px 0 2px;
+  color: var(--muted);
+}
+.claim-row b {
+  color: var(--text);
+  font-family: var(--mono);
+  padding-right: 3px;
+}
+.claim-row .inline {
+  margin-left: auto;
+}
+.claim-row .refs {
+  margin: 0;
+}
+.claim-row small {
+  font-size: 11.5px;
+}
+.claim-review.disputed > strong,
+.claim-row.disputed small {
+  color: var(--amber);
+}
 .position-proof {
   display: grid;
   gap: 7px;

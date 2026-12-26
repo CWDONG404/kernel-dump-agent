@@ -191,6 +191,13 @@ export interface Step {
   ms:number
   action?:Action
 }
+export interface ModelCheck {
+  sample:Target
+  ref:string
+  observation:string
+  cited:boolean
+  mismatch:boolean
+}
 export interface Turn {
   id:string
   at:string
@@ -211,6 +218,8 @@ export interface Turn {
   elapsedMs:number
   modelNote?:string
   modelRefs?:string[]
+  localRefs?:string[]
+  modelChecks?:ModelCheck[]
   plan?:string[]
   bytes?:number
 }

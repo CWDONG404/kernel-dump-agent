@@ -192,7 +192,7 @@ export async function launchDesktop(root, { archive = process.argv.includes('--a
 }
 
 // 此服务仅回答本次进程生成的随机凭据；没有上游、模型、付费请求或通用代理。
-export async function createDesktopModel() {
+export async function createDesktopModel({contradict=false}={}) {
   const key = randomUUID()
   const probes = [], requests = [], failures = []
   let pending, unavailable = false
@@ -232,6 +232,10 @@ export async function createDesktopModel() {
           select: choice && (replay || !sample.threads) ? [choice.id] : [],
           refs: replay && checked.length ? checked.map(s => s.queue.ref) : [sample.threads?.ref ?? sample.ref],
           interpretation: '本机模拟模型仅检查证据覆盖，现有记录仍需进一步核对。'
+        }
+        if (contradict && replay && checked.length===2 && !choice) {
+          value.refs=[checked[0].queue.ref]
+          value.interpretation='反例测试。C 请求仍在发送前队列，支持和 B 合查。'
         }
       }
       const message = { role: 'assistant' }
