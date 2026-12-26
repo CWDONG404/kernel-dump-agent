@@ -388,6 +388,7 @@ function Workbench() {
   const [fault, fail] = useState('')
   const [page, setPage] = useState<Page>('overview')
   const [scope, select] = useState<Scope>('all')
+  const [pairKey, setPair] = useState('')
   const [symbolTarget, pickSymbol] = useState<Scope>('A')
   const [popup, open] = useState<DialogSpec>()
   const [ids, raw] = useState<string>()
@@ -412,7 +413,8 @@ function Workbench() {
     setDropFiles(undefined)
   }
   const modal: UI['modal'] = (name, value, target) => open({ name, value, target })
-  const go: UI['go'] = (p, s) => {
+  const go: UI['go'] = (p, s, pair) => {
+    if (pair) setPair(pair)
     if (page !== p) {
       setPage(p)
       if (p === 'graph') dock(false)
@@ -461,6 +463,7 @@ function Workbench() {
       const id = s.file?.id,
         count = s.file?.samples.length ?? 0
       if (id !== last.current.id) {
+        setPair('')
         close()
         raw(undefined)
         setPrompt(undefined)
@@ -537,6 +540,8 @@ function Workbench() {
     'A'
   const ui: UI = {
     state,
+    pairKey,
+    setPair,
     scope,
     target,
     page,

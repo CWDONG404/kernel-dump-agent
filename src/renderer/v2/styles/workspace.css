@@ -838,6 +838,24 @@ p.fine-print {
     padding: 9px;
   }
 }
+.trial-per-target {
+  font-size: 12px;
+  color: var(--muted);
+  gap: 6px;
+}
+.identity-match {
+  display: grid;
+  gap: 8px;
+  margin-block: 14px;
+  background: var(--bg);
+  padding: 12px 14px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+.identity-match code {
+  overflow-wrap: anywhere;
+  font-variant-ligatures: none;
+}
 @container work (max-width:690px) {
   .page-header .pick-code {
     display: none;

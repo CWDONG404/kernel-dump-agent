@@ -409,18 +409,19 @@ function Manual({ initial }: { initial?: Target }) {
     </Surface>
   )
 }
-function Trial() {
+function Trial({ initial }: { initial?: Target }) {
   const { file, scope, send, close, busy } = useCase()
-  const [values, set] = useState<TrialInput>({
-    target: scope,
+  const [values, set] = useState<Omit<TrialInput, 'outcome'> & { outcome: TrialInput['outcome'] | '' }>({
+    target: initial ?? scope,
     scene: '',
     build: '',
     note: '',
     runs: 1,
-    outcome: 'pass'
+    outcome: ''
   })
   const submit = async () => {
-    if ((await send({ op: 'trial', entry: values })).ok) close()
+    if (!values.outcome) return
+    if ((await send({ op: 'trial', entry: { ...values, outcome: values.outcome } })).ok) close()
   }
   return (
     <Surface
@@ -434,6 +435,7 @@ function Trial() {
           <Button
             disabled={
               busy ||
+              !values.outcome ||
               !values.build.trim() ||
               !values.scene.trim() ||
               !Number.isInteger(values.runs) ||
@@ -481,8 +483,9 @@ function Trial() {
           <Field label="本组结果">
             <select
               value={values.outcome}
-              onChange={(e) => set({ ...values, outcome: e.target.value as TrialInput['outcome'] })}
+              onChange={(e) => set({ ...values, outcome: e.target.value as typeof values.outcome })}
             >
+              <option value="" disabled>请选择实际结果</option>
               <option value="pass">到达目标，未复现</option>
               <option value="crash">复现蓝屏</option>
               <option value="notReached">没有触发目标路径</option>
@@ -833,7 +836,7 @@ export function Dialog({
   if (name === 'tool') return <ToolView moduleId={value} target={target} />
   if (name === 'module') return <ModuleView id={value} target={target} />
   if (name === 'manual') return <Manual initial={target} />
-  if (name === 'trial') return <Trial />
+  if (name === 'trial') return <Trial initial={target} />
   if (name === 'report') return <Report />
   return null
 }

@@ -248,8 +248,17 @@ async function check(d, scale) {
   await page.locator('mark').waitFor()
   await screen('evidence')
   await close()
-  await nav('compare')
+  await btn('对比样本 A / C').click()
+  assert.equal(await page.locator('.pair-picker .selected').innerText(), 'A / C')
+  await page.locator('.pair-picker').getByText('B / C').click()
+  assert.equal(await page.locator('.pair-picker .selected').innerText(), 'B / C')
   await screen('compare')
+  for (const id of ['C', 'B']) {
+    await btn('记录 ' + id).click()
+    assert.equal(await page.getByLabel('关联范围').inputValue(), id)
+    assert.equal(await page.getByLabel('本组结果').inputValue(), '')
+    await close()
+  }
   await page.getByLabel('仅显示差异').check()
   await page.locator('.matrix tbody tr.different').first().waitFor()
   assert.equal(await page.locator('tbody tr:not(.different)').count(), 0)
@@ -292,12 +301,18 @@ async function check(d, scale) {
   await page.getByLabel('场景与触发条件').fill('合成练习的唤醒观察')
   await page.getByLabel('相同结果的次数').fill('12')
   await page.getByLabel('控制变量与备注').fill('仅用于验收 <sample> & 合成备注')
+  assert.equal(await btn('保存复测').isDisabled(), true)
+  await page.getByLabel('本组结果').selectOption('pass')
   await screen('trial')
   await btn('保存复测').click()
   await d.waitForState((s) => s.file?.experiments.length === 1 && !s.task)
   await idleToast()
   await nav('versions')
+  assert.match(await page.locator('.version-row').first().innerText(), /到达目标未复现 12 次/)
   await screen('versions')
+  await btn('对比样本 A / B').first().click()
+  assert.equal(await page.locator('.pair-picker .selected').innerText(), 'A / B')
+  await nav('versions')
   await page.getByTitle('重命名案件').click()
   await page.getByLabel('案件名称').fill('已复查的待机调查')
   await btn('保存').click()
@@ -382,7 +397,13 @@ async function check(d, scale) {
   const three = await d.waitForState((s) => s.file.samples.length === 3 && !s.task)
   assert.equal(three.file.judgments.at(-1).pairs.find((p) => p.left === 'A' && p.right === 'C').kind, 'duplicate')
   await nav('compare')
+  assert.deepEqual(await test('pair-identities').locator('code').allTextContents(), [
+    trials[0].hash,
+    trials[2].hash
+  ])
   await screen('native-comparison')
+  await btn('切换到非重复样本').click()
+  assert.notEqual(await page.locator('.pair-picker .selected').innerText(), 'A / C')
   await nav('overview')
   await test('select-B').click()
   await nav('symbols')
@@ -671,7 +692,10 @@ try {
             .catch(() => null)
         )
       }
-      await d.page.screenshot({ path: output('failure.png') }).catch(() => {})
+      const failure = resolve('.tmp', 'ui-' + directory + '-' + Date.now() + '-failure.png')
+      console.error('本次失败诊断', failure)
+      const image = await d.page.screenshot().catch(() => null)
+      if (image) writeFileSync(failure, image, { flag: 'wx' })
       throw error
     } finally {
       await d.close()

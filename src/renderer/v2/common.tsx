@@ -63,7 +63,9 @@ export type Tone = 'ok' | 'info' | 'attention' | 'bad' | 'neutral' | 'purple'
 export interface UI {
   state: Snapshot
   page: Page
-  go: (page: Page, scope?: Scope) => void
+  pairKey: string
+  setPair: (key: string) => void
+  go: (page: Page, scope?: Scope, pair?: string) => void
   scope: Scope
   target: Target
   select: (scope: Scope) => void

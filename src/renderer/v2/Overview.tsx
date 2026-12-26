@@ -100,6 +100,20 @@ function PairTitle({ p }: { p: Pair }) {
     </span>
   )
 }
+function TrialLinks({ pair }: { pair: Pair }) {
+  const { busy, modal } = useCase()
+  return (
+    <div className="inline wrap trial-per-target">
+      <FlaskConical size={14} />
+      <span>分组复测</span>
+      {[pair.left, pair.right].map((id) => (
+        <Button key={id} size="sm" disabled={busy} kind="soft" onClick={() => modal('trial', undefined, id)}>
+          记录 {id}
+        </Button>
+      ))}
+    </div>
+  )
+}
 function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
   const { file, judgment, go, question, busy } = useCase()
   const title = {
@@ -144,8 +158,10 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
           查看证据图谱
         </Button>
         {pair.kind === 'separate' ? (
-          <Button size="sm" icon={FlaskConical} onClick={() => go('lab')}>
-            记录分组复测
+          <TrialLinks pair={pair} />
+        ) : pair.kind === 'duplicate' ? (
+          <Button size="sm" icon={GitCompareArrows} onClick={() => go('compare', 'all', pair.left + pair.right)}>
+            核对两份指纹
           </Button>
         ) : (
           <Button
@@ -154,7 +170,7 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
             disabled={busy}
             onClick={() => question('请寻找能推翻这几次蓝屏属于同一缺陷的证据', 'all')}
           >
-            寻找反例
+            {file.samples.length > 2 ? '全案寻找反例' : '寻找反例'}
           </Button>
         )}
         <div className="grow" />
@@ -163,7 +179,7 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
     </div>
   )
 }
-function PairRows({ pairs }: { pairs: Pair[] }) {
+function PairRows({ pairs, historical = false }: { pairs: Pair[]; historical?: boolean }) {
   const { go, file } = useCase()
   return (
     <div className="pair-rows">
@@ -171,7 +187,12 @@ function PairRows({ pairs }: { pairs: Pair[] }) {
         .sort((a, b) => priority[a.kind] - priority[b.kind])
         .map((p) => (
           <div className="pair-row" key={p.left + p.right}>
-            <button className="link" title="查看样本对比" onClick={() => go('compare', 'all')}>
+            <button
+              className="link"
+              title={historical ? '打开这两个样本的当前对比' : '查看样本对比'}
+              aria-label={'对比样本 ' + p.left + ' / ' + p.right}
+              onClick={() => go('compare', 'all', p.left + p.right)}
+            >
               <PairTitle p={p} />
             </button>
             <div>
@@ -656,9 +677,8 @@ export function Overview() {
   )
 }
 export function Compare() {
-  const { file, go, judgment, send, busy, question } = useCase()
+  const { file, go, judgment, send, busy, question, pairKey, setPair } = useCase()
   const [diff, setDiff] = useState(false)
-  const [pairKey, setPair] = useState('')
   if (file.samples.length < 2 || !judgment?.pairs.length)
     return (
       <Empty
@@ -731,6 +751,7 @@ export function Compare() {
           {pairs.map((p) => (
             <button
               key={p.left + p.right}
+              aria-pressed={p === currentPair}
               className={p === currentPair ? 'selected' : ''}
               onClick={() => setPair(p.left + p.right)}
             >
@@ -750,7 +771,12 @@ export function Compare() {
           ))}
         </div>
         <div className="grow" />
-        <Button kind="ghost" size="sm" icon={Network} onClick={() => go('graph', 'all')}>
+        <Button
+          kind="ghost"
+          size="sm"
+          icon={Network}
+          onClick={() => go('graph', 'all', currentPair.left + currentPair.right)}
+        >
           跨样本图谱
         </Button>
       </div>
@@ -760,6 +786,18 @@ export function Compare() {
           <PairBadge kind={currentPair.kind} />
         </div>
         <p className="lead">{currentPair.reason}</p>
+        {currentPair.kind === 'duplicate' && (
+          <div className="identity-match" data-testid="pair-identities">
+            <div>SHA-256 · 仅计为一次独立崩溃</div>
+            {pairSamples.map((s) => (
+              <div className="inline" key={s.id}>
+                <Badge id={s.id} />
+                <code>{s.file.sha256}</code>
+                <Refs ids={[s.actions.hash]} />
+              </div>
+            ))}
+          </div>
+        )}
         <div className="comparison-facts">
           {anyHandoff && (
             <div>
@@ -792,9 +830,21 @@ export function Compare() {
           <Refs ids={focusRefs(currentPair, file.evidence)} limit={6} />
           <div className="grow" />
           {currentPair.kind === 'separate' ? (
-            <Button size="sm" kind="soft" icon={FlaskConical} onClick={() => go('lab')}>
-              记录分组复测
-            </Button>
+            <TrialLinks pair={currentPair} />
+          ) : currentPair.kind === 'duplicate' ? (
+            pairs.some((p) => p.kind !== 'duplicate') && (
+              <Button
+                size="sm"
+                kind="soft"
+                icon={GitCompareArrows}
+                onClick={() => {
+                  const other = pairs.find((p) => p.kind !== 'duplicate')!
+                  setPair(other.left + other.right)
+                }}
+              >
+                切换到非重复样本
+              </Button>
+            )
           ) : (
             <Button
               size="sm"
@@ -803,7 +853,7 @@ export function Compare() {
               disabled={busy}
               onClick={() => question('请尝试推翻这几次蓝屏属于同一问题的判断', 'all')}
             >
-              跨样本反证
+              {file.samples.length > 2 ? '全案反证' : '跨样本反证'}
             </Button>
           )}
         </div>
@@ -896,7 +946,12 @@ export function Versions() {
             </ul>
             <details open={i === 0}>
               <summary>查看当时的结论与引用</summary>
-              {j.pairs.length > 0 && <PairRows pairs={j.pairs} />}
+              {j.pairs.length > 0 && (
+                <>
+                  {!!i && <p className="fine-print">下列判断保留当时的版本。点选样本对可核对当前结果。</p>}
+                  <PairRows pairs={j.pairs} historical={!!i} />
+                </>
+              )}
               {j.findings.map((f) => (
                 <div key={f.target} className="version-finding">
                   <span>
