@@ -4,6 +4,38 @@ import { fresh, practice } from '../scripts/v2-harness'
 import { Investigator } from '../src/main/v2/agent'
 import { buildGraph, type EvidenceGraph } from '../src/shared/v2/graph'
 import { H, W, layoutGraph } from '../src/shared/v2/layout'
+import { detailFrame } from '../src/shared/v2/viewport'
+
+test('窄窗口选择冲突时，同一布局同时保留两份样本、冲突和连线，过宽邻域优先保留选中节点', async () => {
+  const { file, collector } = await practice()
+  await new Investigator(collector).ask(
+    { goal: '寻找反例', method: 'local', scope: 'all', strategy: 'D3' },
+    fresh()
+  )
+  const graph = buildGraph(file, 'all', 'focus')
+  const view = layoutGraph(graph.nodes, graph.edges)
+  const target = 'graph-all-pair-B-C'
+  const size = { w: 835, h: 306 }
+  const frame = detailFrame(view, target, size)!
+  assert(frame.z >= 0.88)
+  const edges = view.paths.filter((p) => p.to === target)
+  assert.equal(edges.length, 2)
+  const assertInside = (id: string, cam: typeof frame, box: typeof size) => {
+    const n = view.map.get(id)!
+    assert(n.x * cam.z + cam.x >= 0 && n.y * cam.z + cam.y >= 0, id)
+    assert((n.x + W) * cam.z + cam.x <= box.w && (n.y + H) * cam.z + cam.y <= box.h - 48, id)
+  }
+  for (const id of [target, ...edges.map((p) => p.from)]) assertInside(id, frame, size)
+  for (const path of edges)
+    for (const p of path.points) {
+      assert(p.x * frame.z + frame.x >= 0 && p.x * frame.z + frame.x <= size.w)
+      assert(p.y * frame.z + frame.y >= 0 && p.y * frame.z + frame.y <= size.h - 43)
+    }
+  const tight = { w: 372, h: 226 }
+  for (const n of view.placed) assertInside(n.id, detailFrame(view, n.id, tight)!, tight)
+  for (const path of view.paths) assertInside(path.to, detailFrame(view, path.id, tight)!, tight)
+  assert.equal(detailFrame(view, 'missing', size), undefined)
+})
 
 function geometry({ nodes, edges }: EvidenceGraph) {
   const view = layoutGraph(nodes, edges)

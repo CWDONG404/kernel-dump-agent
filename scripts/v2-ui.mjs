@@ -159,9 +159,44 @@ async function check(d, scale) {
       await btn('突出最近补查').click()
     }
     const choice = graph.locator('[data-node].level-conflict').first()
+    const startingZoom = parseInt(await page.getByTitle('原始大小').innerText())
     await choice.click()
     await page.locator('.inspect-data .refs').waitFor()
     await screen('graph-selected' + suffix)
+    if (suffix) {
+      assert(startingZoom < 78)
+      assert(parseInt(await page.getByTitle('原始大小').innerText()) >= 88)
+      const focused = graph.locator('[data-node]:not(.dim)')
+      assert.equal(await focused.count(), 3)
+      assert(
+        await focused.evaluateAll((nodes) =>
+          nodes.every((node) => {
+            const view = node.closest('.canvas').getBoundingClientRect(),
+              box = node.getBoundingClientRect()
+            return (
+              box.top >= view.top &&
+              box.bottom < view.bottom - 40 &&
+              box.left >= view.left &&
+              box.right <= view.right
+            )
+          })
+        )
+      )
+      await btn('返回全览').click()
+      await page.locator('.inspect-guide').waitFor()
+      await page.waitForFunction(
+        (z) => parseInt(document.querySelector('[title="原始大小"]').innerText) === z,
+        startingZoom
+      )
+      await choice.click()
+      await btn('返回全览').waitFor()
+      await btn('缩小').click()
+      assert.equal(await btn('返回全览').count(), 0)
+      const manual = await page.getByTitle('原始大小').innerText()
+      await btn('取消选择').click()
+      await choice.click()
+      assert.equal(await page.getByTitle('原始大小').innerText(), manual)
+    }
     await btn('聚焦关联').click()
     assert((await graph.locator('[data-node]').count()) < 10)
     await page.locator('.inspection button.ref').first().click()

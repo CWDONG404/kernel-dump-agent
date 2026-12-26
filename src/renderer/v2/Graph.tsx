@@ -32,6 +32,7 @@ import {
 } from 'lucide-react'
 import { buildGraph, type GraphNode, type NodeKind, type GraphLevel } from '../../shared/v2/graph'
 import { layoutGraph, W, H, type Scene, type Placed, type Position } from '../../shared/v2/layout'
+import { detailFrame } from '../../shared/v2/viewport'
 import { Button, cn, Empty, Hint, Refs, useCase, type Tone } from './common'
 
 const types: Record<NodeKind, [string, LucideIcon, string]> = {
@@ -128,6 +129,7 @@ export function Graph() {
   const [labels, setLabels] = useState(true)
   const [latest, setLatest] = useState(false)
   const [overview, setOverview] = useState(false)
+  const [framed, setFramed] = useState(false)
   const [focus, setFocus] = useState<string>()
   const [hover, setHover] = useState<string>()
   const [filter, setFilter] = useState('')
@@ -151,7 +153,7 @@ export function Graph() {
   const { placed: visible, paths: edges } = view
   const selected = view.map.get(selection ?? '')
   const selectedEdge = edges.find((e) => e.id === selection)
-  const active = hover ?? selection
+  const active = framed ? selection : (hover ?? selection)
   const activeEdge = edges.find((e) => e.id === active)
   const highlight = activeEdge ? new Set([activeEdge.from, activeEdge.to]) : active ? related(active) : null
   const recent = new Set(
@@ -170,13 +172,22 @@ export function Graph() {
       if (!size.w || !size.h) return
       const wide = Math.min(1.16, size.w / view.width)
       const all = Math.max(0.08, Math.min(wide, (size.h - 46) / view.height))
+      const frame =
+        !whole && !focus && mode === 'focus' && selection && all < 0.78
+          ? detailFrame(view, selection, size)
+          : undefined
+      setFramed(!!frame)
+      if (frame) {
+        setCamera(frame)
+        return
+      }
       const detailed = !whole && mode === 'detail' && !focus
       const z = detailed ? Math.max(0.84, wide) : all
       const x = Math.max(0, (size.w - view.width * z) / 2)
       const y = Math.max(0, (size.h - 40 - view.height * z) / 2)
       setCamera({ x, y, z })
     },
-    [size.h, size.w, view.height, view.width, mode, focus]
+    [size, view, mode, focus, selection]
   )
   useEffect(() => {
     setSelection(undefined)
@@ -209,11 +220,13 @@ export function Graph() {
     camera.y + view.height * camera.z > size.h + 2
   function pan(c: Camera) {
     manual.current = true
+    setFramed(false)
     setCamera(c)
   }
   const zoom = useCallback(
     (factor: number, x = size.w / 2, y = size.h / 2) => {
       manual.current = true
+      setFramed(false)
       setCamera((c) => {
         const z = Math.max(0.13, Math.min(2.1, c.z * factor))
         return { z, x: x - ((x - c.x) * z) / c.z, y: y - ((y - c.y) * z) / c.z }
@@ -228,6 +241,7 @@ export function Graph() {
       e.preventDefault()
       const r = el.getBoundingClientRect()
       manual.current = true
+      setFramed(false)
       if (e.shiftKey || Math.abs(e.deltaX) > 4) setCamera((c) => ({ ...c, x: c.x - (e.deltaX || e.deltaY) }))
       else zoom(Math.exp(-e.deltaY * 0.0015), e.clientX - r.left, e.clientY - r.top)
     }
@@ -506,7 +520,7 @@ export function Graph() {
           </Button>
         )}
         {activeEdge && <div className="edge-caption">{activeEdge.label}</div>}
-        {clipped && !focus && size.h > 195 && (
+        {clipped && !focus && !framed && size.h > 195 && (
           <Navigator scene={view} size={size} camera={camera} selection={selection} pan={pan} />
         )}
         {mode === 'detail' && view.bands.length > 1 && !focus && (
@@ -556,6 +570,21 @@ export function Graph() {
               <Hint tone={levels[info.level][1]}>{levels[info.level][0]}</Hint>
               <b>{selected?.title ?? selectedEdge?.label}</b>
               <div className="grow" />
+              {framed && (
+                <Button
+                  size="sm"
+                  kind="soft"
+                  icon={RotateCcw}
+                  onClick={() => {
+                    manual.current = false
+                    setSelection(undefined)
+                    setHover(undefined)
+                    setOverview(false)
+                  }}
+                >
+                  返回全览
+                </Button>
+              )}
               {pair && (
                 <Button
                   size="sm"
