@@ -4,7 +4,8 @@ import {
 } from '../../shared/v2/case'
 import { actionKey } from './collector'
 import { activeSite, compareHandoff, compareTargets, handoff } from '../../shared/v2/handoff'
-import { accessModule, canFaultDetails, canPowerDetails, linkedThread, powerThreadVerified, threadLabel } from '../../shared/v2/operation'
+import { failedPageAttempt, ioLimit, pageCheck, pageFailure } from '../../shared/v2/inpage'
+import { accessModule, isInPage, canFaultDetails, canPowerDetails, linkedThread, powerThreadVerified, threadLabel } from '../../shared/v2/operation'
 import { compareFaultSites,exceptionFamily,folded,isSystemPath,moduleKey,otherThreadHit,resolveModule,subtype } from './judgment'
 import { driverQuestion, localFocus, namedReview, nextNamed } from './named'
 import { findPeer, peerQuestion } from './access-peer'
@@ -28,7 +29,7 @@ export function intent(text:string):Goal {
     [/合并|共同|同一|相同|重复|相似|对比|比较|差异|关联|异同|几次|两次|合查|分查|compare|same|different|duplicate/i,'compare'],
     [/交接|复现|还缺|提交|缺陷单|研发|下一轮|复测方案|工单|报告|handoff/i,'handoff'],
     [/其他驱动|别的驱动|还有谁|哪些模块|上下游|哪些驱动|参与|other driver/i,'participants'],
-    [/继续|补查|深挖|深入|调查|再查|检查|队列|交接记录|电源目标|目标状态|完成回调|访问目标|目标地址|investigate|dig|deeper|follow.up|power state|completion routine|access target/i,'deeper'],
+    [/继续|补查|深挖|深入|调查|再查|检查|队列|交接记录|电源目标|目标状态|完成回调|访问目标|目标地址|调入|分页|下层状态|I\/O\s*(?:状态|错误)|in[ -]?page|investigate|dig|deeper|follow.up|power state|completion routine|access target/i,'deeper'],
     [/为什么|怎么|哪|嫌疑|分析|原因|结论|依据|解释|什么|why|what|explain/i,'explain']
   ]
   return patterns.find(([pat])=>pat.test(text))?.[1]??'other'
@@ -69,7 +70,7 @@ export function prioritize(file:CaseFile,scope:AskScope,goal:Goal) {
 export interface Option {action:Action; purpose:string; group:'交接'|'操作'|'线程'|'路径'|'类型'|'版本'}
 function targetQuestion(goal:Goal,query:string) {
   return ['deeper','compare','explain','other'].includes(goal)&&
-    /访问(?:的)?(?:目标|地址)|被访问(?:的)?地址|access (?:target|address)/i.test(query)&&
+    /访问(?:的)?(?:目标|地址)|被访问(?:的)?地址|access (?:target|address)|调入|分页失败|下层状态|I\/O\s*(?:状态|错误)|in[ -]?page/i.test(query)&&
     !/反证|反例|推翻|排除|受害|并发|继续(?:深挖|调查|追查)|根因|来源|上游|其他驱动|还有谁|[.](?:sys|dll|exe)\b/i.test(query)
 }
 export function options(file:CaseFile,scope:AskScope,query:string,includeQuestion=true):Option[]{
@@ -89,8 +90,8 @@ export function options(file:CaseFile,scope:AskScope,query:string,includeQuestio
     }
     if(!file.replay&&canPowerDetails(s)&&!s.power?.value.detailed)
       add('操作',{op:'powerDetails'},subtype(s)===3?'区分当前层请求的目标状态，核对完成回调及关联线程':'核对 PnP 持锁线程当时的调度状态与等待原因码')
-    if(!file.replay&&canFaultDetails(s)&&!s.fault?.value.detailed)
-      add('操作',{op:'faultDetails'},'核对访问目标的地址类别、映像范围与转储可读性，和故障指令分别记录')
+    if(!file.replay&&canFaultDetails(s)&&!s.fault?.value.detailed&&!failedPageAttempt(file,s))
+      add('操作',{op:'faultDetails'},isInPage(s)?'核对异常记录第三个参数中的下层 I/O 状态，区分超时、设备错误与资源不足':'核对访问目标的地址类别、映像范围与转储可读性，和故障指令分别记录')
     if(!s.threads)add('线程',{op:'threads'},'检查是否保留可补查的请求相关线程')
     else if(s.threads.value.nextOffset!==null)add('线程',{op:'threads',offset:s.threads.value.nextOffset},'读取尚未覆盖的线程，避免把第一页当作完整清单')
     // 先排除已覆盖或已失败的动作，再截取候选窗口。否则前 12 个缺页线程会永久遮住后续线程。
@@ -139,7 +140,10 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
     const choice=candidates.find(o=>o.action.op==='faultDetails'&&o.action.sample===next)
     return choice&&purpose?{...choice,purpose}:undefined
   }
-  if(targetOnly)return candidates.find(o=>o.action.op==='faultDetails')
+  if(targetOnly) {
+    const io=/调入|分页失败|下层状态|I\/O\s*(?:状态|错误)|in[ -]?page/i.test(turn.goal)
+    return candidates.find(o=>o.action.op==='faultDetails'&&(!io||selected.some(s=>s.id===o.action.sample&&isInPage(s))))
+  }
   const first=(group:Option['group'])=>candidates.find(o=>o.group===group)
   if(goal==='symbols'){
     if(file.replay||!/(检查|实测|核查|核实|补查|验证|check|probe)/i.test(turn.goal))return
@@ -166,6 +170,7 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
   if(goal==='compare'&&selected.length===2) {
     const [left,right]=selected as [Sample,Sample]
     const fault=compareFaultSites(left,right)
+    if(isInPage(left)&&isInPage(right))return
     if(compareTargets(left,right)==='different'||fault?.targetClassAligned===false||fault?.targetNameAligned===false)return
   }
   const need=selected.some(s=>s.open&&!s.waits)
@@ -189,6 +194,15 @@ export function hypotheses(file:CaseFile,scope:AskScope,query='',start?:number):
   for(const pair of pairsInScope(file,scope)) {
     if(pair.kind==='duplicate')continue
     const a=samples.find(s=>s.id===pair.left)!,b=samples.find(s=>s.id===pair.right)!
+    if(isInPage(a)&&isInPage(b)){
+      const x=pageFailure(a), y=pageFailure(b)
+      const evidence=unique([a.open?.ref,b.open?.ref,a.fault?.ref,b.fault?.ref])
+      const compared=x&&y?x.code===y.code:undefined
+      result.push({id:'I'+a.id+b.id,title:a.id+' 与 '+b.id+' 调入失败时的下层 I/O 状态相同',
+        prediction:'两份异常记录的第三个参数应为同一个有效错误码，状态相同仍不能推断设备或根因相同。',
+        verdict:compared===true?'supported':compared===false?'challenged':'blocked',
+        support:compared===true?evidence:[],against:compared===false?evidence:[],next:pair.next})
+    }
     if(subtype(a)===3&&subtype(b)===3) {
       const comparison=compareHandoff(a,b)
       const aligned=comparison.comparable&&pair.kind!=='unknown'
@@ -231,7 +245,7 @@ export function hypotheses(file:CaseFile,scope:AskScope,query='',start?:number):
         prediction:'异常记录、保存的 RIP 和唯一模块范围均指向该位置。',
         verdict:f.level==='conflict'?'challenged':f.level==='direct'?'supported':'blocked',
         support:f.level==='direct'?f.refs:[],against:f.level==='conflict'?[s.fault.ref]:[],next:f.next})
-      if(f.candidates.length)result.push({id:'V'+s.id,title:s.id+' 的报错点可能使用了更早被破坏的对象',
+      if(f.candidates.length&&!isInPage(s))result.push({id:'V'+s.id,title:s.id+' 的报错点可能使用了更早被破坏的对象',
         prediction:'需要对象来源、生命周期或更早的违规记录才能区分损坏来源。',verdict:'open',support:[],against:[],next:'比较异常现场与调用者的对象来源，补充受控复现。'})
       if(!file.replay&&canFaultDetails(s)){
         const target=accessModule(s),location=s.fault.value
@@ -292,6 +306,9 @@ function victimAnswer(s:Sample,f:Finding,turn:Turn,refs:string[]) {
     parts.push(lead.name+' 可能只是受影响方。'+lead.reason)
     if(lead.role==='possibleVictim'||f.level==='conflict') {
       parts.push('先核对停止参数、异常记录与保存的指令地址。冲突本身不能证明存在更早的破坏。')
+    }else if(isInPage(s)){
+      const check=pageCheck(s)!
+      parts.push(check.text+ioLimit+check.next)
     }else if(subtype(s)===3){
       parts.push(lead.against+'核对同一请求的下发与完成记录。若已交给下层，就要继续追查下层操作与完成回调。')
     }else if(subtype(s)===4){
@@ -418,6 +435,15 @@ function targetAnswer(file:CaseFile,s:Sample,refs:string[]){
   refs.push(s.fault.ref)
   const f=s.fault.value
   if(f.exceptionRecord==='mismatch'||f.contextIP==='mismatch')return '异常记录或上下文与停止参数冲突，暂不采用访问目标。'
+  const io=pageCheck(s)
+  if(io&&!io.result){
+    const failed=failedPageAttempt(file,s)
+    if(failed){
+      refs.push(failed.id)
+      return '下层 I/O 状态未能核实，追加读取失败。请查阅失败记录及转储覆盖范围。'
+    }
+    return io.text+io.next
+  }
   if(!canFaultDetails(s))return '当前记录未能核实访问违规的指令和操作数，不能推断目标。'
   if(!f.detailed)return '尚未取得可核验的访问目标细项。请核对异常记录及转储覆盖情况。'
   const target=accessModule(s)
@@ -429,7 +455,7 @@ function targetAnswer(file:CaseFile,s:Sample,refs:string[]){
   if(mapped)refs.push(moduleRef)
   const coverage=f.targetPage==='unavailable'?'目标处的一个字节不可读，不能推断崩溃时的访问权限。':
     f.targetPage==='captured'?'目标处可读到一个字节，不能证明整个对象有效。':'没有目标字节的读取结果。'
-  return access+'目标'+where+'。'+coverage
+  return (io?io.text+io.next:'')+access+'目标'+where+'。'+coverage
 }
 export function interpret(file:CaseFile,turn:Turn) {
   const goal=intent(turn.goal)
@@ -465,7 +491,14 @@ export function interpret(file:CaseFile,turn:Turn) {
       text.push('对照建议由本机按指定起点核验。模型仅获问题类型，未收到问题原文和指定起点。')
   }else if(targetQuestion(goal,turn.goal)){
     for(const s of samples)text.push(s.id+' · '+targetAnswer(file,s,refs))
-    text.push('访问目标与执行指令的位置要分开看。地址落入某一映像不能证明对象来源或损坏责任。')
+    if(samples.some(isInPage)){
+      for(const p of pairsInScope(file,turn.scope)){
+        if(![p.left,p.right].every(id=>samples.some(s=>s.id===id&&isInPage(s))))continue
+        text.push(p.left+' / '+p.right+' · '+p.reason)
+        refs.push(...p.refs)
+      }
+      text.push(ioLimit)
+    }else text.push('访问目标与执行指令的位置要分开看。地址落入某一映像不能证明对象来源或损坏责任。')
   }else if(goal==='choose'){
     const first=prioritize(file,turn.scope,goal).find(s=>s.open)
     if(first){

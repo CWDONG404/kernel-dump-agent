@@ -7,7 +7,15 @@ const address = (value?: string) => value && /^0x[0-9a-f]{1,16}$/i.test(value) ?
 const same = (a?: string, b?: string) => !!address(a) && address(a) === address(b)
 const av = (code?: string) => {
   const value = address(code)
-  return value !== undefined && (value & 0xffffffffn) === 0xc0000005n
+  return value === 0xc0000005n || value === 0xffffffffc0000005n
+}
+const inPage = (code?: string) => {
+  const value = address(code)
+  return value === 0xc0000006n || value === 0xffffffffc0000006n
+}
+export function isInPage(s: Sample) {
+  const open = s.open?.value
+  return !!open && [0x7e, 0x1000007e].includes(open.code) && inPage(open.args[0])
 }
 
 /** 地址交集是一条可追溯事实。它既不验证线程对象，也不绑定某段栈的职责。 */
@@ -78,8 +86,18 @@ export function nullExecution(s: Sample, f: NativeFault | undefined = s.fault?.v
 
 export function accessStatus(s: Sample, f: NativeFault | undefined = s.fault?.value): NativeFault['accessStatus'] | 'unverified' {
   const open = s.open?.value
-  if (!open || ![0x7e, 0x1000007e].includes(open.code) || !av(open.args[0])) return
-  if (!f || f.exceptionRecord !== 'match' || !av(f.exceptionCode)) return 'unverified'
+  if (!open || ![0x7e, 0x1000007e].includes(open.code)) return
+  // 只核对访问操作和目标。对页面调入异常，是否核实第三槽由 pageFailure 独立判定。
+  if (isInPage(s)) {
+    if (!f?.inPageStatus || f.accessStatus || f.nullExecution || f.exceptionRecord !== 'match' ||
+      !address(open.args[2]) || !inPage(f.exceptionCode) || !same(f.ip, open.args[1]) ||
+      !same(f.ip, f.exceptionAddress)) return 'unverified'
+    if (f.inPageStatus === 'missing_parameters' || f.inPageStatus === 'unknown_operation') return f.inPageStatus
+    if ((f.inPageStatus === 'available') === !!f.detailed) return 'unverified'
+    return f.access && address(f.accessAddress) !== undefined ? 'verified' : 'unverified'
+  }
+  if (!av(open.args[0])) return
+  if (!f || f.inPageStatus || f.exceptionRecord !== 'match' || !av(f.exceptionCode)) return 'unverified'
   if (f.nullExecution) return nullExecution(s, f) ? 'verified' : 'unverified'
   if (!same(f.ip, open.args[1]) || !same(f.ip, f.exceptionAddress)) return 'unverified'
   if (f.accessStatus === 'missing_parameters' || f.accessStatus === 'unknown_operation') return f.accessStatus
@@ -96,7 +114,10 @@ export function canPowerDetails(s: Sample, p: NativePower | undefined = s.power?
 }
 
 export function canFaultDetails(s: Sample, f: NativeFault | undefined = s.fault?.value) {
-  return !!f && f.contextIP !== 'mismatch' && accessStatus(s, f) === 'verified'
+  if (!f || f.contextIP === 'mismatch' || accessStatus(s, f) !== 'verified') return false
+  if (!isInPage(s)) return true
+  return f.contextIP === 'match' ? !!address(s.open?.value.args[3]) && same(f.savedIP, f.ip)
+    : f.contextIP === 'missing' && !f.savedIP
 }
 
 // DbgEng 枚举的设备和系统电源状态从 1 开始，设备态 4 即 D3。未知值不渲染成有效目标。

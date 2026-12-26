@@ -2,7 +2,8 @@ import { z } from 'zod'
 import { stopCode, unique, type CaseFile, type GrantFields, type Sample, type Turn } from '../../shared/v2/case'
 import { compareFaultSites, moduleKey, otherThreadHit, subtype } from './judgment'
 import { compareHandoff, handoff, requestSites } from '../../shared/v2/handoff'
-import { accessModule, accessStatus, callbackModule, linkedThread, nullExecution, pdoCheck,
+import { failedPageAttempt, pageFailure } from '../../shared/v2/inpage'
+import { accessModule, accessStatus, isInPage, callbackModule, linkedThread, nullExecution, pdoCheck,
   powerThreadAddressMatch, powerThreadVerified, targetLabel } from '../../shared/v2/operation'
 import { actionKey } from './collector'
 import { evidenceInScope, goals, inScope, intent, options, pairsInScope, type Option } from './reasoning'
@@ -148,6 +149,8 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
         stacks:Math.max(0,s.stacks.length-stacks.length),checks:Math.max(0,s.lookups.length-4),
         attempts:Math.max(0,attempts.length-10),threads:rows.length-threadRows.length},
       fault:f&&{ref:ref(s.fault?.ref),module:moduleAlias(s,f.moduleId),mapping:f.mapping,context:f.contextIP,record:f.exceptionRecord,
+        inPage:isInPage(s)?pageFailure(s)?'verified':!failedPageAttempt(file,s)&&f.inPageStatus==='available'&&access==='verified'&&f.contextIP!=='mismatch'?'available':'missing':undefined,
+        ioCategory:pageFailure(s)?.category,
         accessStatus:access,access:access==='verified'?f.access:undefined,nullExecution:nullExecution(s)||undefined,
         targetClass:targetChecked?f.targetClass:undefined,targetMapping:targetChecked?f.targetMapping:undefined,
         targetModule:moduleAlias(s,target?.id),targetByte:targetChecked?f.targetPage:undefined},
@@ -216,6 +219,7 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
     '只有 handoff.comparable 为真才能对比两份交接方向。manual 是人工标注，尚未独立核实。跨机不可按槽号关联，不根据队列地址推断入队或交接。',
     'powerDetails 可查电源目标、完成回调指针归属及线程状态。指针不证明回调已执行。线程别名仅在本样本内有效，等待态和同模块栈帧均不能证明共享依赖。',
     'triageVerified 仅核对诊断结构。sameAddressOnly 仅说明地址一致，当前 CPU 栈不能代替持锁线程栈。pdoCheck 的 matched 仅印证设备，not_seen 是遍历至末端未见，incomplete 是未遍历完。',
+    ...(samples.some(isInPage)?['inPage 关注页面调入失败。available 仅表示可用 faultDetails 尝试核验第三参数。ioCategory 是已核实的下层状态类别，设备、驱动责任和共同根因均需独立证据。']:[]),
     'faultDetails 可区分故障位置和访问目标。targetByte 只表示调试器是否读取到一个字节，不推断运行时权限、对象归属或责任。',
     '只有 accessStatus 为 verified 才能解释访问操作。nullExecution 表示执行目标和保存的指令地址均为零，不能借当前栈指认原调用方。',
     '比较假设，优先选择能改变判断的样本与动作。核对每台自己的请求。只有出现区分性事实才建议合查或分查。不可虚构已执行步骤。',

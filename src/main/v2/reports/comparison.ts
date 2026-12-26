@@ -1,4 +1,5 @@
 import type { Sample } from '../../../shared/v2/case'
+import { pageCheck } from '../../../shared/v2/inpage'
 import { accessModule, canFaultDetails, linkedThread } from '../../../shared/v2/operation'
 import { compareFaultSites, exceptionFamily, faultFamily, subtype } from '../judgment'
 import { hasModuleRecord, hasObservation, type Lookup } from './coverage'
@@ -47,6 +48,17 @@ export function faultComparison(a: Sample, b: Sample, lookup: Lookup): Compariso
       next = '分别核对访问目标的来源及传入路径，暂缓合并缺陷。'
   } else if (canFaultDetails(a) && canFaultDetails(b)) {
     next = '补查两份访问目标的地址类别、映像映射及保存范围。'
+  }
+  const left = pageCheck(a), right = pageCheck(b)
+  if (left && right) {
+    if (left.result && right.result && hasObservation(a, a.open?.ref, lookup, ['open']) && hasObservation(b, b.open?.ref, lookup, ['open'])) {
+      facts.push((match.ioAligned ? '下层 I/O 状态相同。' : '下层 I/O 状态不同。') +
+        a.id + ' 为' + left.result.display + '，' + b.id + ' 为' + right.result.display + '。')
+      next = '分别核对每台机器的请求路径和同期设备事件，不能仅凭下层状态判定共同根因。'
+    } else {
+      facts.push('下层 I/O 状态尚未核齐。')
+      next = '核对两份异常记录各自的第三个参数及覆盖情况。'
+    }
   }
   return { observation: facts.join(''), next, refs }
 }

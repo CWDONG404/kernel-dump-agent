@@ -7,7 +7,8 @@ import type { NativeModule } from '../../../shared/v2/native'
 import { activeSite, compareHandoff, handoff } from '../../../shared/v2/handoff'
 import { accessModule, callbackModule, canFaultDetails, nullExecution, powerThreadVerified, targetLabel, threadLabel } from '../../../shared/v2/operation'
 import { accessText, pdoText, threadText, stopException } from '../../../shared/v2/scene'
-import { hasModuleRecord, retainedScope, stackCoverage } from './coverage'
+import { ioLimit, pageCheck } from '../../../shared/v2/inpage'
+import { hasObservation, hasModuleRecord, retainedScope, stackCoverage } from './coverage'
 import { faultComparison, observedThread, powerComparison } from './comparison'
 import { positionObservation } from '../access-peer'
 
@@ -123,6 +124,8 @@ function nextFor(s: Sample) {
   if (s.fault?.value.contextIP === 'mismatch' || s.fault?.value.exceptionRecord === 'mismatch') {
     return '分别核对停止参数、异常记录和上下文后再判断故障位置。'
   }
+  const io = pageCheck(s)
+  if (io) return io.next
   if (canFaultDetails(s) && !s.fault?.value.detailed) return '补查访问目标与保存范围，再追溯对象来源。'
   if (s.fault) return '核对异常上下文、对象来源与生命周期，排查更早的内存破坏。'
   if (s.open.value.code === 0x124) return '结合硬件错误记录和同机事件日志核实错误源。'
@@ -134,6 +137,7 @@ function candidateBasis(s: Sample, c: Candidate) {
   const id = c.moduleId
   if (c.level === 'conflict' || c.role === 'possibleVictim') return '现场有矛盾，暂缓归属。'
   if (id && s.fault?.value.moduleId === id && s.fault.value.mapping === 'unique') {
+    if (pageCheck(s)) return '页面调入时的指令地址位于此映像。' + ioLimit
     return '指令地址映射到该模块，异常对象可能源自更早的操作。'
   }
   const layer = id && s.power?.value.layers.find(x => x.moduleId === id)
@@ -196,6 +200,12 @@ function sampleView(file: CaseFile, s: Sample, f: Finding | undefined, options: 
     const conflict = context.contextIP === 'mismatch' || context.exceptionRecord === 'mismatch'
     if (conflict) gaps.push('异常记录或保存的指令地址与停止参数冲突。')
     else if (context.contextIP === 'match' && context.exceptionRecord === 'match') facts.push('异常记录与上下文均相符。')
+    const io = pageCheck(s)
+    if (io) {
+      if (io.result && hasObservation(s, s.open?.ref, lookup, ['open']) && hasObservation(s, s.fault?.ref, lookup, ['faultDetails', 'fault'])) {
+        facts.push((io.result.category === 'other' ? '下层报告' + io.result.display + '。' : io.text) + ioLimit)
+      } else gaps.push(io.result ? '下层状态缺少可核实的记录。' : io.text)
+    }
     const av = accessText(s)
     if (nullExecution(s)) {
       facts.push(av!.text)

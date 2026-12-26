@@ -6,6 +6,7 @@ import {
 import type { NativeLocation, NativeModule, NativePowerLayer } from './native'
 import { activeSite, handoff, requestSites } from './handoff'
 import { accessModule, callbackModule, linkedThread, nullExecution, powerThreadVerified, targetLabel, threadLabel } from './operation'
+import { ioLimit, pageCheck } from './inpage'
 import { accessText, pdoText, threadText } from './scene'
 
 export type GraphLevel = 'fact' | 'link' | 'hypothesis' | 'conflict' | 'missing'
@@ -181,11 +182,20 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
             ? '异常记录与停止参数不符。' : '需分别核对记录来源与指令地址。'), level, [faultRef.id])
         edge(fault, saved, mismatch ? '记录冲突' : '保存现场', '比较同一份转储的停止参数、异常记录和保存的寄存器。', level, [faultRef.id])
       }
+      const io = pageCheck(s)
+      if (io && start.op === 'open' && ['fault', 'faultDetails'].includes(faultRef.op)) {
+        const ioLevel = io.result && !mismatch ? 'fact' : mismatch ? 'conflict' : 'missing'
+        const detail = io.text + ioLimit + io.next
+        const refs = [start.id, faultRef.id]
+        const result = node(a, 'page-io', 'evidence', 2, 1, io.result?.label ?? '下层 I/O 待核',
+          io.result?.code ?? '调入异常', detail, ioLevel, refs)
+        edge(fault, result, io.result ? '调入状态' : '待核状态', detail, ioLevel, refs)
+      }
       if (av?.state === 'missing') {
         const gap = node(a, 'access-gap', 'evidence', 2, 3, '访问参数待核', av.label, av.text, av.state, [faultRef.id])
         edge(fault, gap, '参数缺口', av.text, av.state, [faultRef.id])
       }
-      if (hex(f.accessAddress) !== undefined && (!av || av.state === 'fact' || !f.accessStatus)) {
+      if (hex(f.accessAddress) !== undefined && (!av || av.state === 'fact' || !f.accessStatus && !io)) {
         const op = f.access ? ({ read: '读', write: '写', execute: '执行' })[f.access] : '访问'
         const readable = f.targetPage === 'captured' ? '调试器能读取目标处一个字节，不能推断运行时权限。'
           : f.targetPage === 'unavailable' ? '调试器无法读取目标字节，不能据此推断运行时权限。' : ''

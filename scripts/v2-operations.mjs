@@ -9,6 +9,8 @@ import { after, test } from 'node:test'
 import { register } from 'tsx/esm/api'
 import { faultAccessFixture, powerFixture } from './v2-native-fixture.mjs'
 
+import { inPageFixture } from './v2-inpage-fixture.mjs'
+
 const unregister = register()
 const { Investigator } = await import('../src/main/v2/agent.ts')
 const { EnginePool } = await import('../src/main/v2/bridge.ts')
@@ -18,6 +20,7 @@ const { newCase, addSample, Journal } = await import('../src/main/v2/journal.ts'
 const { ModelGateway } = await import('../src/main/v2/models/index.ts')
 const { project } = await import('../src/main/v2/reports/projection.ts')
 const { current } = await import('../src/shared/v2/case.ts')
+const { pageFailure } = await import('../src/shared/v2/inpage.ts')
 const { buildGraph } = await import('../src/shared/v2/graph.ts')
 
 const root = resolve('.tmp')
@@ -201,6 +204,102 @@ for (const mode of ['local', 'B+', 'D3']) {
     assert.equal(file.evidence.length, before)
   })
 }
+
+for (const mode of ['local', 'B+', 'D3']) {
+  test('0x7E 调入失败 · 同指令同目标，下层返回不同，取证之后修订解释 · ' + mode, async t => {
+    const ctx = await scene(t, [inPageFixture('timeout'), inPageFixture('device')])
+    const { file, pool } = ctx
+    const first = current(file)
+    assert.equal(first.pairs[0].kind, 'similar')
+    assert.equal(file.samples[0].fault.value.ip, file.samples[1].fault.value.ip)
+    assert.equal(file.samples[0].fault.value.accessAddress, file.samples[1].fault.value.accessAddress)
+    for (const s of file.samples) {
+      assert.equal(s.fault.value.inPageStatus, 'available')
+      assert.equal(s.fault.value.ioStatus, undefined)
+      assert.throws(() => allowed(s, { op:'faultDetails', sample:s.id, ioStatus:'0xc00000b5' }, false))
+    }
+    assert.match(first.pairs[0].reason, /下层 I\/O 状态尚未核齐/)
+    assert.doesNotMatch(JSON.stringify(first), /c00000b5|c0000185|坏对象|内存破坏|异常对象来源/i)
+    pool.close('A')
+    const { turn, packets } = await investigate(t, ctx, mode)
+    assert.equal(turn.actions, 2)
+    const latest = current(file)
+    assert.match(latest.pairs[0].reason, /I\/O 超时.*设备 I\/O 错误/)
+    assert.match(latest.pairs[0].conflicts.join(' '), /下层 I\/O 状态不同/)
+    assert.equal(latest.pairs[0].kind, 'similar')
+    assert.ok(latest.changes.some(s=>s.includes('下层 I/O 状态不同')))
+    assert.equal(turn.hypotheses.find(h=>h.id==='IAB')?.verdict,'challenged')
+    assert(!turn.hypotheses.some(h=>/^V/.test(h.id)))
+    const projection = JSON.stringify(project(file))
+    assert.match(projection,/STATUS_IO_TIMEOUT/)
+    assert.match(projection,/STATUS_IO_DEVICE_ERROR/)
+    for (const s of file.samples) {
+      const info = s.fault.value
+      assert.equal(info.inPageStatus, 'verified')
+      assert.equal(info.ioStatus, s.id==='A'?'0xc00000b5':'0xc0000185')
+      assert.ok(turn.hypotheses.find(h=>h.id==='IAB').against.includes(s.fault.ref))
+      assert.ok(buildGraph(file,s.id,'detail').nodes.some(n=>n.refs.includes(s.fault.ref) && n.subtitle.includes(info.ioStatus)))
+    }
+    if (packets) {
+      assert.equal(packets[0].samples[0].fault.inPage, 'available')
+      assert.equal(packets[0].samples[0].fault.ioCategory, undefined)
+      assert.deepEqual(packets.at(-1).samples.map(s=>s.fault.ioCategory), ['timeout','device_error'])
+      assert.doesNotMatch(JSON.stringify(packets),/c00000b5|c0000185|STATUS_IO_|ioStatus/i)
+    }
+    const count = file.evidence.length
+    const again = await new Investigator(ctx.collector).ask({
+      goal:'下层 I/O 状态是否一致？', scope:'all', method:'local', strategy:'D3'
+    },fresh())
+    assert.equal(again.actions,0)
+    assert.match(again.answer,/I\/O 超时/)
+    assert.match(again.answer,/设备 I\/O 错误/)
+    assert(file.samples.every(s=>again.refs.includes(s.fault.ref)))
+    assert.equal(file.evidence.length,count)
+  })
+}
+for (const [variant, expected] of [['alias','supported'], ['noncanonical','blocked'], ['truncated','blocked'],
+  ['missing-context','supported'], ['short','blocked'], ['conflict','blocked']]) {
+  test('0x7E 调入失败 · 定向追问与覆盖约束 · '+variant,async t=>{
+    const {file,collector} = await scene(t,[inPageFixture('timeout'),inPageFixture(variant)])
+    const turn = await new Investigator(collector).ask({goal:'核对页面调入的下层状态',scope:'all',method:'local',strategy:'D3'},fresh())
+    assert.equal(turn.actions,['short','conflict'].includes(variant)?1:2,turn.stop)
+    assert.ok(turn.steps.every(s=>s.action?.op==='faultDetails'))
+    const h=turn.hypotheses.find(h=>h.id==='IAB')
+    assert.equal(h?.verdict,expected)
+    assert.equal(current(file).pairs[0].kind==='joint',false)
+    assert.equal(file.samples[1].fault.value.ioStatus,expected==='supported'?'0xc00000b5':undefined)
+    assert.match(turn.answer,/I\/O 超时/)
+    if(expected==='blocked')assert.match(turn.answer,/未核|未能|冲突|不足|缺失|不完整|无法/)
+    if(variant==='truncated'){
+      const failure=file.evidence.find(e=>e.target==='B'&&e.op==='faultDetails'&&e.coverage==='failed')
+      assert(failure)
+      assert(turn.refs.includes(failure.id))
+      const repeated=await new Investigator(collector).ask({goal:'核对下层 I/O 状态',scope:'all',method:'local',strategy:'D3'},fresh())
+      assert.equal(repeated.actions,0)
+      assert.ok(repeated.refs.includes(failure.id))
+    }
+  })
+}
+
+test('历史调入记录需保持原始状态、类别和现场一致，脱敏包隐藏未收录的状态', async t=>{
+  const {file,collector}=await scene(t,[inPageFixture('other'),inPageFixture('resources')])
+  const turn=await new Investigator(collector).ask({goal:'下层 I/O 错误',scope:'all',method:'local',strategy:'D3'},fresh())
+  assert.equal(turn.actions,2)
+  const [s]=file.samples
+  assert.equal(pageFailure(s).code,'0xc0000001')
+  const exported=JSON.stringify(project(file))
+  assert.match(exported,/其他错误（原始状态仅留本机）/)
+  assert.match(exported,/STATUS_INSUFFICIENT_RESOURCES/)
+  assert.doesNotMatch(exported,/c0000001/i)
+  for(const edit of [
+    { ioCategory:'timeout' }, {ioStatus:undefined}, {exceptionCode:'0xc0000005'}, {detailed:false},
+    {inPageStatus:'available'}, {contextIP:'mismatch'}, {savedIP:'0x0'}, {exceptionAddress:'0x10'},
+    {accessStatus:'verified'}, {exceptionRecord:'missing'}
+  ]) assert.equal(pageFailure(s,{...s.fault.value,...edit}),undefined)
+  const other = structuredClone(s)
+  other.open.value.args[0]='0x12345678c0000006'
+  assert.equal(pageFailure(other),undefined)
+})
 
 if (process.argv.includes('--public-cache')) {
   for (const mode of ['local', 'B+', 'D3']) {

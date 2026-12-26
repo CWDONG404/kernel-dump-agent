@@ -1,4 +1,5 @@
 import { BUGCHECK_NAMES } from '../../shared/bugcheck'
+import { ioLimit, pageCheck, pageFailure } from '../../shared/v2/inpage'
 import { stopException } from '../../shared/v2/scene'
 import {
   current, displayAddress, pairNames, stopCode, unique,
@@ -6,7 +7,7 @@ import {
 } from '../../shared/v2/case'
 import type { NativeModule } from '../../shared/v2/native'
 import { activeSite, compareHandoff, deviceCorroborated, handoff, requestSites } from '../../shared/v2/handoff'
-import { accessModule, accessStatus, callbackModule, canFaultDetails, linkedThread, mappedModule, moduleKey,
+import { accessModule, accessStatus, isInPage, callbackModule, canFaultDetails, linkedThread, mappedModule, moduleKey,
   nullExecution, pdoCheck, powerThreadAddressMatch, powerThreadVerified, targetLabel, threadLabel } from '../../shared/v2/operation'
 import { positionObservation } from './access-peer'
 
@@ -34,7 +35,8 @@ export function compareFaultSites(a:Sample,b:Sample) {
     (BigInt(a.open.value.args[0]!)&0xffffffffn)===(BigInt(b.open.value.args[0]!)&0xffffffffn):undefined
   const targets=[accessModule(a),accessModule(b)] as const
   const operations=canFaultDetails(a)&&canFaultDetails(b)
-  return {imageCompatible:image,rvaAligned:rva,statusAligned:status,
+  const ioA=pageFailure(a),ioB=pageFailure(b)
+  return {ioAligned:ioA&&ioB?ioA.code===ioB.code:undefined,imageCompatible:image,rvaAligned:rva,statusAligned:status,
     accessAligned:operations?x.access===y.access:undefined,
     targetClassAligned:operations&&x.detailed&&y.detailed&&x.targetClass&&y.targetClass?x.targetClass===y.targetClass:undefined,
     targetNameAligned:targets[0]&&targets[1]?moduleKey(targets[0].name)===moduleKey(targets[1].name):undefined}
@@ -223,17 +225,24 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
       summary=access+'参数中的指令地址落在 '+m.name+' 的加载范围内。'+(corroborated?'上下文和异常记录均相符。':
         code===0x3b&&f?.contextIP==='match'?'保存的 RIP 与第 2 参数一致。仍需核实异常对象来源。':'仍需独立核实故障前的调用路径。')
     } else gaps.push('指令地址没有唯一、完整的模块范围匹配')
-    if(accessKind==='missing_parameters')gaps.push('访问违规记录缺少操作或目标参数，不能判断读、写、执行及访问目标')
-    else if(accessKind==='unknown_operation')gaps.push('访问违规记录中的操作类型无法识别，不能推断访问目标')
-    else if(accessKind==='unverified'&&f?.exceptionRecord==='match')gaps.push('访问违规的操作和目标尚未核实，不能仅凭地址匹配推断')
+    const io=pageCheck(s)
+    const issue=io?'调入异常':'访问违规'
+    if(accessKind==='missing_parameters')gaps.push(issue+'记录缺少操作或目标参数，不能判断读、写、执行及访问目标')
+    else if(accessKind==='unknown_operation')gaps.push(issue+'记录中的操作类型无法识别，不能推断访问目标')
+    else if(accessKind==='unverified'&&f?.exceptionRecord==='match')gaps.push(issue+'的操作和目标尚未核实，不能仅凭地址匹配推断')
     next=zero?'复核故障前的控制转移、回调记录和对象生存期，记录能重现该跳转的条件。':
       contextFamily(code)?'检查异常上下文栈、指令操作数和对象生存期，排除更早的内存破坏。':'核查访问对象的来源、上下文和此前的释放路径。'
     if(exceptionFamily(code)&&!corroborated&&!contradiction) gaps.push('异常记录和上下文尚未全部印证该地址')
     if(code===0x3b&&f?.contextIP!=='match'&&!contradiction)gaps.push('第 3 参数指向的上下文尚未印证该地址')
     if(contextFamily(code)&&!s.stacks.some(st=>st.value.threadId==='exception'))gaps.push('尚未取得保存的异常上下文栈')
+    if(io){
+      if(!contradiction)summary='页面调入失败。'+summary+' '+io.text
+      if(!io.result)gaps.push(io.text)
+      next=io.next
+    }
     if(uniqueIP&&m) add(m,{role:contradiction?'possibleVictim':isSystemPath(m.name)?'observer':'site',level,
       reason:contradiction?'参数地址在模块范围内，但保存的现场互相冲突。':'故障指令地址唯一映射到此模块。'+(corroborated?'另有两项现场核验。':''),
-      against:'发生异常的代码可能使用了上游传入的坏对象，现场位置不能证明损坏来源。',next,refs:[...refs]})
+      against:io?ioLimit:'发生异常的代码可能使用了上游传入的坏对象，现场位置不能证明损坏来源。',next,refs:[...refs]})
     if(!zero&&f?.detailed&&canFaultDetails(s)){
       const target=accessModule(s)
       if(target){
@@ -241,7 +250,7 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
         refs.push(s.moduleRefs[target.id]!)
       }else if(f.targetClass==='zero'||f.targetClass==='low') {
         summary+=f.targetClass==='zero'?' 访问目标为零地址。':' 访问目标位于非零的低 64 KiB 地址范围。'
-        next='核对故障指令的寻址方式和基址寄存器，区分空指针、偏移错误与先前损坏。'
+        if(!io)next='核对故障指令的寻址方式和基址寄存器，区分空指针、偏移错误与先前损坏。'
       }else if(f.targetMapping==='missing'&&s.moduleCoverage==='complete')summary+=' 访问目标不在已加载模块范围内，尚未确认对象来源。'
       if(f.targetPage==='unavailable')gaps.push('转储内目标字节不可读，不能据此推断故障时的页权限')
       if(f.targetPage==='captured')summary+=' 调试器能读取目标处一个字节，不能推断运行时访问权限。'
@@ -412,6 +421,12 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
     if(!x||!y||!m||!n||x.mapping!=='unique'||y.mapping!=='unique') { pair.missing.push('存在未唯一映射的指令地址'); return pair }
     const match=compareFaultSites(a,b)
     pair.refs=unique([...pair.refs,a.moduleRefs[m.id],b.moduleRefs[n.id]])
+    const paging=isInPage(a)&&isInPage(b)
+    if(paging){
+      if(match?.ioAligned===false)pair.conflicts.push('下层 I/O 状态不同')
+      else if(match?.ioAligned===true)pair.common.push('调入异常的下层状态码相同')
+      else pair.missing.push('下层 I/O 状态尚未核齐')
+    }
     if(match?.accessAligned===false)pair.conflicts.push('访问类型不同')
     if(match?.statusAligned===false)pair.conflicts.push('异常状态码不同')
     if(match?.targetClassAligned===false)pair.conflicts.push('访问目标所在地址类别不同')
@@ -422,6 +437,14 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
     }
     if(match?.imageCompatible&&match.rvaAligned&&match.accessAligned!==false&&match.statusAligned!==false){
       pair.common.push('模块映像标识相近，故障 RVA 一致')
+      if(paging){
+        const one=pageFailure(a),two=pageFailure(b)
+        if(!one||!two)return {...pair,kind:'similar',reason:'故障指令位置相符，下层 I/O 状态尚未核齐。',next:'分别核对异常记录第三个参数，再比较调入失败的原因。'}
+        const reason=match.ioAligned
+          ? '故障位置与下层状态相符（'+one.label+'）。仍需确认设备、请求和时间线。'
+          : '故障位置相符，下层 I/O 状态不同。'+a.id+' 为'+one.label+'，'+b.id+' 为'+two.label+'。暂缓合并，不能排除共同上游。'
+        return {...pair,kind:'similar',reason,next:'分开核对每台机器的设备身份及同期 I/O 事件。'}
+      }
       if(match.targetClassAligned===false||match.targetNameAligned===false)
         return {...pair,kind:'similar',reason:'故障指令位置相符，但访问目标存在差异，不能推断对象来源相同。',next:'分别核对访问目标的来源及传入路径。'}
       return {...pair,kind:'similar',reason:'故障位置相符。相同的访问点可能接收多种来源的异常对象。',next:'比较异常对象来源和上一层调用者，按相同复现条件交叉验证。'}

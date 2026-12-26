@@ -8,7 +8,8 @@ import { contextFamily, faultFamily, revise, subtype } from './judgment'
 import { exerciseOpen, exerciseRead, exerciseWait } from './replay'
 import { lookupWindow, reloadDependencies } from './reload-dependencies'
 import { bindHandoff, requestSites } from '../../shared/v2/handoff'
-import { accessStatus, canFaultDetails, canPowerDetails, mappedModule, nullExecution, pdoCheck,
+import { pageFailure } from '../../shared/v2/inpage'
+import { accessStatus, canFaultDetails, isInPage, canPowerDetails, mappedModule, nullExecution, pdoCheck,
   powerThreadVerified, targetLabel, threadLabel } from '../../shared/v2/operation'
 
 export type Progress = (state:Omit<Activity,'at'>,save?:boolean)=>void
@@ -37,7 +38,7 @@ export function allowed(s:Sample,action:Action,replay:boolean) {
   if(a.op==='power'&&![3,4].includes(subtype(s)??0))throw new Error('此电源分支与停止参数不符')
   if(a.op==='fault'&&!faultFamily(code))throw new Error('没有适用于此停止码的直接故障地址')
   if(a.op==='powerDetails'&&(replay||!canPowerDetails(s)))throw new Error('需要已匹配内核符号及可核验的 0x9F 请求或持锁线程')
-  if(a.op==='faultDetails'&&(replay||!canFaultDetails(s)))throw new Error('需要可核验的 0x7E 访问违规记录，且保存的上下文未发生冲突')
+  if(a.op==='faultDetails'&&(replay||!canFaultDetails(s)))throw new Error('需要可核验的 0x7E 访问违规或页面调入失败记录，且保存的上下文未发生冲突')
   if(a.op==='exception'&&!contextFamily(code))throw new Error('此现场不支持按保存的异常上下文展开')
   if(a.op==='wait'&&(!replay||!s.power?.value.irp))throw new Error('此操作仅适用于附带队列记录的合成练习')
   if(a.op==='stack'&&a.threadId&&a.threadId!=='current'&&a.threadId!==s.power?.value.threadId&&!s.threads?.value.threads.some(t=>t.id===a.threadId))throw new Error('只允许使用本样本已核实的线程编号')
@@ -83,8 +84,9 @@ function outline<R extends NativeOp>(reply:NativeResult<R>) {
     case 'fault':{
       const o=d as NativeData['fault']
       return displayAddress(o.ip)+' · '+(o.mapping==='unique'&&o.module?o.module:'未唯一映射')+
-        (o.nullExecution?' · 零地址执行':o.accessStatus==='missing_parameters'?' · 访问参数不足':
-          o.accessStatus==='unknown_operation'?' · 操作类型未知':'')+
+        (o.nullExecution?' · 零地址执行':(o.accessStatus??o.inPageStatus)==='missing_parameters'?' · 访问参数不足':
+          (o.accessStatus??o.inPageStatus)==='unknown_operation'?' · 操作类型未知':'')+
+        (o.inPageStatus==='verified'?' · 下层 I/O '+o.ioStatus:o.inPageStatus==='invalid_status'?' · 下层状态无效':o.inPageStatus==='available'?' · 待查下层状态':'')+
         (o.contextIP==='mismatch'||o.exceptionRecord==='mismatch'?' · 现场冲突':'')+
         (o.detailed?' · 访问目标 '+displayAddress(o.accessAddress)+' · '+(o.targetModuleId??'没有唯一模块映射')+
           (o.targetPage==='captured'?' · 目标处一字节可读':o.targetPage==='unavailable'?' · 目标字节不可读':' · 未读目标字节'):'')
@@ -189,6 +191,13 @@ function checkFaultScene(s:Sample,value:NativeData['fault'],item:Evidence) {
   if((value.nullExecution||BigInt(value.ip)===0n)&&!nullExecution(s,value))
     throw new ModuleBindingError('零地址执行与停止参数、异常记录或保存的控制上下文不一致，未采纳')
   const status=accessStatus(s,value)
+  if(value.inPageStatus||value.ioStatus||value.ioCategory||isInPage(s)&&value.access){
+    if(!isInPage(s)||!value.inPageStatus||value.accessStatus!==undefined||status==='unverified'||
+      (status!=='verified'&&(value.access!==undefined||value.accessAddress!==undefined||value.detailed))||
+      (value.inPageStatus==='verified'?!pageFailure(s,value):value.ioStatus!==undefined||value.ioCategory!==undefined))
+      throw new ModuleBindingError('页面调入记录的访问或下层状态与现场不符，未采纳')
+    if(value.inPageStatus==='invalid_status')item.coverage='partial'
+  }
   if(value.accessStatus!==undefined&&(value.accessStatus!==status||status!=='verified'&&
     (value.access!==undefined||value.accessAddress!==undefined||value.detailed)))
     throw new ModuleBindingError('访问类型或目标与已核验的异常记录不一致，未采纳')
@@ -222,7 +231,7 @@ function checkPowerDetails(s:Sample,value:NativeData['power']) {
 function checkFaultDetails(s:Sample,value:NativeData['fault']) {
   const prior=s.fault?.value
   if(!value.detailed||!value.targetClass||!value.targetPage||!value.targetMapping||!canFaultDetails(s,value)||
-    !prior||value.access!==prior.access||BigInt(value.accessAddress!)!==BigInt(prior.accessAddress!))
+    !prior||isInPage(s)&&(!prior.inPageStatus||prior.detailed&&prior.ioStatus!==value.ioStatus)||value.access!==prior.access||BigInt(value.accessAddress!)!==BigInt(prior.accessAddress!))
     throw new ModuleBindingError('追加目标与原异常记录或访问类型不一致，未采纳')
   const address=BigInt(value.accessAddress!)
   const expected=!address?'zero':address<0x10000n?'low':
