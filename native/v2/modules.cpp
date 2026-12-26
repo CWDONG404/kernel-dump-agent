@@ -150,6 +150,7 @@ SymbolReport Session::Inspect(const Module& item) {
     DEBUG_MODULE_PARAMETERS cur{};
     const bool readable = symbols_->GetModuleParameters(1, nullptr, item.index, &cur) == S_OK &&
         cur.Base == original.Base && cur.Size == original.Size && cur.TimeDateStamp == original.TimeDateStamp;
+    report.identityVerified = readable;
     const bool attempted = attempted_.contains(item.index);
     auto finish = [&](const std::string& state, const std::string& reason = "") {
         report.state = state;
@@ -262,7 +263,9 @@ void Session::Modules(const Fields& fields, Result& result) {
         if (!item.valid) missing.push_back(std::to_string(item.index));
         else {
             auto report = Inspect(item);
-            if (report.state == "error") result.Partial(item.Id() + " 的符号信息无法完全核验。");
+            // 模块清单覆盖与各自 PDB 状态是两项检查。DIA 缺失等符号错误不抹去完整的映像清单。
+            if (item.loaded && !report.identityVerified) result.Partial(item.Id() + " 的模块身份无法复核。");
+            else if (selected && report.state == "error") result.Partial(item.Id() + " 的符号信息无法完全核验。");
             modules.push_back(report.data.Json());
         }
     }

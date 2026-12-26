@@ -1,22 +1,23 @@
 import { z } from 'zod'
 import { actionNames, displayAddress, stopCode, symbolNames, type Action, type Activity, type Coverage, type Evidence, type Sample, type Step, type Target } from '../../shared/v2/case'
 import type { NativeData, NativeModule, NativeOp, NativeResult, NativeThreads } from '../../shared/v2/native'
-import { type EnginePool, type Query } from './bridge'
+import { type Engine, type EnginePool, type Query } from './bridge'
 import { hashFile, localDirectory, verifyStamp } from './files'
 import { Journal, requireSample } from './journal'
-import { exceptionFamily, faultFamily, revise, subtype } from './judgment'
+import { contextFamily, faultFamily, revise, subtype } from './judgment'
 import { exerciseOpen, exerciseRead, exerciseWait } from './replay'
 
 export type Progress = (state:Omit<Activity,'at'>,save?:boolean)=>void
 const moduleId=z.string().regex(/^m\d{1,6}$/)
 const name=z.string().regex(/^[A-Za-z_?$][A-Za-z0-9_?$@]{0,119}$/)
+const member=z.string().max(120).regex(/^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/)
 const sample=z.enum(['A','B','C'])
 const threadId=z.string().regex(/^[a-zA-Z0-9._:-]{1,60}$/)
 export const actionShape=z.discriminatedUnion('op',[
   z.strictObject({sample,op:z.literal('threads'),offset:z.number().int().nonnegative().max(65536).optional()}),
   z.strictObject({sample,op:z.literal('stack'),threadId:threadId.optional()}),
   z.strictObject({sample,op:z.literal('module'),moduleId}),
-  z.strictObject({sample,op:z.literal('lookup'),kind:z.enum(['field','symbol','type','export']),moduleId,name,field:name.optional()}),
+  z.strictObject({sample,op:z.literal('lookup'),kind:z.enum(['field','symbol','type','export']),moduleId,name,field:member.optional()}),
   z.strictObject({sample,op:z.enum(['power','fault','exception','wait'])})
 ])
 export function actionKey(a:Action){
@@ -28,7 +29,7 @@ export function allowed(s:Sample,action:Action,replay:boolean) {
   const code=s.open.value.code
   if(a.op==='power'&&![3,4].includes(subtype(s)??0))throw new Error('此电源分支与停止参数不符')
   if(a.op==='fault'&&!faultFamily(code))throw new Error('没有适用于此停止码的直接故障地址')
-  if(a.op==='exception'&&!exceptionFamily(code))throw new Error('此现场不支持按 0x7E 上下文展开')
+  if(a.op==='exception'&&!contextFamily(code))throw new Error('此现场不支持按保存的异常上下文展开')
   if(a.op==='wait'&&(!replay||!s.power?.value.irp))throw new Error('此操作仅适用于附带队列记录的合成练习')
   if(a.op==='stack'&&a.threadId&&a.threadId!=='current'&&a.threadId!==s.power?.value.threadId&&!s.threads?.value.threads.some(t=>t.id===a.threadId))throw new Error('只允许使用本样本已核实的线程编号')
   if(a.op==='threads'&&a.offset&&s.threads?.value.nextOffset!==a.offset)throw new Error('只能从上一页的边界继续读取')
@@ -69,15 +70,54 @@ function outline<R extends NativeOp>(reply:NativeResult<R>) {
     default:return reply.reason??'已完成'
   }
 }
-function putModules(s:Sample,items:NativeModule[],ref:string) {
-  const list=new Map(s.modules.map(m=>[m.id,m]))
-  for(const m of items) {
-    const old=list.get(m.id)
-    if(old&&(m.base!==old.base||m.size!==old.size||m.name.toLowerCase()!==old.name.toLowerCase()))throw new Error('模块编号对应的映像发生变化，无法沿用原有归属')
-    list.set(m.id,m)
-    s.moduleRefs[m.id]=ref
+class ModuleBindingError extends Error {}
+function sameImage(a:NativeModule,b:NativeModule) {
+  return a.id===b.id&&a.index===b.index&&a.loaded===b.loaded&&a.name.toLowerCase()===b.name.toLowerCase()&&
+    a.base===b.base&&a.size===b.size&&a.timestamp===b.timestamp&&a.checksum===b.checksum
+}
+
+// 检查实际索引集合，显式缺失可留作部分证据。伪造下一页边界、重复条目或静默漏项均不可合入。
+function checkModulePage(s:Sample,batch:NativeData['modules'],replay:boolean,query?:Query) {
+  const original=s.open?.value
+  if(query?.op!=='modules'||!original||batch.loaded!==original.loaded||batch.unloaded!==original.unloaded)
+    throw new ModuleBindingError('模块数量与打开转储时不一致，拒绝合并本页')
+  const {modules,missing,total,offset,nextOffset}=batch
+  if(query.moduleId){
+    // 原生单模块查询的 total 为 1，练习回放保留模块总数。
+    if(total!==(replay?original.loaded+original.unloaded:1)||offset||nextOffset!==null||
+      missing.length||modules.length!==1||modules[0]!.id!==query.moduleId)
+      throw new ModuleBindingError('单模块查询与请求目标不一致，未采纳')
+    return
   }
-  s.modules=[...list.values()].sort((a,b)=>a.index-b.index)
+  const end=nextOffset??total
+  const indices=new Set([...missing,...modules.map(m=>m.index)])
+  if(total!==original.loaded+original.unloaded||offset!==Number(query.offset??0)||
+    end<offset||end>total||end-offset>Number(query.limit??256)||
+    (nextOffset!==null&&(end<=offset||end>=total))||indices.size!==end-offset||
+    indices.size!==missing.length+modules.length||[...indices].some(i=>i<offset||i>=end)) {
+    throw new ModuleBindingError('模块分页边界不一致、索引重复或缺失，拒绝合并本页')
+  }
+}
+function putModules(s:Sample,items:NativeModule[],ref:string) {
+  // 连续整页只需检查新行。不要为每页重新构建、排序整个模块清单。
+  const tail=s.modules.at(-1)?.index??-1
+  const rows=[...items].sort((a,b)=>a.index-b.index)
+  const replacing=rows.length&&rows[0]!.index<=tail
+  if(replacing&&rows.length!==1)throw new ModuleBindingError('模块页与已确认的范围重叠，拒绝合并')
+  const position=replacing?s.modules.findIndex(m=>m.id===rows[0]!.id):-1
+  const original=s.open?.value
+  for(const m of rows) {
+    const old=s.modules[position]
+    if(!original||m.id!=='m'+m.index||m.index>=original.loaded+original.unloaded||m.loaded!==(m.index<original.loaded)||
+      !m.size||BigInt(m.base)+BigInt(m.size)!==BigInt(m.end)||old&&!sameImage(old,m))
+      throw new ModuleBindingError('模块编号、地址范围或映像身份不一致，无法沿用原有归属')
+    if(old?.pdbGuid&&m.pdbGuid&&(old.pdbGuid!==m.pdbGuid||old.pdbAge!==m.pdbAge))
+      throw new ModuleBindingError('模块的预期 PDB 身份已变更，请重新核对符号目录')
+  }
+  if(replacing&&position===-1)throw new ModuleBindingError('单模块编号未出现在原始清单中，拒绝合并')
+  for(const m of rows)s.moduleRefs[m.id]=ref
+  if(replacing)s.modules[position]=rows[0]!
+  else s.modules.push(...rows)
 }
 class ThreadBindingError extends Error {}
 const specialStack=(id?:string)=>!id||id==='current'||id==='exception'
@@ -166,7 +206,12 @@ function assign(s:Sample,d:NativeResult,item:Evidence,command?:Query) {
   const ref=item.id
   switch(d.op){
     case 'open':s.open={ref,value:d.data as NativeData['open']};break
-    case 'modules':putModules(s,(d.data as NativeData['modules']).modules,ref);break
+    case 'modules':{
+      const batch=d.data as NativeData['modules']
+      checkModulePage(s,batch,item.source==='replay',command)
+      putModules(s,batch.modules,ref)
+      break
+    }
     case 'power':{
       const value={...d.data as NativeData['power']}
       if(value.threadId) {
@@ -198,8 +243,20 @@ function assign(s:Sample,d:NativeResult,item:Evidence,command?:Query) {
       break
     }
     case 'threads':putThreads(s,d.data as NativeThreads,item,command);break
-    case 'lookup':s.lookups.push({ref,value:d.data as NativeData['lookup']});break
-    case 'reload':putModules(s,[(d.data as NativeData['reload']).module],ref);break
+    case 'lookup':{
+      const value=d.data as NativeData['lookup']
+      if(command?.op!=='lookup'||value.moduleId!==command.moduleId||value.kind!==command.kind||
+        value.name!==command.name||value.field!==command.field)
+        throw new ModuleBindingError('符号查询与请求的模块、类型或成员不同，未采纳')
+      s.lookups.push({ref,value})
+      break
+    }
+    case 'reload':{
+      const {module}=d.data as NativeData['reload']
+      if(command?.op!=='reload'||module.id!==command.moduleId)throw new ModuleBindingError('重载响应与请求目标不一致，未采纳')
+      putModules(s,[module],ref)
+      break
+    }
   }
 }
 const rowToStep=(e:Evidence,cache:boolean,action:Action,purpose:string):Step=>({
@@ -228,7 +285,7 @@ export class Collector {
     try {
       assign(s,result,item,command)
     }catch(error){
-      if(!(error instanceof ThreadBindingError))throw error
+      if(!(error instanceof ThreadBindingError||error instanceof ModuleBindingError))throw error
       // 原始响应已由 Journal 保留。不能把拒绝合并的一次查询记为一条成功加一条失败。
       item.coverage='failed'
       item.detail=error.message
@@ -250,9 +307,13 @@ export class Collector {
     if(opened) {
       const original=s.open
       const before=original?.value
-      if(opened.ok&&before&&(opened.data.code!==before.code||opened.data.args.join()!==before.args.join()||before.build!==opened.data.build)) {
+      if(opened.ok&&before&&(opened.data.code!==before.code||opened.data.args.join()!==before.args.join()||before.build!==opened.data.build||
+        opened.data.loaded!==before.loaded||opened.data.unloaded!==before.unloaded||opened.data.dumpClass!==before.dumpClass)) {
         pool.close(s.id)
-        throw new Error('重开后的现场身份冲突，已终止本次调查')
+        const detail='重开后的现场身份冲突，已终止本次调查'
+        this.journal.add(s.id,{op:'reopen',title:'恢复调试会话',source:'dbgeng',coverage:'failed',instance:engine.instance,
+          detail,elapsedMs:opened.elapsedMs},{command:{op:'open'},response:opened})
+        throw new ModuleBindingError(detail)
       }
       const entry=this.record(s,initial?'open':'reopen',initial?'识别停止参数':'恢复调试会话',opened,engine.instance)
       if(!opened.ok)throw new Error(entry.detail)
@@ -263,21 +324,67 @@ export class Collector {
     }
     return engine
   }
-  private async read(s:Sample,command:Query,op:string,title:string,signal:AbortSignal,purpose?:string,replaces?:string) {
+  // 会话维护与主动调查分别留证。只处理本次动作需要的单个模块，不扫描历史匹配列表或自动重放整轮初查。
+  private async restoreSymbol(s:Sample,command:Query,engine:Engine,signal:AbortSignal) {
+    if(!s.modules.length)return
+    let target:string|undefined
+    if((command.op==='lookup'&&command.kind!=='export')||(command.op==='modules'&&command.moduleId))target=command.moduleId
+    else if((command.op==='threads'&&!Number(command.offset))||command.op==='power') {
+      const kernel=s.modules.filter(m=>m.loaded&&/^(ntoskrnl|ntkrnlmp|ntkrnlpa|ntkrpamp)\.exe$/i.test(m.name))
+      if(kernel.length===1)target=kernel[0]!.id
+    } else if(command.op==='fault')target=s.fault?.value.moduleId
+    else if(command.op==='stack'&&specialStack(command.threadId)) {
+      target=s.stacks.find(st=>st.value.threadId===(command.threadId??'current'))?.value.frames[0]?.moduleId
+    }
+    if(!target)return
+    const prior=s.modules.find(m=>m.id===target&&m.loaded&&m.symbolState==='matched')
+    const last=prior&&this.file.evidence.find(e=>e.id===s.moduleRefs[prior.id])
+    if(!prior||!last?.instance||last.instance===engine.instance)return
+    const reason='先核实新进程中当前查询所需的符号，避免沿用上一进程的加载状态'
+    const check=await this.read(s,{op:'modules',moduleId:target},'session-module','会话维护 · 核验 '+prior.name,
+      signal,reason,last.id,engine)
+    if(!check.result?.ok)throw new ModuleBindingError(check.item.detail)
+    const now=s.modules.find(m=>m.id===target)!
+    if(now.symbolState==='matched'||now.symbolState==='mismatch'||now.symbolState==='error')return
+    if(now.candidatePdbGuid&&prior.pdbGuid&&(now.candidatePdbGuid!==prior.pdbGuid||now.candidatePdbAge!==prior.pdbAge))return
+    const loaded=await this.read(s,{op:'reload',moduleId:target},'session-reload','会话维护 · 恢复 '+prior.name,
+      signal,'仅尝试恢复此前已匹配且本次仍需使用的本机符号',check.item.id,engine)
+    if(!loaded.result?.ok)throw new ModuleBindingError(loaded.item.detail)
+  }
+  private async refreshStackSymbol(s:Sample,stack:NativeData['stack'],engine:Engine,signal:AbortSignal) {
+    if(!s.modules.length)return
+    const resolved=new Set(stack.frames.filter(f=>f.mapping==='unique'&&f.symbol).map(f=>f.moduleId))
+    const changed=s.modules.find(m=>resolved.has(m.id)&&(m.symbolState==='deferred'||m.symbolState==='not_attempted'))
+    if(!changed)return
+    await this.read(s,{op:'modules',moduleId:changed.id},'symbol-refresh','会话维护 · 复核 '+changed.name,signal,
+      '栈展开后出现新的符号标签，复核延迟加载状态',s.moduleRefs[changed.id],engine)
+  }
+  private async read(s:Sample,command:Query,op:string,title:string,signal:AbortSignal,purpose?:string,replaces?:string,
+    maintenance?:Engine):Promise<{item:Evidence,result?:NativeResult}> {
     signal.throwIfAborted()
     let instance=''
+    let recorded=false
     const start=Date.now()
     try {
-      const engine=await this.connect(s,signal)
+      const engine=maintenance??await this.connect(s,signal)
       instance=engine?.instance??'practice'
       command=bindThreadQuery(s,command,instance)
+      if(engine&&!maintenance)await this.restoreSymbol(s,command,engine,signal)
       const result=engine?await engine.run(command,signal):await exerciseRead(s,command,signal,this.options.latency)
       if(engine)await verifyStamp(s.file)
+      if(result.op==='reload'&&result.ok&&s.threadInstance)detachThreads(s)
       const item=this.record(s,op,title,result,instance,purpose,replaces,command)
-      if(result.op==='stack'&&result.ok&&!(result.data as NativeData['stack']).contextRestored)this.options.pool?.close(s.id)
+      recorded=true
+      if(result.op==='stack'&&result.ok&&engine){
+        const stack=result.data as NativeData['stack']
+        if(!stack.contextRestored)this.options.pool?.close(s.id)
+        else if(item.coverage!=='failed')await this.refreshStackSymbol(s,stack,engine,signal)
+      }
       return {item,result:item.coverage==='failed'&&result.ok?undefined:result}
     } catch(error) {
-      const item=this.journal.add(s.id,{op,title,purpose,replaces:error instanceof ThreadBindingError?undefined:replaces,instance,source:this.file.replay?'replay':'dbgeng',
+      // 栈已经取回且留证后，随后的自动复核若被取消，不得再生成一条虚假的栈失败记录。
+      if(recorded)throw error
+      const item=this.journal.add(s.id,{op,title,purpose,replaces:error instanceof ThreadBindingError||error instanceof ModuleBindingError?undefined:replaces,instance,source:this.file.replay?'replay':'dbgeng',
         detail:errorText(error),coverage:signal.aborted?'cancelled':'failed',elapsedMs:Date.now()-start},{command,error:errorText(error)})
       if(signal.aborted)throw error
       return {item,result:undefined}
@@ -350,13 +457,15 @@ export class Collector {
         if(!s.open)throw new Error('未获得停止参数')
         this.progress(s.id,'已读取停止参数')
         const code=s.open.value.code
-        if(faultFamily(code))await this.run({sample:s.id,op:'fault'},'将参数地址与异常记录及保存的上下文交叉核对',signal)
         if([3,4].includes(subtype(s)??0))await this.run({sample:s.id,op:'power'},'根据电源子型定位请求或持锁线程',signal)
-        await this.modules(s,signal)
-        this.progress(s.id,'已读取第一批证据')
         await this.run({sample:s.id,op:'stack'},'保留当前线程与停止路径',signal)
-        if(exceptionFamily(code))await this.run({sample:s.id,op:'exception'},'比较异常上下文与当前线程的调用路径',signal)
-        if(s.power?.value.threadId)await this.run({sample:s.id,op:'stack',threadId:s.power.value.threadId},'定位持锁线程的等待路径',signal)
+        if(contextFamily(code))await this.run({sample:s.id,op:'exception'},'比较异常上下文与当前线程的调用路径',signal)
+        if(s.power?.value.threadId)await this.run({sample:s.id,op:'stack',threadId:s.power.value.threadId},
+          subtype(s)===3?'核对请求关联线程的执行路径':'定位持锁线程的等待路径',signal)
+        // 展开栈可能实际加载延迟符号。只在展开后读取故障标签与全量模块页，避免二次扫描。
+        if(faultFamily(code))await this.run({sample:s.id,op:'fault'},'将参数地址与可用的异常记录及上下文交叉核对',signal)
+        this.progress(s.id,'已读取第一批证据')
+        await this.modules(s,signal)
         if(this.file.replay&&s.id==='A')await this.run({sample:s.id,op:'wait'},'探测小型快照的队列覆盖',signal)
         s.status=s.moduleCoverage==='complete'&&!this.file.evidence.slice(start).some(e=>e.coverage!=='complete')?'ready':'partial'
       }catch(error) {
@@ -426,7 +535,7 @@ export class Collector {
       for(const [i,id] of selection.entries()){
         const before=old.get(id)!
         const m=s.modules.find(m=>m.id===id)
-        if(!m||before.name!==m.name||before.base!==m.base) throw new Error('模块范围发生变化，停止本次重载')
+        if(!m||!sameImage(before,m)) throw new Error('模块映像身份发生变化，停止本次重载')
         this.progress(s.id,'加载 '+m.name,i,selection.length)
         const {item}=await this.read(s,{op:'reload',moduleId:id},'reload','重载 '+m.name,signal,reason,refs[id])
         const after=s.modules.find(mod=>mod.id===id)
@@ -435,11 +544,11 @@ export class Collector {
         changes.push(s.id+' · '+m.name+' · '+symbolNames[before.symbolState]+' → '+label)
       }
       const recheck=(action:Action)=>this.run(action,'符号环境变化后复核现场',signal,true)
-      if(faultFamily(earlier))await recheck({sample:s.id,op:'fault'})
       if([3,4].includes(subtype(s)??0))await recheck({sample:s.id,op:'power'})
       await recheck({sample:s.id,op:'stack'})
-      if(exceptionFamily(earlier))await recheck({sample:s.id,op:'exception'})
+      if(contextFamily(earlier))await recheck({sample:s.id,op:'exception'})
       if(s.power?.value.threadId)await recheck({sample:s.id,op:'stack',threadId:s.power.value.threadId})
+      if(faultFamily(earlier))await recheck({sample:s.id,op:'fault'})
       if(previousThread)await recheck({sample:s.id,op:'threads'})
       const keys=new Set<string>()
       for(const entry of lookup.slice(-16).reverse()){

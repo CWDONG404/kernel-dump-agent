@@ -9,6 +9,8 @@ export const folded=(n:string)=>n.toLowerCase().replace(/\.(sys|exe|dll)$/,'')
 export const moduleKey=(name:string)=>name.toLowerCase().split(/[\\/]/).at(-1)??''
 export const isSystemPath=(n:string)=>/^(nt|ntkrnlmp|ntoskrnl|hal|wdf01000|fltmgr|ndis|storport|pci|acpi|dxgkrnl|win32kfull|win32kbase|ntfs|tcpip|classpnp|usbhub3|ksecdd|verifier|kernelbase)$/.test(folded(n))
 export const exceptionFamily=(code:number)=>code===0x7e||code===0x1000007e
+// 0x3B 的参数 3 指向 CONTEXT。它没有 0x7E 的独立异常记录，不可要求或声称两项印证。
+export const contextFamily=(code:number)=>exceptionFamily(code)||code===0x3b
 export const faultFamily=(code:number)=>exceptionFamily(code)||[0xa,0xd1,0x3b,0x1e,0x50].includes(code)
 export const subtype=(s:Sample)=>s.open?.value.code===0x9f?Number(s.open.value.args[0]):undefined
 export const resolveModule=(s:Sample,id?:string)=>s.modules.find(m=>m.loaded&&m.id===id)
@@ -40,6 +42,9 @@ function uncertainty(m?:NativeModule) {
   return ''
 }
 export function describe(s:Sample):Finding {
+  return describeSample(s)
+}
+function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
   const base=s.open
   if(!base) return {
     target:s.id,code:'—',name:'',headline:s.status==='opening'?'正在读取转储':'未能读取故障现场',
@@ -110,15 +115,18 @@ export function describe(s:Sample):Finding {
     location=uniqueIP&&m?(symbol||m.name+(f?.rva?' + '+displayAddress(f.rva):'')):displayAddress(f?.ip)
     if(contradiction) {
       level='conflict'
-      summary='停止参数、异常记录或保存的指令地址互相矛盾。暂缓归属判断。'
+      summary=code===0x3b?'第 2 参数与保存上下文的指令地址冲突。暂缓归属判断。':'停止参数、异常记录或保存的指令地址互相矛盾。暂缓归属判断。'
       gaps.push('现场记录不一致，需要分别核对异常和上下文')
     } else if(uniqueIP&&m) {
       level=corroborated?'direct':'linked'
       const access=f?.access?({read:'读',write:'写',execute:'执行'}[f.access]+'访问，'):''
-      summary=access+'参数中的指令地址落在 '+m.name+' 的加载范围内。'+(corroborated?'上下文和异常记录均相符。':'仍需独立核实故障前的调用路径。')
+      summary=access+'参数中的指令地址落在 '+m.name+' 的加载范围内。'+(corroborated?'上下文和异常记录均相符。':
+        code===0x3b&&f?.contextIP==='match'?'保存的 RIP 与第 2 参数一致。仍需核实异常对象来源。':'仍需独立核实故障前的调用路径。')
     } else gaps.push('指令地址没有唯一、完整的模块范围匹配')
-    next=exceptionFamily(code)?'检查异常上下文栈、指令操作数和对象生存期，排除更早的内存破坏。':'核查访问对象的来源、上下文和此前的释放路径。'
+    next=contextFamily(code)?'检查异常上下文栈、指令操作数和对象生存期，排除更早的内存破坏。':'核查访问对象的来源、上下文和此前的释放路径。'
     if(exceptionFamily(code)&&!corroborated&&!contradiction) gaps.push('异常记录和上下文尚未全部印证该地址')
+    if(code===0x3b&&f?.contextIP!=='match'&&!contradiction)gaps.push('第 3 参数指向的上下文尚未印证该地址')
+    if(contextFamily(code)&&!s.stacks.some(st=>st.value.threadId==='exception'))gaps.push('尚未取得保存的异常上下文栈')
     if(uniqueIP&&m) add(m,{role:contradiction?'possibleVictim':isSystemPath(m.name)?'observer':'site',level,
       reason:contradiction?'参数地址在模块范围内，但保存的现场互相冲突。':'故障指令地址唯一映射到此模块。'+(corroborated?'另有两项现场核验。':''),
       against:'发生异常的代码可能使用了上游传入的坏对象，现场位置不能证明损坏来源。',next,refs:[...refs]})
@@ -134,7 +142,15 @@ export function describe(s:Sample):Finding {
   for(const stack of stacks) {
     const thread=stack.value.threadId
     if(!['exception','current',preferred].includes(thread))continue
-    if(stack.value.truncated)gaps.push('调用栈只覆盖已读部分，尾部未完整展开')
+    const {frames,truncated,contextRestored}=stack.value
+    const start=gaps.length
+    if(truncated)gaps.push('调用栈只覆盖已读部分，尾部未完整展开')
+    if(!contextRestored)gaps.push('调试器未恢复原线程上下文，需要重开会话')
+    if(!frames.length)gaps.push('未取得可核验的栈帧')
+    else if(frames.length===1&&!truncated)gaps.push('仅取得栈顶，无法核实完整调用路径')
+    if(frames.some(f=>f.mapping!=='unique'))gaps.push('有栈帧无法唯一映射到模块，调用路径仅供局部核对')
+    if(incomplete?.has(stack.ref)&&gaps.length===start)gaps.push('部分调用栈未完整核实，需检查原始记录')
+    if(gaps.length>start)refs.push(stack.ref)
     for(const frame of stack.value.frames){
       if(frame.mapping!=='unique'||candidates.length>=10) continue
       const m=resolveModule(s,frame.moduleId)
@@ -221,7 +237,7 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
     if(!x||!y||!m||!n||x.mapping!=='unique'||y.mapping!=='unique') { pair.missing.push('存在未唯一映射的指令地址'); return pair }
     const sameBin=!!m.timestamp&&m.timestamp===n.timestamp&&m.size===n.size&&(!m.checksum||!n.checksum||m.checksum===n.checksum)&&(!m.pdbKey||!n.pdbKey||m.pdbKey===n.pdbKey)
     const sameSite=!!x.rva&&x.rva===y.rva&&sameBin&&moduleKey(m.name)===moduleKey(n.name)
-    if(sameSite&&(!x.access||!y.access||x.access===y.access)&&(!exceptionFamily(code)||Number(BigInt(a.open.value.args[0]!)&0xffffffffn)===Number(BigInt(b.open.value.args[0]!)&0xffffffffn))){
+    if(sameSite&&(!x.access||!y.access||x.access===y.access)&&(!contextFamily(code)||Number(BigInt(a.open.value.args[0]!)&0xffffffffn)===Number(BigInt(b.open.value.args[0]!)&0xffffffffn))){
       pair.common.push('模块映像标识相近，故障 RVA 一致')
       return {...pair,kind:'similar',reason:'故障位置相符。相同的访问点可能接收多种来源的异常对象。',next:'比较异常对象来源和上一层调用者，按相同复现条件交叉验证。'}
     }
@@ -232,7 +248,8 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
 
 export function revise(file:CaseFile,trigger:string,extra:string[]=[]):Judgment {
   const prev=current(file)
-  const findings=file.samples.map(describe)
+  const incomplete=new Set(file.evidence.filter(e=>e.coverage!=='complete').map(e=>e.id))
+  const findings=file.samples.map(s=>describeSample(s,incomplete))
   const pairs=file.samples.flatMap((s,i)=>file.samples.slice(i+1).map(t=>compare(s,t,findings)))
   const changes:string[]=[...extra]
   for(const row of pairs) {

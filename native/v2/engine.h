@@ -58,6 +58,7 @@ struct Module {
 struct SymbolReport {
     Object data;
     std::string state;
+    bool identityVerified = false;
     bool types = false;
 };
 
@@ -116,7 +117,7 @@ class Session {
     void Modules(const Fields& fields, Result& result);
     void Reload(const Fields& fields, Result& result);
     void Lookup(const Fields& fields, Result& result);
-    void Location(Object& target, ULONG64 ip);
+    bool Location(Object& target, ULONG64 ip, std::unordered_map<ULONG, std::string>* states = nullptr);
     bool SavedContext(CONTEXT& context);
     void Fault(Result& result);
     void Stack(const Fields& fields, Result& result);

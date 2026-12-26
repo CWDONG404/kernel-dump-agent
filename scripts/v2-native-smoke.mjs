@@ -3,10 +3,10 @@ import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { after, test } from 'node:test'
+import { register } from 'tsx/esm/api'
 
 import { fixtureDump, windowsFixture } from './fixture-dump.mjs'
 import { buildExample, dumpWithImage, environment, powerFixture } from './v2-native-fixture.mjs'
@@ -17,13 +17,17 @@ const archive = process.argv.includes('--archive')
 const executable = archive
   ? resolve(process.env.KDA_PACKAGE_PATH || 'release/win-unpacked', 'resources/native/dump-engine.exe')
   : resolve('resources/native/dump-engine.exe')
-const workspace = mkdtempSync(join(tmpdir(), 'kda-v2-native-'))
+const root = resolve('.tmp')
+mkdirSync(root, { recursive: true })
+const workspace = mkdtempSync(join(root, 'kda-v2-native-'))
 const dir = join(workspace, '合成样本')
 mkdirSync(dir)
 const dumpPath = join(dir, '蓝屏样本 01.dmp')
-const options = { cwd: dirname(executable), windowsHide: true, env: environment(), timeout: 35_000 }
+const options = { cwd: dirname(executable), windowsHide: true,
+  env: { ...environment(), APPDATA: workspace, LOCALAPPDATA: workspace, USERPROFILE: workspace, TMP: workspace, TEMP: workspace },
+  timeout: 35_000 }
 after(() => {
-  assert.equal(dirname(resolve(workspace)), resolve(tmpdir()))
+  assert.equal(dirname(resolve(workspace)), root)
   assert.ok(basename(workspace).startsWith('kda-v2-native-'))
   rmSync(workspace, { recursive: true, force: true, maxRetries: 3 })
 })
@@ -119,9 +123,51 @@ test('单进程持续调查和模块分页，保留 64 位值以及冲突证据'
   assert.equal(unowned.complete, false)
   const [, bytes] = session(fixtureDump({ withPage: true }), open, fault, close)
   assert.equal(success(bytes).mnemonic.toLowerCase(), 'int')
-  const [, systemService] = session(fixtureDump({ code: 0x3b }), open, fault, close)
+  const [, systemService, serviceStack] = session(fixtureDump({ code: 0x3b }), open, fault, exception, close)
   assert.equal(success(systemService).contextIP, 'match')
   assert.equal(systemService.data.exceptionRecord, undefined)
+  assert.equal(success(serviceStack).frames[0].ip, systemService.data.ip)
+  assert.equal(serviceStack.complete, false)
+  assert.match(serviceStack.reason, /仅取得栈顶/)
+})
+
+// 故障模块刻意在 256 条分页边界后，名称池与模块表完全分开。
+function manyModules() {
+  const data = fixtureDump()
+  const count = 301, names = 0x25000, stride = 48
+  data.fill(0, 0x19000, names + stride * count)
+  data.writeUInt32LE(count, 0x2034)
+  data.writeUInt32LE(names, 0x2038)
+  data.writeUInt32LE(stride * count, 0x203c)
+  for (let i = 0; i < count; ++i) {
+    const row = 0x19000 + i * 0x90, pool = names + i * stride
+    const name = i === 0 ? 'ntoskrnl.exe' : i === count - 1 ? 'ExampleIO.sys' : 'Driver' + i + '.sys'
+    const base = i === 0 ? 0xfffff80110000000n : i === count - 1 ? 0xfffff80220400000n : 0xfffff80120000000n + BigInt(i) * 0x20000n
+    data.writeUInt32LE(pool, row)
+    data.writeBigUInt64LE(base, row + 0x38)
+    data.writeBigUInt64LE(base + 0x1000n, row + 0x40)
+    data.writeUInt32LE(i === 0 ? 0x2000000 : 0x20000, row + 0x48)
+    data.writeUInt32LE(0x62400001, row + 0x88)
+    data.writeUInt32LE(name.length, pool)
+    data.write(name, pool + 4, 'utf16le')
+  }
+  return data
+}
+
+test('301 个模块分两页，保留尾页中的直接故障模块', () => {
+  const [start, first, tail, event] = session(manyModules(), open, modules,
+    { ...modules, offset: '256' }, fault, close)
+  assert.equal(success(start).loaded, 301)
+  assert.equal(success(first).total, 301)
+  assert.equal(first.data.nextOffset, 256)
+  assert.equal(success(tail).nextOffset, null)
+  assert.equal(tail.data.total, 301)
+  assert.deepEqual(first.data.missing, [])
+  assert.deepEqual(tail.data.missing, [])
+  const rows = [...first.data.modules, ...tail.data.modules]
+  assert.deepEqual(rows.map(m => m.id), Array.from({length: 301}, (_, i) => 'm' + i))
+  assert.equal(rows.at(-1).name, 'ExampleIO.sys')
+  assert.equal(success(event).moduleId, 'm300')
 })
 
 test('调用栈超限可见，增加预算可取得新帧，缺少线程页时明确说明', () => {
@@ -254,9 +300,76 @@ test('自有 PE/PDB 的未命中、错误身份、符号重载、导出、类型
   assert.equal(success(fromDump).from, 'dump')
   assert.equal(fromDump.data.address, fromPe.data.address)
   assert.equal(success(withPdb).module.candidatePdbGuid, local.pdbGuid)
+  // 保存 PE 页而非正常的栈，DbgEng 有可能返回成功和多帧，不能据此声称完整。
+  const [, oddStack] = session(dumpWithImage(sample), open, stack, close)
+  assert.ok(success(oddStack).frames.length)
+  assert.equal(oddStack.complete, false)
+  if (oddStack.data.frames.some(frame => frame.mapping !== 'unique')) assert.match(oddStack.reason, /无法唯一映射/)
   if (!noDia) {
     assert.equal(withPdb.data.module.symbolState, 'matched')
     assert.ok(success(resolved).symbol.endsWith('!KdaTestExport'))
+  }
+})
+
+test('真实 DbgEng 与采集器联动，复核延迟加载、重开后按需恢复、动作与维护分账', async () => {
+  const unregister = register()
+  const { EnginePool } = await import('../src/main/v2/bridge.ts')
+  const { Collector } = await import('../src/main/v2/collector.ts')
+  const { inspect } = await import('../src/main/v2/files.ts')
+  const { newCase, addSample, Journal } = await import('../src/main/v2/journal.ts')
+  const pool = new EnginePool({ exe: executable, scratch: workspace })
+  try {
+    const file = newCase('生成的驱动和长列表')
+    const journal = new Journal(file)
+    const collector = new Collector(journal, { pool })
+    const signal = new AbortController().signal
+    const sample = buildExample(workspace, 3)
+    for (const [i, data] of [sample.dump, manyModules(), fixtureDump({ code: 0x3b })].entries()) {
+      const path = join(dir, 'generated-' + i + '.dmp')
+      writeFileSync(path, data)
+      const added = addSample(file, await inspect(path))
+      if (!i) added.roots = [sample.dir]
+    }
+    await collector.initial(file.samples, signal)
+    const [s, large, service] = file.samples
+    assert.ok(service.stacks.some(x => x.value.threadId === 'exception'), service.error)
+    assert.equal(service.fault.value.contextIP, 'match')
+    const decision = file.judgments.at(-1).findings.find(f => f.target === service.id)
+    assert.equal(decision.level, 'linked')
+    assert.match(decision.summary, /保存的 RIP/)
+    assert.ok(decision.gaps.some(g => g.includes('仅取得栈顶')))
+    assert.equal(large.moduleCoverage, 'complete', large.error)
+    assert.equal(large.modules.length, 301)
+    assert.equal(large.fault.value.moduleId, 'm300')
+    assert.equal(file.evidence.filter(e => e.target === large.id && e.op === 'modules').length, 2)
+    assert.equal(file.evidence.filter(e => e.op === 'symbol-refresh').length, 0)
+    if (noDia && s.modules[1]?.symbolState !== 'matched') return
+    assert.equal(s.modules[1]?.symbolState, 'matched', s.error)
+    assert.match(s.fault.value.symbol, /!KdaTestExport$/)
+    const before = file.evidence.length, original = s.moduleRefs.m1
+    pool.close(s.id)
+    const action = { ...lookup('m1', 'field', 'KdaTestInfo', 'Payload'), sample: s.id }
+    const step = await collector.run(action, '重开后的字段查询', signal)
+    const records = file.evidence.slice(before)
+    assert.deepEqual(records.map(e => e.op), ['reopen', 'session-module', 'session-reload', 'lookup'])
+    assert.equal(records[1].replaces, original)
+    assert.equal(records[2].replaces, records[1].id)
+    assert.equal(s.moduleRefs.m1, records[2].id)
+    assert.deepEqual(step.refs, [records[3].id])
+    assert.equal(s.lookups.at(-1).value.offset, 8)
+    assert.equal(s.modules[1].symbolState, 'matched')
+    for (const entry of records.slice(1)) {
+      const { command, response } = JSON.parse(journal.raw(entry.id))
+      assert.equal(command.moduleId, 'm1')
+      assert.equal(command.op, response.op)
+      assert.equal(entry.instance, records[0].instance)
+    }
+    await collector.run({ ...action, field: 'Header' }, '同一实例的另一个字段', signal)
+    assert.deepEqual(file.evidence.slice(before + 4).map(e => e.op), ['lookup'])
+    assert.equal(s.lookups.at(-1).value.offset, 0)
+  } finally {
+    pool.close()
+    await unregister()
   }
 })
 

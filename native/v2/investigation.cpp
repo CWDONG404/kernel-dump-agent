@@ -60,12 +60,12 @@ bool WalkList(IDebugDataSpaces* memory, ULONG64 head, ULONG offset, ULONG& budge
 
 } // namespace
 
-void Session::Location(Object& target, ULONG64 ip) {
+bool Session::Location(Object& target, ULONG64 ip, std::unordered_map<ULONG, std::string>* states) {
     target.Address("ip", ip);
     std::string mapping;
     const auto* item = Owner(ip, mapping);
     target.Text("mapping", mapping);
-    if (!item) return;
+    if (!item) return false;
     target.Text("moduleId", item->Id());
     target.Text("module", item->name);
     target.Address("rva", ip - item->params.Base);
@@ -73,9 +73,11 @@ void Session::Location(Object& target, ULONG64 ip) {
     DEBUG_MODULE_PARAMETERS params{};
     if (symbols_->GetModuleParameters(1, nullptr, item->index, &params) != S_OK || params.Base != item->params.Base ||
         (params.SymbolType != DEBUG_SYMTYPE_PDB && params.SymbolType != DEBUG_SYMTYPE_DIA &&
-         params.SymbolType != DEBUG_SYMTYPE_EXPORT)) return;
-    const auto state = Inspect(*item).state;
-    if (state != "matched" && state != "exports") return;
+         params.SymbolType != DEBUG_SYMTYPE_EXPORT)) return true;
+    // 同一次展开通常有很多帧属于同一模块。只在本次展开中复用其文件核验结果。
+    const auto state = states && states->contains(item->index) ? states->at(item->index) : Inspect(*item).state;
+    if (states) states->try_emplace(item->index, state);
+    if (state != "matched" && state != "exports") return true;
     wchar_t name[1024]{};
     ULONG64 delta{};
     if (symbols_->GetNameByOffsetWide(ip, name, 1024, nullptr, &delta) == S_OK && delta <= ip - params.Base) {
@@ -85,6 +87,7 @@ void Session::Location(Object& target, ULONG64 ip) {
             target.Address("displacement", delta);
         }
     }
+    return true;
 }
 
 bool Session::SavedContext(CONTEXT& context) {
@@ -98,9 +101,7 @@ void Session::Fault(Result& result) {
     auto& data = result.data;
     const auto ip = FaultIP(code_, args_.data());
     if (!ip) throw std::runtime_error("此停止码或参数没有可信的直接故障 IP，不能用当前调试器位置替代。");
-    Location(data, ip);
-    std::string mapping;
-    if (Owner(ip, mapping)) data.Optional("mnemonic", Mnemonic(memory_.Get(), control_.Get(), ip));
+    if (Location(data, ip)) data.Optional("mnemonic", Mnemonic(memory_.Get(), control_.Get(), ip));
     else result.Partial("故障地址不能唯一映射到已加载模块。");
     if (!IsException(code_)) return;
     if (code_ != 0x3b) {
@@ -312,6 +313,8 @@ void Session::Stack(const Fields& fields, Result& result) {
     if (!count) result.Partial("没有可核验的栈帧，可能缺少栈页或展开信息。");
     if (count > limit) result.Partial("栈帧超过本次请求上限，已明确截断。");
     std::vector<std::string> items;
+    std::unordered_map<ULONG, std::string> states;
+    bool unmapped = false, suspectStack = false;
     for (ULONG i = 0; i < std::min(limit, count); ++i) {
         const auto& frame = frames[i];
         if (!frame.InstructionOffset) {
@@ -322,10 +325,17 @@ void Session::Stack(const Fields& fields, Result& result) {
         data.Number("index", i);
         data.Address("stack", frame.StackOffset);
         data.Address("returnAddress", frame.ReturnOffset);
-        Location(data, frame.InstructionOffset);
+        if (!Location(data, frame.InstructionOffset, &states)) unmapped = true;
+        if (!KernelAddress(frame.StackOffset) || (i && frame.StackOffset < frames[i - 1].StackOffset))
+            suspectStack = true;
         items.push_back(data.Json());
     }
     if (count == 1) result.Partial("仅取得栈顶，无法交叉检查调用者。");
+    // DbgEng 可能在缺少展开信息时以 S_OK 返回部分记录。保留这些帧，但不可宣称已核实整条调用链。
+    if (unmapped) result.Partial("存在无法唯一映射到已加载模块的栈帧。");
+    if (suspectStack) result.Partial("栈指针超出内核范围或回退，不能确认连续展开。");
+    if (count && count <= limit && frames[count - 1].ReturnOffset)
+        result.Partial("末帧仍有未展开的返回地址，可能缺少栈页或展开信息。");
     result.data.Text("threadId", target);
     result.data.Raw("frames", Array(items));
     result.data.Flag("truncated", count > limit);
