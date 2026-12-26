@@ -261,6 +261,7 @@ export class Investigator {
     }
     const result=interpret(file,turn)
     turn.answer=result.answer
+    if(result.positionGap)turn.positionGap=result.positionGap
     turn.localRefs=result.refs
     turn.refs=unique([...result.refs,...(turn.modelRefs??[])])
     turn.endVersion=current(file)!.version

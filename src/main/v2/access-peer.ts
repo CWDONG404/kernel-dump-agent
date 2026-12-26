@@ -4,7 +4,8 @@ import {
   type Evidence,
   type Hypothesis,
   type Sample,
-  type Target
+  type Target,
+  type Turn
 } from '../../shared/v2/case'
 import type { NativeModule } from '../../shared/v2/native'
 import { moduleRecordOps } from '../../shared/v2/module-record'
@@ -187,6 +188,7 @@ interface Result {
   next?: Target
   purpose?: string
   hypothesis?: Hypothesis
+  gap?: Turn['positionGap']
 }
 export function findPeer(file: CaseFile, samples: Sample[], id: Target | undefined): Result {
   const records = new Map(file.evidence.map((e) => [e.id, e]))
@@ -232,6 +234,7 @@ export function findPeer(file: CaseFile, samples: Sample[], id: Target | undefin
   const rule = low ? '按相同操作、相容映像和相同故障偏移' : '按目标映像与对照指令的相对位置'
   if (!low && !a.target)
     return {
+      gap: {anchor:id,ref:anchor.fault!.ref,reason:'noMapping'},
       lines: [
         ...lines,
         id +
@@ -245,7 +248,7 @@ export function findPeer(file: CaseFile, samples: Sample[], id: Target | undefin
         ? rule + ' 找到多个对照（' + candidates.map((p) => p.s.id).join(' / ') + '），请缩小提问范围后重试。'
         : rule + ' 未找到可核实的对照。建议分别检查对象来源，不能据此排除共同上游。'
     )
-    return { lines, refs }
+    return { lines, refs, gap:{anchor:id,ref:anchor.fault!.ref,reason:candidates.length?'ambiguous':'noMatch'} }
   }
   const b = candidates[0]!,
     peer = b.s.id

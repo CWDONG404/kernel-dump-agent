@@ -1063,6 +1063,9 @@ async function check(d, scale) {
       await panel.waitFor()
       const value = await panel.innerText()
       assert.match(value, peer === 'B' ? /RVA 0x12000/ : /低地址 0x0/)
+      assert.match(value,peer==='B'?/ntoskrnl\.exe/i:/ExampleIO\.sys/)
+      assert.equal(await test('peer-from-a').count(),0)
+      assert.match(await page.locator('.finding-header').innerText(),new RegExp('归并建议 · A / '+peer))
       await screen(peer === 'B' ? 'peer-alignment' : 'peer-zero')
       if (peer === 'B') {
         await panel.locator('.ref').first().click()
@@ -1089,6 +1092,8 @@ async function check(d, scale) {
     } else {
       assert.match(await test('completed-turn').innerText(), /停止定向补查/)
       assert.equal(await test('position-check').count(), 0)
+      assert.match(await test('position-stop').innerText(),/停止定向补查/)
+      assert.equal(await test('position-stop').locator('.ref').innerText(),group.file.samples[0].fault.ref)
       await screen('peer-stop')
     }
     await key('Control+n')
@@ -1112,6 +1117,13 @@ async function check(d, scale) {
     assert.equal(answered.file.turns[0].actions, 2)
     assert.equal(answered.file.sends.length, 0)
     assert.match(await test('completed-turn').innerText(), /STATUS_IO_TIMEOUT/)
+    const proof = test('pair-proof')
+    assert.match(await proof.innerText(),/0xc00000b5[\s\S]*0xc0000185/i)
+    assert.deepEqual(await proof.locator('.ref').allTextContents(),answered.file.samples.map(s=>s.fault.ref))
+    await proof.locator('.ref').last().click()
+    await test('raw-content').waitFor()
+    assert.match(await test('raw-content').innerText(),/0xc0000185/i)
+    await close()
     await screen('paging-review')
     await nav('compare')
     await page.getByLabel('仅显示差异').check()

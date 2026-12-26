@@ -221,6 +221,7 @@ export interface Turn {
   modelNote?:string
   modelRefs?:string[]
   localRefs?:string[]
+  positionGap?:{anchor:Target;ref:string;reason:'noMapping'|'ambiguous'|'noMatch'}
   modelChecks?:ModelCheck[]
   plan?:string[]
   bytes?:number

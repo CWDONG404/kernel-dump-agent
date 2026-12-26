@@ -466,7 +466,8 @@ function targetAnswer(file:CaseFile,s:Sample,refs:string[]){
     f.targetPage==='captured'?'目标处可读到一个字节，不能证明整个对象有效。':'没有目标字节的读取结果。'
   return (io?io.text+io.next:'')+access+'目标'+where+'。'+coverage
 }
-export function interpret(file:CaseFile,turn:Turn) {
+export function interpret(file:CaseFile,turn:Turn):{answer:string;refs:string[];positionGap?:Turn['positionGap']} {
+  let positionGap:Turn['positionGap']
   const goal=intent(turn.goal)
   const j=current(file)
   if(!j)return {answer:'没有初查记录，无法回答。',refs:[]}
@@ -497,6 +498,7 @@ export function interpret(file:CaseFile,turn:Turn) {
     const result=findPeer(file,raw,peer.id)
     text.push(...result.lines)
     refs.push(...result.refs)
+    positionGap=result.gap
     if(turn.method==='model'&&turn.calls&&file.grant?.fields.question===false)
       text.push('对照建议由本机按指定起点核验。模型仅获问题类型，未收到问题原文和指定起点。')
   }else if(targetQuestion(goal,turn.goal)){
@@ -581,7 +583,7 @@ export function interpret(file:CaseFile,turn:Turn) {
     }
   }
   const allowed=evidenceInScope(file,turn.scope)
-  return {answer:text.join('\n\n'),refs:unique([...refs,...turn.steps.filter(st=>st.source!=='model').flatMap(st=>st.refs)]).filter(r=>allowed.has(r))}
+  return {positionGap,answer:text.join('\n\n'),refs:unique([...refs,...turn.steps.filter(st=>st.source!=='model').flatMap(st=>st.refs)]).filter(r=>allowed.has(r))}
 }
 export function choiceName(action:Action) {
   return [action.sample,actionNames[action.op],action.threadId??action.name??action.moduleId,action.field].filter(Boolean).join(' · ')

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { lastDirection, PairProof, PositionCheck } from './CrossEvidence'
 import {
   Activity,
   ArrowRight,
@@ -128,7 +129,15 @@ function TrialLinks({ pair }: { pair: Pair }) {
     </div>
   )
 }
-function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
+function JudgmentHead({
+  pair,
+  pairs,
+  direction
+}: {
+  pair: Pair
+  pairs: Pair[]
+  direction: ReturnType<typeof lastDirection>
+}) {
   const { file, judgment, go, question, busy } = useCase()
   const title = {
     separate: '已发现反例，建议分开复现',
@@ -152,17 +161,14 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
   const pendingIO = file.samples.some(
     (s) => isInPage(s) && canFaultDetails(s) && !s.fault?.value.detailed && !failedPageAttempt(file, s)
   )
-  const directed = file.turns
-    .findLast((t) => t.endVersion === judgment?.version && t.hypotheses.some((h) => h.position))
-    ?.hypotheses.find((h) => h.position)?.position
-  const differentPair =
-    directed && ![pair.left + pair.right, pair.right + pair.left].includes(directed.anchor + directed.peer)
+  const directed = direction?.kind === 'pair' ? direction.position : undefined
+  const confirmedPosition = direction?.kind === 'pair' && direction.claim.verdict === 'supported'
   const targets = file.lab === 'access-v1' && file.samples.some((s) => !s.fault?.value.detailed)
   return (
     <div className="finding-header">
       <div className="inline">
         <Hint icon={pair.kind === 'separate' ? Split : GitCompareArrows} tone={condition}>
-          联合判断
+          {pairs.length > 1 ? '归并建议 · ' + pair.left + ' / ' + pair.right : '联合判断'}
         </Hint>
         <button className="link quiet" onClick={() => go('versions')}>
           v{judgment?.version} · {judgment && stamp(judgment.at)} <ChevronRight size={13} />
@@ -170,21 +176,24 @@ function JudgmentHead({ pair, pairs }: { pair: Pair; pairs: Pair[] }) {
         <div className="grow" />
         {lead && <span className="stop-pill mono">{lead.code}</span>}
       </div>
-      <h1>{title}</h1>
+      <h1>{confirmedPosition && pair.kind === 'unknown' ? '位置相符，暂不能归为同一缺陷' : title}</h1>
       <p className="lead">
-        <strong>
-          {pair.left} / {pair.right}
-        </strong>
-        　{pair.reason}
-        {differentPair
-          ? ' ' + directed.anchor + ' / ' + directed.peer + ' 另有访问位置线索，见下方定向对照。'
-          : pairs.some((p) => p !== pair && p.kind === 'unknown') && ' 其余证据不足的样本单独保留。'}
+        {pair.reason}
+        {!direction && pairs.some((p) => p !== pair && p.kind === 'unknown') && ' 其余证据不足的样本单独保留。'}
       </p>
       <div className="inline header-actions">
         <Button kind="soft" size="sm" icon={Network} onClick={() => go('graph', 'all')}>
           查看证据图谱
         </Button>
-        {pair.kind === 'separate' ? (
+        {directed ? (
+          <Button size="sm" icon={ScanSearch} onClick={() => go('overview', directed.peer)}>
+            查看 {directed.peer} 的异常现场
+          </Button>
+        ) : direction?.kind === 'gap' ? (
+          <Button size="sm" icon={ScanSearch} onClick={() => go('overview', direction.a.id)}>
+            检查起点 {direction.a.id}
+          </Button>
+        ) : pair.kind === 'separate' ? (
           <TrialLinks pair={pair} />
         ) : pair.kind === 'duplicate' ? (
           <Button size="sm" icon={GitCompareArrows} onClick={() => go('compare', 'all', pair.left + pair.right)}>
@@ -256,76 +265,16 @@ function PairRows({ pairs, historical = false }: { pairs: Pair[]; historical?: b
     </div>
   )
 }
-// 同一版证据下，两次位置核验分行显示。没有可核对的反向位置时不绘制连接。
-function PositionCheck() {
-  const { file, judgment, go } = useCase()
-  const turn = file.turns.findLast(
-    (t) => t.endVersion === judgment?.version && t.hypotheses.some((h) => h.position)
-  )
-  const h = turn?.hypotheses.find((h) => h.position)
-  if (!h?.position) return null
-  const { anchor, peer, kind, rva, predicted, faultRefs } = h.position
-  const a = file.samples.find((s) => s.id === anchor),
-    b = file.samples.find((s) => s.id === peer)
-  if (
-    !a ||
-    !b ||
-    a.fault?.ref !== faultRefs[0] ||
-    b.fault?.ref !== faultRefs[1] ||
-    a.symbolSnapshot ||
-    b.symbolSnapshot
-  )
-    return null
-  const low = kind === 'low',
-    ok = h.verdict === 'supported',
-    bad = h.verdict === 'challenged'
-  const pair = [anchor, peer].sort().join('')
-  const label = { supported: '位置相符', challenged: '发现反例', open: '等待补查', blocked: '缺少证据' }[h.verdict]
-  const line = (from: string, to: string, offset: string, verified: boolean) => (
-    <div className="position-line">
-      <span>{from}</span>
-      <span className={cn('position-mid mono', verified && 'aligned', !verified && bad && 'different')}>
-        {verified ? offset : label}
-      </span>
-      <span>{to}</span>
-    </div>
-  )
-  return (
-    <Block
-      icon={ScanSearch}
-      title="定向对照"
-      tail={
-        <Button size="sm" kind="ghost" onClick={() => go('compare', 'all', pair)}>
-          并排查看 {anchor} / {peer}
-          <ArrowUpRight size={14} />
-        </Button>
-      }
-    >
-      <div className="position-proof" data-testid="position-check">
-        {line(anchor + (low ? ' 故障指令' : ' 访问目标'), peer + ' 故障指令', 'RVA ' + rva, true)}
-        {line(
-          anchor + (low ? ' 访问目标' : ' 故障指令'),
-          peer + ' 访问目标',
-          (low ? '低地址 ' : 'RVA ') + predicted,
-          ok
-        )}
-        <div className="inline wrap">
-          <p className="grow">
-            {ok ? '位置相符，不足以判定同一缺陷。' : bad ? '对照的目标不同，原位置假设受到反驳。' : h.prediction}
-          </p>
-          <Refs ids={[...faultRefs, ...h.support, ...h.against]} limit={2} />
-        </div>
-      </div>
-    </Block>
-  )
-}
 function MultiOverview({ pairs }: { pairs: Pair[] }) {
   const { file, judgment, go, select } = useCase()
-  const primary = firstPair(pairs)!
+  const direction = lastDirection(file)
+  const key = direction?.kind === 'pair' && [direction.a.id, direction.b.id].sort().join('')
+  const primary = pairs.find((p) => p.left + p.right === key) ?? firstPair(pairs)!
   return (
     <>
-      <JudgmentHead pair={primary} pairs={pairs} />
-      <PositionCheck />
+      <JudgmentHead pair={primary} pairs={pairs} direction={direction} />
+      {direction && <PositionCheck direction={direction} />}
+      {pairs.length === 1 && !direction && <PairProof pair={primary} />}
       <Block
         title="故障现场"
         icon={Activity}
@@ -384,9 +333,11 @@ function MultiOverview({ pairs }: { pairs: Pair[] }) {
           })}
         </div>
       </Block>
-      <Block title="逐对核验" icon={GitCompareArrows} tail={<small>不因共同加载而合并</small>}>
-        <PairRows pairs={pairs} />
-      </Block>
+      {pairs.length > 1 && (
+        <Block title="逐对核验" icon={GitCompareArrows} tail={<small>不因共同加载而合并</small>}>
+          <PairRows pairs={pairs} />
+        </Block>
+      )}
       <NextStep text={primary.next} refs={focusRefs(primary, file.evidence)} />
       <ChangeLog />
     </>
@@ -394,24 +345,26 @@ function MultiOverview({ pairs }: { pairs: Pair[] }) {
 }
 
 function ChangeLog() {
-  const { file, go, judgment } = useCase()
-  if (!judgment || file.judgments.length < 2) return null
+  const { file, go, judgment, modal } = useCase()
+  const previous = file.judgments.at(-2)
+  if (!judgment || !previous) return null
+  const before = previous.evidenceCount
+  const delta =
+    before !== undefined && judgment.evidenceCount !== undefined ? judgment.evidenceCount - before : undefined
   return (
-    <Block
-      title="本次判断的变化"
-      icon={History}
-      tail={
-        <Button size="sm" kind="ghost" onClick={() => go('versions')}>
-          所有版本 <ChevronRight size={14} />
-        </Button>
-      }
-    >
-      <ul className="bullets">
-        {judgment.changes.map((text, i) => (
-          <li key={i}>{text}</li>
-        ))}
-      </ul>
-    </Block>
+    <div className="judgment-strip">
+      <button className="link revision-origin" onClick={() => modal('revision', String(previous.version))}>
+        <History size={15} />
+        <span>
+          v{previous.version} → v{judgment.version}
+        </span>
+        <b>核对本次变化</b>
+        {delta !== undefined && delta > 0 && <small>新增 {delta} 条记录</small>}
+      </button>
+      <Button size="sm" kind="ghost" onClick={() => go('versions')}>
+        所有版本 <ChevronRight size={14} />
+      </Button>
+    </div>
   )
 }
 function CandidateTable({ row }: { row: Finding }) {
@@ -954,9 +907,13 @@ export function Compare() {
     const facts = operationFacts(s)
     const io = pageCheck(s)
     const location = fault && framePosition(s, fault)
-    const normalized = location && (location.moduleId
-      ? location.relative ?? location.label
-      : location.recomputed ? '相对地址冲突，需复核' : '未核实映像位置')
+    const normalized =
+      location &&
+      (location.moduleId
+        ? (location.relative ?? location.label)
+        : location.recomputed
+          ? '相对地址冲突，需复核'
+          : '未核实映像位置')
     const image = lead?.moduleId ? s.modules.find((m) => m.id === lead.moduleId) : undefined
     const rows: [string, string | number | undefined, string | undefined][] = [
       [subjects.some((v) => diagnostic(v.open?.value.code)) ? '诊断码' : '停止码', f?.code, s.open?.ref],
