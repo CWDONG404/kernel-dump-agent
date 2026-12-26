@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto'
 import { basename, dirname, extname } from 'node:path'
 import type { Sample } from '../../shared/v2/case'
 import { type Consent } from './agent'
-import { type Collector, type Progress } from './collector'
-import { filePath, localDirectory, localTarget } from './files'
+import { type Collector, type Progress, type SymbolPaths } from './collector'
+import { filePath, localTarget } from './files'
 import { folded } from './judgment'
 import {
   fetchPublicKernelImage, fetchPublicSymbols, planModuleSymbols, resolvePublicKernelImage, verifyPdb,
@@ -16,7 +16,6 @@ export function importantModules(s:Sample) {
   return [...new Set(ids.filter((id):id is string=>!!id&&s.modules.some(m=>m.id===id&&m.loaded)))].slice(0,12)
 }
 
-const uniquePaths=(paths:string[])=>[...new Map(paths.map(p=>[p.toLowerCase(),p])).values()]
 const sameName=(x?:string,y?:string)=>!!x&&!!y&&x.toLowerCase()===y.toLowerCase()
 export class SymbolManagement {
   constructor(private collector:Collector,private cacheDir:string,private consent:Consent,private progress:Progress) {}
@@ -24,17 +23,11 @@ export class SymbolManagement {
     if(this.collector.file.replay)throw new Error('教学快照没有可绑定的转储。请在本机案件配置符号。')
     if(!s.open)throw new Error('请先打开转储')
   }
-  async configure(s:Sample,paths:string[],signal:AbortSignal,reason:string,specific:string[]=[]){
-    this.validate(s)
-    const canonical=uniquePaths(await Promise.all(paths.map(localDirectory)))
-    if(canonical.length>20)throw new Error('每个样本最多配置 20 个私有符号目录')
-    if(canonical.some(p=>p.length<=3))throw new Error('请使用具体子目录，不允许把整个磁盘加入符号路径')
-    const before=[...s.roots]
-    s.roots=canonical
-    this.collector.journal.add(s.id,{title:reason,detail:'私有目录 '+s.roots.length+' 处 · '+(s.publicSymbols?'已启用核验缓存':'仅本地指定目录'),op:'paths',source:'symbols',coverage:'complete'},
-      {before,after:s.roots,cache:s.publicSymbols?s.publicRoots:[]})
+  async configure(s:Sample,paths:string[],signal:AbortSignal,reason:string,specific:string[]=[],
+    cache:Omit<SymbolPaths,'roots'>=s){
     const selection=[...new Set([...specific,...importantModules(s)])]
-    await this.collector.resymbol(s,selection,signal,reason)
+    await this.collector.resymbol(s,selection,signal,reason,
+      {roots:paths,publicSymbols:cache.publicSymbols,publicRoots:cache.publicRoots})
   }
   async includePdb(s:Sample,path:string,signal:AbortSignal) {
     this.validate(s)
@@ -125,10 +118,8 @@ export class SymbolManagement {
       }
     }
     signal.throwIfAborted()
-    s.publicSymbols=true
-    s.publicRoots=[this.cacheDir]
     const ids=s.modules.filter(m=>m.loaded&&accepted.some(r=>sameName(m.name,r.moduleName)||sameName(m.pdbName,r.pdbName))).map(m=>m.id)
-    await this.configure(s,s.roots,signal,'使用已核验的微软公共缓存',ids)
+    await this.configure(s,s.roots,signal,'使用已核验的微软公共缓存',ids,{publicSymbols:true,publicRoots:[this.cacheDir]})
     const matched=s.modules.filter(m=>m.symbolState==='matched').length
     return '通过核验的 PDB '+accepted.length+' 份 · 当前样本已匹配 '+matched+' 个模块，具体来源见符号中心。'
   }

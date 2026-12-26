@@ -18,7 +18,7 @@ export type Request =
   | {op:'manual';entry:ManualEntry}
   | {op:'trial';entry:TrialInput}
   | {op:'tool';action:Action}
-  | {op:'addRoot'|'addPdb'|'download'|'retry'|'relink'|'locate';sample:Target}
+  | {op:'addRoot'|'addPdb'|'download'|'retry'|'fingerprint'|'relink'|'locate';sample:Target}
   | {op:'cache';sample:Target;enabled:boolean}
   | {op:'removeRoot';sample:Target;index:number}
   | {op:'reload';sample:Target;moduleId?:string}

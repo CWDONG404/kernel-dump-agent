@@ -448,6 +448,19 @@ test('真实 DbgEng 与采集器联动，复核延迟加载、重开后按需恢
     await collector.run({ ...action, field: 'Header' }, '同一实例的另一个字段', signal)
     assert.deepEqual(file.evidence.slice(before + 4).map(e => e.op), ['lookup'])
     assert.equal(s.lookups.at(-1).value.offset, 0)
+    const priorEpoch = s.epoch
+    const priorModule = s.moduleRefs.m1
+    await collector.resymbol(s, ['m1'], signal, '使用原目录复核符号')
+    assert.equal(s.epoch, priorEpoch + 1)
+    assert.notEqual(s.moduleRefs.m1, priorModule)
+    assert.equal(s.modules[1].symbolState, 'matched')
+    assert.equal(s.lookups.length, 2)
+    const view = structuredClone(s)
+    await assert.rejects(collector.resymbol(s, ['m1'], signal, '添加失效目录', {
+      roots: [...s.roots, join(dir, '不存在的目录')], publicSymbols: false
+    }), /保留上次调查视图/)
+    assert.deepEqual(s, view)
+    assert.equal(file.evidence.at(-1).op, 'symbol-rollback')
   } finally {
     pool.close()
     gate.close()
@@ -491,6 +504,16 @@ if (publicTests) {
     assert.equal(success(partial).total, 65)
     assert.equal(partial.complete, false)
     assert.equal(partial.data.threads.some(t => [107,118].includes(Number(BigInt(t.tid)))), false)
+    // 先由 /4 参数中的已验证对象登记 t0，再让进程列表给出不符的 PID。
+    // 既有对象仍可独立取证，但必须拒绝给它补上错误的进程关联。
+    const conflict = powerFixture('pnp', legacy)
+    conflict.writeBigUInt64LE(999n, 0x17800 + 0x4c8)
+    const [, , prior, checked] = session(conflict, pubOpen, kernel, power, threads, close)
+    const held = success(checked).threads.find(t=>t.id===success(prior).threadId)
+    assert.ok(held)
+    assert.equal(held.process, undefined)
+    assert.equal(checked.complete, false)
+    assert.ok(checked.data.threads.some(t=>t.process))
   })
   test('0x9F 追加操作独立核对电源目标、回调地址和线程等待态，拒绝外部地址', () => {
     for (const mode of ['power', 'resume', 'wrong-operation', 'unknown-completion', 'other-request', 'pnp', 'running']) {

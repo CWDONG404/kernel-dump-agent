@@ -7,6 +7,7 @@ import type { EnginePool, Query } from '../src/main/v2/bridge'
 import { Collector } from '../src/main/v2/collector'
 import { inspect } from '../src/main/v2/files'
 import { addSample, Journal, newCase } from '../src/main/v2/journal'
+import { SymbolManagement } from '../src/main/v2/symbol-management'
 import { current } from '../src/shared/v2/case'
 import type { NativeModule, NativeModules, NativeOpen } from '../src/shared/v2/native'
 
@@ -131,6 +132,100 @@ test('模块覆盖按实际清单计算，PDB 异常不等于模块缺失，部�
   const finding = current(file)!.findings[0]!
   assert(finding.refs.includes(stack.id))
   assert(finding.gaps.some(g => g.includes('调用栈未完整核实')))
+})
+
+test('新符号目录重载被拒绝，保留原版模块、现场和人工记录，候选原文可查但不替换成功记录',async t=>{
+  const {file,sample,state,collector,reopen,signal,journal}=await prepare(t)
+  const manual=journal.add(sample.id,{op:'manual',title:'人工描述',detail:'合成记录',source:'manual',coverage:'complete'},'合成')
+  sample.waits={ref:manual.id,value:{state:'unknown',phase:'演练',basis:'合成',origin:'manual'}}
+  const before=structuredClone(sample),judgment=current(file),start=file.evidence.length
+  const management=new SymbolManagement(collector,dirname(sample.file.path),async()=>false,()=>{})
+  reopen()
+  state.changedPdb=true
+  await assert.rejects(management.configure(sample,[dirname(sample.file.path)],signal,'添加符号目录'),/PDB.*已保留/)
+  assert.deepEqual(sample,before)
+  assert.equal(current(file),judgment)
+  const failed=file.evidence.slice(start)
+  assert.equal(failed.at(-1)?.op,'symbol-rollback')
+  assert.ok(failed.every(e=>!e.replaces&&e.epoch===before.epoch))
+  const rejected=failed.find(e=>e.op==='symbol-attempt-reload')!
+  assert.equal(rejected.coverage,'failed')
+  assert.equal(JSON.parse(journal.raw(rejected.id)).response.data.module.pdbGuid,'D'.repeat(32))
+  assert.equal(file.samples[0],sample)
+  state.changedPdb=false
+  reopen()
+  await management.configure(sample,[dirname(sample.file.path)],signal,'重新加入目录')
+  assert.equal(sample.epoch,before.epoch+1)
+  assert.deepEqual(sample.roots,[dirname(sample.file.path)])
+  assert.equal(sample.waits?.ref,manual.id)
+  assert.notEqual(sample.open?.ref,before.open?.ref)
+  assert.equal(current(file)!.version,judgment!.version+1)
+  assert.ok(file.evidence.filter(e=>e.epoch===sample.epoch).every(e=>!e.op.startsWith('symbol-attempt-')))
+  assert.equal(JSON.parse(journal.raw(sample.open!.ref)).response.op,'open')
+})
+
+test('撤回私有与缓存权限在取消和失败时仍然生效，历史只读，成功重建后解除锁定',async t=>{
+  const {file,sample,collector,reopen,signal,calls,journal}=await prepare(t)
+  const dir=dirname(sample.file.path)
+  const missing=join(dir,'仅测试未创建的失效目录')
+  const view=sample.stacks,epoch=sample.epoch
+  sample.roots=[dir,missing]
+  sample.publicRoots=[dir]
+  sample.publicSymbols=true
+  const management=new SymbolManagement(collector,dir,async()=>false,()=>{})
+  await assert.rejects(management.configure(sample,[missing],AbortSignal.abort(),'移除目录'),{name:'AbortError'})
+  assert.deepEqual(sample.roots,[missing])
+  assert.equal(sample.publicSymbols,true)
+  assert.equal(file.evidence.at(-1)?.coverage,'cancelled')
+  await assert.rejects(management.configure(sample,sample.roots,signal,'关闭公共缓存',[],
+    {publicSymbols:false,publicRoots:sample.publicRoots}),/授权已撤回/)
+  assert.equal(sample.publicSymbols,false)
+  assert.deepEqual(sample.roots,[missing])
+  assert.equal(sample.epoch,epoch)
+  assert.equal(sample.stacks,view)
+  assert.equal(sample.symbolSnapshot?.ref,file.evidence.at(-1)!.id)
+  assert.match(journal.raw(sample.symbolSnapshot!.ref),/关闭公共缓存/)
+  const count=calls.length
+  await assert.rejects(collector.run({op:'stack',sample:sample.id},'旧线程查询',signal,true),/授权已撤回/)
+  assert.equal(calls.length,count)
+  reopen()
+  await management.configure(sample,[],signal,'按保留权限恢复')
+  assert.equal(sample.epoch,epoch+1)
+  assert.equal(sample.symbolSnapshot,undefined)
+  assert.deepEqual(sample.roots,[])
+  assert.equal(sample.publicSymbols,false)
+  assert.equal(sample.open!.value.symbolPath,'')
+  await collector.run({op:'stack',sample:sample.id},'新线程查询',signal,true)
+})
+
+test('按 UTF-8 预检私有和公共目录的合计长度，不在失败前尝试访问拟添加的路径',async t=>{
+  const {sample,collector,calls,signal}=await prepare(t)
+  const dir=dirname(sample.file.path)
+  const management=new SymbolManagement(collector,dir,async()=>false,()=>{})
+  const paths=Array.from({length:20},(_,i)=>join(dir,'中文'.repeat(130)+i))
+  const before=structuredClone(sample),count=calls.length
+  assert.ok(paths.join(';').length<16384)
+  assert.ok(Buffer.byteLength(paths.join(';'))>16384)
+  await assert.rejects(management.configure(sample,paths,signal,'超限'),/16 KiB/)
+  await assert.rejects(management.configure(sample,paths.slice(0,19),signal,'公共缓存致超限',[],
+    {publicSymbols:true,publicRoots:paths.slice(19)}),/16 KiB/)
+  await assert.rejects(management.configure(sample,[...paths,dir],signal,'条目上限'),/20 个/)
+  assert.equal(calls.length,count)
+  assert.deepEqual(sample,before)
+})
+
+test('提交候选符号视图时本地写入失败，撤回本次视图与判断版本，仍保留原始尝试',async t=>{
+  const {file,sample,collector,reopen,signal,journal}=await prepare(t)
+  const before=structuredClone(sample),judgment=current(file)
+  reopen()
+  const save=journal.save.bind(journal)
+  let fail=true
+  t.mock.method(journal,'save',()=>{if(fail){fail=false;throw Error('模拟写入中断')}save()})
+  await assert.rejects(collector.resymbol(sample,['m0'],signal,'重新验证符号'),/模拟写入中断/)
+  assert.deepEqual(sample,before)
+  assert.equal(current(file),judgment)
+  assert.equal(file.evidence.at(-1)?.op,'symbol-rollback')
+  assert.ok(file.evidence.some(e=>e.op==='symbol-attempt-reload'))
 })
 
 test('显式缺失保留同页其他模块，覆盖状态为部分', async t => {

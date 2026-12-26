@@ -147,6 +147,8 @@ export async function hashFile(file: FileIdentity, signal: AbortSignal, progress
     const sha = createHash('sha256')
     let bytes = 0
     if (stamp(await source.stat({ bigint: true })) !== file.stamp) throw new Error('打开前文件已被替换')
+    progress?.(0)
+    signal.throwIfAborted()
     const stream = source.createReadStream({ autoClose: false, signal, highWaterMark: 4 * 1024 * 1024 })
     for await (const chunk of stream) {
       signal.throwIfAborted()
@@ -156,6 +158,7 @@ export async function hashFile(file: FileIdentity, signal: AbortSignal, progress
     }
     signal.throwIfAborted()
     await verifyStamp(file)
+    signal.throwIfAborted()
     if (bytes !== file.bytes) throw new Error('转储读取不完整，不能确认内容身份')
     const digest = sha.digest('hex')
     if (file.sha256 && file.sha256 !== digest) throw new Error('所选文件与案件不符，已保留原记录')

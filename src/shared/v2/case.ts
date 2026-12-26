@@ -102,6 +102,8 @@ export interface Sample {
   roots:string[]
   publicSymbols:boolean
   publicRoots?:string[]
+  // 用户已撤回符号目录，但按新范围重建未完成。旧证据可查，不能继续依赖旧视图执行调查。
+  symbolSnapshot?:{ref:string;reason:string}
   // 优先级、去重只在本样本的同一符号代内生效。
   actions:Record<string,string>
 }

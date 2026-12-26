@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { actionNames, displayAddress, stopCode, symbolNames, type Action, type Activity, type Coverage, type Evidence, type Sample, type Step, type Target } from '../../shared/v2/case'
 import type { NativeData, NativeModule, NativeOp, NativeResult, NativeThreads } from '../../shared/v2/native'
 import { type Engine, type EnginePool, type Query } from './bridge'
-import { hashFile, localDirectory, verifyStamp } from './files'
+import { filePath, hashFile, localDirectory, verifyStamp } from './files'
 import { Journal, requireSample } from './journal'
 import { contextFamily, faultFamily, revise, subtype } from './judgment'
 import { exerciseOpen, exerciseRead, exerciseWait } from './replay'
@@ -28,6 +28,7 @@ export function actionKey(a:Action){
 export function allowed(s:Sample,action:Action,replay:boolean) {
   const a=actionShape.parse(action)
   if(s.id!==a.sample||!s.open)throw new Error('必须先打开该样本并核实目标')
+  if(s.symbolSnapshot)throw new Error(s.symbolSnapshot.reason)
   const code=s.open.value.code
   if(a.op==='power'&&![3,4].includes(subtype(s)??0))throw new Error('此电源分支与停止参数不符')
   if(a.op==='fault'&&!faultFamily(code))throw new Error('没有适用于此停止码的直接故障地址')
@@ -339,6 +340,26 @@ export interface CollectorConfig {
   progress?:Progress
   latency?:number
 }
+export type SymbolPaths=Pick<Sample,'roots'|'publicSymbols'|'publicRoots'>
+function pathKey(path:string) { return path.replace(/[\\/]+$/,'').toLowerCase() }
+function uniqueDirs(items:string[]) {
+  return [...new Map(items.map(dir=>[pathKey(dir),dir])).values()]
+}
+function symbolPath(settings:SymbolPaths) {
+  const privateDirs=uniqueDirs(settings.roots)
+  const publicDirs=settings.publicSymbols?settings.publicRoots??[]:[]
+  const all=uniqueDirs([...privateDirs,...publicDirs]).map(path=>filePath(path,true))
+  if(privateDirs.length>20)throw new Error('每个样本最多配置 20 个私有符号目录')
+  if(all.some(p=>p.length<=3))throw new Error('请使用具体子目录，不允许把整个磁盘加入符号路径')
+  if(all.length>32||Buffer.byteLength(all.join(';'),'utf8')>16*1024)
+    throw new Error('符号目录合计超过调试器的 32 项或 16 KiB UTF-8 路径限制，请缩短目录或减少数量')
+  return all
+}
+function installView(target:Sample,next:Sample) {
+  // 保留工作区持有的 Sample 引用，同时删除新一代不再拥有的可选字段。
+  for(const key of Object.keys(target))if(!Object.hasOwn(next,key))Reflect.deleteProperty(target,key)
+  Object.assign(target,next)
+}
 export class Collector {
   constructor(readonly journal:Journal,private options:CollectorConfig={}) {}
   get file(){return this.journal.file}
@@ -373,7 +394,8 @@ export class Collector {
     }
     const {pool}=this.options
     if(!pool)throw new Error('未安装本机调试引擎，仍可查看历史调查')
-    const paths=await Promise.all([...s.roots,...(s.publicSymbols?s.publicRoots??[]:[])].map(localDirectory))
+    if(s.symbolSnapshot)throw new Error(s.symbolSnapshot.reason)
+    const paths=await Promise.all(symbolPath(s).map(localDirectory))
     const {engine,opened}=await pool.open(s,paths,signal)
     if(opened) {
       const original=s.open
@@ -517,19 +539,43 @@ export class Collector {
     }
     s.moduleCoverage='partial'
   }
-  private async identify(s:Sample,signal:AbortSignal) {
-    if(this.file.replay||s.file.sha256&&s.actions.hash)return
-    let tick=0
+  private async identify(s:Sample,signal:AbortSignal,requested=false) {
     const t=Date.now()
-    s.file.sha256=await hashFile(s.file,signal,read=>{
-      if(Date.now()-tick>160||read===s.file.bytes){
-        tick=Date.now()
-        this.progress(s.id,'核对文件指纹',read,s.file.bytes)
+    const issue='未能核对原件指纹。'
+    let digest:string
+    try {
+      digest=await hashFile(s.file,signal,read=>this.progress(s.id,'核对文件指纹',read,s.file.bytes))
+      signal.throwIfAborted()
+    } catch(error) {
+      const detail=signal.aborted?'指纹核验已取消，保留初查证据，稍后可从头补算。':issue+errorText(error)
+      this.journal.add(s.id,{op:'hash',title:'未完成文件核验',detail,elapsedMs:Date.now()-t,
+        coverage:signal.aborted?'cancelled':'failed',source:'file'},detail)
+      if(!signal.aborted){
+        if(!s.error||s.error.startsWith(issue))s.error=detail
+        this.options.pool?.close(s.id)
       }
-    })
-    const e=this.journal.add(s.id,{title:'核实原件身份',op:'hash',detail:'SHA-256 · '+s.file.sha256,coverage:'complete',source:'file',
-      elapsedMs:Date.now()-t},{sha256:s.file.sha256,bytes:s.file.bytes})
+      // 单个样本的读错可独立记录。显式补算把问题交给用户，批量初查继续核对其余样本。
+      if(requested)throw error
+      return
+    }
+    const e=this.journal.add(s.id,{title:'核实原件身份',op:'hash',detail:'SHA-256 · '+digest,coverage:'complete',source:'file',
+      elapsedMs:Date.now()-t},{sha256:digest,bytes:s.file.bytes})
+    if(s.error?.startsWith(issue))delete s.error
+    s.file.sha256=digest
     s.actions.hash=e.id
+  }
+  async fingerprint(s:Sample,signal:AbortSignal) {
+    if(this.file.replay||this.file.lab||!s.open||!['ready','partial'].includes(s.status))
+      throw new Error('仅支持对已完成初查的本机转储补算指纹')
+    if(s.file.sha256)throw new Error('已有完整指纹，无需重复补算')
+    signal.throwIfAborted()
+    try {
+      await this.identify(s,signal,true)
+      return s.actions.hash
+    } finally {
+      revise(this.file,'补算文件指纹')
+      this.journal.save()
+    }
   }
   async initial(samples:Sample[],signal:AbortSignal) {
     for(const s of samples) {
@@ -566,25 +612,23 @@ export class Collector {
     revise(this.file,'基础调查')
     this.progress(samples[0]!.id,'初查完成',undefined,undefined,true)
     for(const s of samples) {
-      if(!s.open)continue
-      try {
-        await this.identify(s,signal)
-      } catch(error){
-        s.status=signal.aborted?'cancelled':'partial'
-        s.error=errorText(error)
-        this.options.pool?.close(s.id)
-        this.journal.add(s.id,{op:'hash',title:'未完成文件核验',detail:s.error,coverage:signal.aborted?'cancelled':'failed',source:'file'},s.error)
-      }
+      if(signal.aborted)break
+      if(!s.open||this.file.replay||!['ready','partial'].includes(s.status)||s.file.sha256&&s.actions.hash)continue
+      await this.identify(s,signal)
+      revise(this.file,'文件身份核验')
+      this.journal.save()
     }
-    revise(this.file,'文件身份核验')
-    this.journal.save()
     signal.throwIfAborted()
   }
 
   async retry(s:Sample,signal:AbortSignal) {
     if(this.file.replay)throw new Error('可重新创建练习查看初始状态')
-    if(s.file.sha256)await hashFile(s.file,signal)
+    signal.throwIfAborted()
+    if(s.file.sha256)await hashFile(s.file,signal,done=>this.progress(s.id,'重试前核对原件指纹',done,s.file.bytes))
+    else await verifyStamp(s.file)
+    signal.throwIfAborted()
     this.clear(s)
+    delete s.symbolSnapshot
     await this.initial([s],signal)
   }
   private clear(s:Sample) {
@@ -596,12 +640,89 @@ export class Collector {
     delete s.power;delete s.fault;delete s.threads;delete s.threadRefs;delete s.threadInstance
     delete s.moduleCount;delete s.moduleCoverage;delete s.open
   }
-  async resymbol(s:Sample,ids:string[],signal:AbortSignal,reason:string) {
+  async resymbol(s:Sample,ids:string[],signal:AbortSignal,reason:string,proposed?:SymbolPaths) {
     if(this.file.replay)throw new Error('合成快照没有可重新加载的 PDB')
+    const desired=proposed??s
+    const roots=uniqueDirs(desired.roots)
+    const keep=s.roots.filter(path=>roots.some(dir=>pathKey(path)===pathKey(dir)))
+    const keepCache=s.publicSymbols&&desired.publicSymbols&&
+      (s.publicRoots??[]).every(path=>(desired.publicRoots??[]).some(dir=>pathKey(path)===pathKey(dir)))
+    const revoked=keep.length<s.roots.length||s.publicSymbols&&!keepCache
+    // 撤权先于任何目录检查、进程启动和文件操作。即便剩余目录失效或用户立即取消，也不回滚授权。
+    if(revoked) {
+      this.options.pool?.close(s.id)
+      const row=this.journal.add(s.id,{op:'paths-revoked',title:'已撤回符号读取范围',source:'symbols',coverage:'complete',
+        detail:'已关闭原调试会话，现有符号与现场仅供历史核对。'},{before:s.roots,after:keep,publicSymbols:keepCache})
+      s.roots=keep
+      s.publicSymbols=keepCache
+      s.symbolSnapshot={ref:row.id,reason:'符号目录授权已撤回，当前仅显示上次成功的证据。请按现有目录重新加载符号后继续调查。'}
+      this.journal.save()
+    }
+    const previous={...s}
+    const draft:Sample={...s,roots,publicRoots:desired.publicRoots,publicSymbols:desired.publicSymbols,symbols:[...s.symbols]}
+    delete draft.symbolSnapshot
+    // 临时视图与当前工作区分离。失败时不暴露半页模块、临时线程号，也不覆盖当前判断。
+    const start=this.file.evidence.length
+    const versions=this.file.judgments.length
+    const stage=new Journal({...this.file,samples:this.file.samples.map(item=>item===s?draft:item),evidence:[...this.file.evidence]})
+    const candidate=new Collector(stage,this.options)
+    const append=()=>{
+      if(this.file.evidence.length!==start)throw new Error('案件已变化，不能合并本次符号记录')
+      for(const row of stage.file.evidence.slice(start)) {
+        this.file.evidence.push(row)
+        this.journal.pending.set(row.id,stage.pending.get(row.id)!)
+      }
+    }
+    let attached=false
+    try {
+      signal.throwIfAborted()
+      symbolPath(draft)
+      draft.roots=uniqueDirs(roots.map(path=>filePath(path,true)))
+      if(!s.open)throw new Error('请先恢复该样本')
+      await verifyStamp(s.file)
+      signal.throwIfAborted()
+      const changes=await candidate.rebuildSymbols(draft,ids,signal,reason,!!s.symbolSnapshot)
+      signal.throwIfAborted()
+      if(proposed)stage.add(s.id,{title:reason,detail:'私有目录 '+draft.roots.length+' 处 · '+(draft.publicSymbols?'已启用核验缓存':'仅本地指定目录'),
+        op:'paths',source:'symbols',coverage:'complete'},{before:previous.roots,after:draft.roots,cache:draft.publicSymbols?draft.publicRoots:[]})
+      append()
+      attached=true
+      installView(s,draft)
+      revise(this.file,reason,[...changes,'仅采用新一代的调试记录。历史查询原文仍可追溯。'])
+      this.journal.save()
+    } catch(error) {
+      this.options.pool?.close(s.id)
+      if(attached) {
+        installView(s,previous)
+        this.file.judgments.length=versions
+      } else if(this.file.evidence.length===start) append()
+      // 未采用的有效回复可独立核对，但不是下一代的证据，不能占用去重键或替换成功记录。
+      const attempted=stage.file.evidence.slice(start)
+      for(const item of attempted) {
+        item.epoch=s.epoch
+        item.title='未采用 · '+item.title
+        item.op='symbol-attempt-'+item.op
+        delete item.replaces
+      }
+      const detail=errorText(error)+'。已保留上次调查视图。'+(s.symbolSnapshot?.reason??'')
+      const failed=this.journal.add(s.id,{op:'symbol-rollback',title:'未切换符号环境',source:'symbols',
+        coverage:signal.aborted?'cancelled':'failed',detail},{reason,attempted:attempted.map(row=>row.id),error:errorText(error),
+        requested:{roots,publicSymbols:desired.publicSymbols},retained:{roots:s.roots,publicSymbols:s.publicSymbols}})
+      if(s.symbolSnapshot)s.symbolSnapshot={...s.symbolSnapshot,ref:failed.id}
+      this.journal.save()
+      if(signal.aborted)signal.throwIfAborted()
+      throw new Error(detail)
+    }
+  }
+  private async rebuildSymbols(s:Sample,ids:string[],signal:AbortSignal,reason:string,permissionsChanged:boolean) {
     if(!s.open)throw new Error('请先恢复该样本')
+    const original=s.open
     const old=new Map(s.modules.map(m=>[m.id,m]))
     const lookup=s.lookups
     const previousThread=s.threads
+    const previousCoverage=s.moduleCoverage
+    const previousFault=s.fault,previousPower=s.power
+    const previousStacks=s.stacks.filter(st=>specialStack(st.value.threadId))
     const powerDetails=s.power?.value.detailed,faultDetails=s.fault?.value.detailed
     const previousWaits=s.waits
     const refs=s.moduleRefs
@@ -610,53 +731,62 @@ export class Collector {
     const earlier=s.open.value.code
     if(selection.some(id=>!old.get(id)?.loaded))throw new Error('只能重新加载已核实且处于加载状态的模块')
     this.clear(s)
+    // connect 使用原有元数据核对全部停止参数、构建和模块数量，必须由新进程返回新的打开记录。
+    s.open=original
     delete s.waits
     s.status='opening'
     delete s.error
     const start=this.file.evidence.length
-    try {
-      await this.connect(s,signal,true)
-      if(!s.open||s.open.value.code!==earlier)throw new Error('无法恢复同一转储')
-      // DbgEng 会话会缓存已经解析的模块和上下文。变更路径后新建进程，防止旧 PDB 污染新证据。
-      await this.modules(s,signal)
-      for(const [i,id] of selection.entries()){
-        const before=old.get(id)!
-        const m=s.modules.find(m=>m.id===id)
-        if(!m||!sameImage(before,m)) throw new Error('模块映像身份发生变化，停止本次重载')
-        this.progress(s.id,'加载 '+m.name,i,selection.length)
-        const {item}=await this.read(s,{op:'reload',moduleId:id},'reload','重载 '+m.name,signal,reason,refs[id])
-        const after=s.modules.find(mod=>mod.id===id)
-        const label=after?symbolNames[after.symbolState]:'未知'
-        s.symbols.push({at:item.at,moduleId:id,ref:item.id,before,after,status:label,detail:item.detail})
-        changes.push(s.id+' · '+m.name+' · '+symbolNames[before.symbolState]+' → '+label)
-      }
-      const recheck=(action:Action)=>this.run(action,'符号环境变化后复核现场',signal,true)
-      if([3,4].includes(subtype(s)??0))await recheck({sample:s.id,op:'power'})
-      if(powerDetails&&canPowerDetails(s))await recheck({sample:s.id,op:'powerDetails'})
-      await recheck({sample:s.id,op:'stack'})
-      if(contextFamily(earlier))await recheck({sample:s.id,op:'exception'})
-      if(s.power?.value.threadId)await recheck({sample:s.id,op:'stack',threadId:s.power.value.threadId})
-      if(faultFamily(earlier))await recheck({sample:s.id,op:'fault'})
-      if(faultDetails&&canFaultDetails(s))await recheck({sample:s.id,op:'faultDetails'})
-      if(previousThread)await recheck({sample:s.id,op:'threads'})
-      const keys=new Set<string>()
-      for(const entry of lookup.slice(-16).reverse()){
-        const {moduleId,kind,name,field}=entry.value
-        const action:Action={sample:s.id,op:'lookup',moduleId,kind,name,field}
-        const key=actionKey(action)
-        if(!keys.has(key)&&s.modules.some(m=>m.id===moduleId&&m.loaded))await recheck(action)
-        keys.add(key)
-      }
-      if(previousWaits&&previousWaits.value.origin==='manual')s.waits=previousWaits
-      s.status=s.moduleCoverage==='complete'&&!this.file.evidence.slice(start).some(e=>e.coverage!=='complete')?'ready':'partial'
-    } catch(error) {
-      s.status=signal.aborted?'cancelled':'failed'
-      s.error=errorText(error)
-      this.options.pool?.close(s.id)
-      throw error
-    } finally {
-      revise(this.file,reason,[...changes,'仅采用新一代的调试记录。历史查询原文仍可追溯。'])
-      this.journal.save()
+    await this.connect(s,signal,true)
+    if(!s.open||s.open===original||s.open.value.code!==earlier)throw new Error('无法恢复同一转储')
+    // DbgEng 会话会缓存已经解析的模块和上下文。变更路径后新建进程，防止旧 PDB 污染新证据。
+    await this.modules(s,signal)
+    if(s.moduleCoverage==='failed'||previousCoverage==='complete'&&s.moduleCoverage!=='complete'||
+      this.file.evidence.slice(start).some(e=>e.op==='modules'&&e.coverage==='failed'))
+      throw new Error('重载后的模块清单不完整或读取失败')
+    const current=new Map(s.modules.map(m=>[m.id,m]))
+    for(const [id,before] of old) {
+      const fresh=current.get(id)
+      if(!fresh||!sameImage(before,fresh)||before.pdbGuid&&fresh.pdbGuid&&
+        (before.pdbGuid!==fresh.pdbGuid||before.pdbAge!==fresh.pdbAge))
+        throw new Error('重载后的模块映像或预期 PDB 身份发生变化')
     }
+    for(const [i,id] of selection.entries()){
+      const before=old.get(id)!
+      const m=s.modules.find(m=>m.id===id)
+      if(!m||!sameImage(before,m)) throw new Error('模块映像身份发生变化，停止本次重载')
+      this.progress(s.id,'加载 '+m.name,i,selection.length)
+      const {item,result}=await this.read(s,{op:'reload',moduleId:id},'reload','重载 '+m.name,signal,reason,refs[id])
+      if(!result?.ok)throw new Error(item.detail)
+      const after=s.modules.find(mod=>mod.id===id)
+      if(!permissionsChanged&&before.symbolState==='matched'&&after?.symbolState!=='matched')
+        throw new Error(m.name+' 未能恢复先前已匹配的符号')
+      const label=after?symbolNames[after.symbolState]:'未知'
+      s.symbols.push({at:item.at,moduleId:id,ref:item.id,before,after,status:label,detail:item.detail})
+      changes.push(s.id+' · '+m.name+' · '+symbolNames[before.symbolState]+' → '+label)
+    }
+    const recheck=(action:Action)=>this.run(action,'符号环境变化后复核现场',signal,true)
+    if([3,4].includes(subtype(s)??0))await recheck({sample:s.id,op:'power'})
+    if(powerDetails&&canPowerDetails(s))await recheck({sample:s.id,op:'powerDetails'})
+    await recheck({sample:s.id,op:'stack'})
+    if(contextFamily(earlier))await recheck({sample:s.id,op:'exception'})
+    if(s.power?.value.threadId)await recheck({sample:s.id,op:'stack',threadId:s.power.value.threadId})
+    if(faultFamily(earlier))await recheck({sample:s.id,op:'fault'})
+    if(faultDetails&&canFaultDetails(s))await recheck({sample:s.id,op:'faultDetails'})
+    if(previousThread)await recheck({sample:s.id,op:'threads'})
+    const keys=new Set<string>()
+    for(const entry of lookup.slice(-16).reverse()){
+      const {moduleId,kind,name,field}=entry.value
+      const action:Action={sample:s.id,op:'lookup',moduleId,kind,name,field}
+      const key=actionKey(action)
+      if(!keys.has(key)&&s.modules.some(m=>m.id===moduleId&&m.loaded))await recheck(action)
+      keys.add(key)
+    }
+    if(previousWaits&&previousWaits.value.origin==='manual')s.waits=previousWaits
+    if(previousFault&&!s.fault||previousPower&&!s.power||
+      previousStacks.some(old=>!s.stacks.some(next=>next.value.threadId===old.value.threadId)))
+      throw new Error('重载后的现场缺失先前可读取的故障位置、请求或调用栈')
+    s.status=s.moduleCoverage==='complete'&&!this.file.evidence.slice(start).some(e=>e.coverage!=='complete')?'ready':'partial'
+    return changes
   }
 }

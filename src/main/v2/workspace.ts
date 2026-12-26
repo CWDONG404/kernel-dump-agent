@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { z } from 'zod'
 import {
-  current, type CaseFile, type IndexRow, type PermissionPreview, type Snapshot, type Activity,
+  askTargets, current, type CaseFile, type IndexRow, type PermissionPreview, type Snapshot, type Activity,
   type Target, type ManualEntry, type Turn
 } from '../../shared/v2/case'
 import type { Request, ReportOptions, ReportPreview, CommandResult } from '../../shared/v2/desktop'
@@ -44,7 +44,7 @@ export const requestShape=z.discriminatedUnion('op',[
   z.strictObject({op:z.literal('trial'),entry:z.strictObject({target:z.enum(['all','A','B','C']),build:text(100),scene:text(128),
     note:z.string().trim().max(2048),runs:z.int().min(1).max(1000000),outcome:z.enum(['pass','crash','notReached','missing'])})}),
   z.strictObject({op:z.literal('tool'),action:actionShape}),
-  z.strictObject({op:z.enum(['addRoot','addPdb','download','retry','relink','locate']),sample}),
+  z.strictObject({op:z.enum(['addRoot','addPdb','download','retry','fingerprint','relink','locate']),sample}),
   z.strictObject({op:z.literal('cache'),sample,enabled:z.boolean()}),
   z.strictObject({op:z.literal('removeRoot'),sample,index:z.int().min(0).max(19)}),
   z.strictObject({op:z.literal('reload'),sample,moduleId:z.string().regex(/^m\d+$/).optional()}),
@@ -100,8 +100,15 @@ export class Workspace {
   private emit() {
     if(!this.closed)this.publish(this.snapshot())
   }
+  private lastProgress=0
   private progress=(state:Omit<Activity,'at'>)=>{
-    this.activity={...state,at:this.activity?.at??new Date().toISOString()}
+    const previous=this.activity
+    this.activity={...state,at:previous?.at??new Date().toISOString()}
+    const now=performance.now()
+    // 每次发布都带完整案件快照。仅节流同一阶段的数值变化，不吞掉首尾、换样本或阶段切换。
+    if(previous?.target===state.target&&previous.label===state.label&&previous.total===state.total&&
+      state.done!==undefined&&state.done>0&&state.done!==state.total&&now-this.lastProgress<350)return
+    this.lastProgress=now
     this.emit()
   }
   private get active() {
@@ -364,6 +371,8 @@ export class Workspace {
       }
       const collector=this.collector()
       if(r.op==='ask'){
+        const retained=file.samples.find(s=>s.symbolSnapshot&&askTargets(r.input.scope).includes(s.id))
+        if(retained?.symbolSnapshot)throw new Error(retained.symbolSnapshot.reason)
         await new Investigator(collector,{model:this.gateway,consent:this.consent,update:(turn,label)=>{
           this.draft=turn
           this.progress({target:turn.scope,label})
@@ -380,7 +389,14 @@ export class Workspace {
       const management=new SymbolManagement(collector,join(this.dataDir,'public-cache'),this.consent,this.progress)
       if(file.replay)throw new Error('合成练习没有对应的本地文件')
       switch(r.op){
-        case 'retry':await collector.retry(s,signal);break
+        case 'fingerprint':{
+          const ref=await collector.fingerprint(s,signal)
+          return {ref,detail:'已补算完整 SHA-256，原有调查证据未被替换。'}
+        }
+        case 'retry':
+          if(s.symbolSnapshot&&s.open)await collector.resymbol(s,importantModules(s),signal,'按当前授权重新调查')
+          else await collector.retry(s,signal)
+          break
         case 'locate':await verifyStamp(s.file);this.host.locate(s.file.path);break
         case 'relink':{
           if(!s.file.sha256)throw new Error('原件未保留完整指纹，请新建案件以避免错误关联')
@@ -388,8 +404,10 @@ export class Workspace {
           if(!path)return
           rejectLabPath(this.dataDir,path)
           const data=await inspect(path)
+          if(data.bytes!==s.file.bytes)throw new Error('所选文件长度与原件不符，已保留原记录')
           data.sha256=s.file.sha256
           await hashFile(data,signal,(done)=>this.progress({target:s.id,label:'核对新位置的文件内容',done,total:data.bytes}))
+          signal.throwIfAborted()
           this.pool?.close(s.id)
           s.file=data
           journal.add(s.id,{op:'relink',source:'file',title:'重新关联原件',detail:'完整 SHA-256 一致',coverage:'complete'},data)
@@ -412,8 +430,8 @@ export class Workspace {
         case 'download':return {detail:await management.public(s,signal)}
         case 'cache':
           if(r.enabled&&!s.publicRoots?.length)throw new Error('尚未获取本案的公共缓存')
-          s.publicSymbols=r.enabled
-          await management.configure(s,s.roots,signal,r.enabled?'启用本案已核实的公共缓存':'停止使用公共缓存')
+          await management.configure(s,s.roots,signal,r.enabled?'启用本案已核实的公共缓存':'停止使用公共缓存',
+            [],{publicSymbols:r.enabled,publicRoots:s.publicRoots})
           break
         case 'reload':
           await collector.resymbol(s,r.moduleId?[r.moduleId]:importantModules(s),signal,'重新核实符号')
