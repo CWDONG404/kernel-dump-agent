@@ -193,6 +193,11 @@ async function check(d, scale) {
     const startingZoom = parseInt(await page.getByTitle('原始大小').innerText())
     await choice.click()
     await page.locator('.inspect-data .refs').waitFor()
+    const inspected = await d.snapshot()
+    const [sideB,sideC] = ['B','C'].map(id=>inspected.file.samples.find(s=>s.id===id))
+    const orderedRefs = test('graph-handoff-refs').locator('button.ref')
+    assert.deepEqual((await orderedRefs.allTextContents()).slice(0,4),
+      [sideB.waits.ref,sideC.waits.ref,sideB.power.ref,sideC.power.ref])
     await screen('graph-selected' + suffix)
     if (suffix) {
       assert(startingZoom < 78)
@@ -547,6 +552,12 @@ async function check(d, scale) {
   const activeSummary = page.locator('dialog .case-link').filter({ hasText:'已复查的待机调查' }).first()
   assert((await activeSummary.innerText()).includes('v' + active.judgments.at(-1).version + ' · 3 份 · B / C · 发现反例，建议分开复现'))
   await screen('history')
+  await resize(860,580)
+  await screen('history-narrow')
+  const summarySize = await page.locator('.history-view .case-title small').evaluateAll(rows=>
+    rows.map(el=>({w:el.scrollWidth - el.clientWidth,h:el.scrollHeight-el.clientHeight})))
+  assert(summarySize.length && summarySize.every(({w,h})=>w<=1 && h<=1),JSON.stringify(summarySize))
+  await resize(1440,900)
   await close()
   result('交接 · 摘要和 HTML 分开预览，模拟剪贴板、默认脱敏与模块名可见性')
   await page.getByTitle('开始页', { exact: true }).click()
@@ -604,6 +615,13 @@ async function check(d, scale) {
   }
   await btn('WinDbg 接管').click()
   await checkManual(one.file.samples[0])
+  await resize(860,580)
+  await screen('manual-narrow')
+  const argOverflow = await test('manual-identity').locator('[data-arg]').evaluateAll(items=>items.map(el=>
+    el.getBoundingClientRect().right - el.parentElement.getBoundingClientRect().right))
+  assert.equal(argOverflow.length,4)
+  assert(argOverflow.every(n=>n<=1),JSON.stringify(argOverflow))
+  await resize(1440,900)
   assert.deepEqual(await page.locator('.manual-checks input').evaluateAll((items) => items.map((x) => x.value)), [
     '.bugcheck',
     'lm',
@@ -640,6 +658,7 @@ async function check(d, scale) {
   await btn('只看关键模块').click()
   assert.equal(await page.getByLabel('符号状态').inputValue(), 'key')
   await btn('恢复全部').click()
+  assert.match(await test('pdb-choice-scope').innerText(),/所在目录.*样本 A/)
   await screen('symbols-native')
   await nav('overview')
   await page.getByLabel('调查问题').fill('帮我继续检查其他线程')
@@ -713,6 +732,8 @@ async function check(d, scale) {
   assert.ok(['pdb', 'image'].includes((await d.snapshot()).preview?.kind))
   assert.match(await test('symbol-scope').innerText(), /样本 B · 第 1 代 · 微软公/)
   assert.doesNotMatch(await page.locator('.consent-text').innerText(), /epoch|target/)
+  assert.match(await test('symbol-request').innerText(),/ntoskrnl\.exe\/C90790D61047000\/ntoskrnl\.exe/i)
+  assert.equal(await test('consent').innerText(),'仅查询标识')
   await screen('symbols-permission')
   await test('deny').click()
   await idle()

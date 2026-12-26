@@ -42,6 +42,7 @@ import { buildGraph, type GraphNode, type NodeKind, type GraphLevel } from '../.
 import { layoutGraph, W, H, type Scene, type Placed, type Position } from '../../shared/v2/layout'
 import { detailFrame } from '../../shared/v2/viewport'
 import { locatePoint, revealNode } from './graph-camera'
+import { inspectorRefs } from './graph-inspector'
 import { Button, cn, Empty, Hint, Refs, useCase, type Tone } from './common'
 
 const types: Record<NodeKind, [string, LucideIcon, string]> = {
@@ -319,6 +320,7 @@ export function Graph() {
           ?.modules.find((m) => 'graph-' + selected.target + '-module-' + m.id === selected.id)
       : undefined
   const info = selected ?? selectedEdge
+  const ordered = pair && selected ? inspectorRefs(file, graph, pair, selected.refs) : undefined
   if (!graph.nodes.length)
     return (
       <Empty
@@ -669,7 +671,12 @@ export function Graph() {
                 </div>
               )}
               <p>{info.detail}</p>
-              <Refs ids={info.refs} limit={10} />
+              {ordered?.handoff && pair ? (
+                <div className="inline wrap" data-testid="graph-handoff-refs">
+                  <small className="muted">先看 {pair.left} / {pair.right} 交接</small>
+                  <Refs ids={ordered.ids} limit={10} />
+                </div>
+              ) : <Refs ids={info.refs} limit={10} />}
             </div>
           ) : (
             <div className="inspect-guide">

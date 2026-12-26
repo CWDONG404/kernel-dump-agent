@@ -1,3 +1,18 @@
+.symbol-request {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.symbol-request code {
+  color: var(--accent);
+  font-size: 13px;
+  user-select: text;
+}
+.symbol-config .pdb-choice-scope {
+  color: var(--text);
+  margin-top: -6px;
+  line-height: 1.55;
+}
 .lookup-context {
   display: flex;
   flex-wrap: wrap;

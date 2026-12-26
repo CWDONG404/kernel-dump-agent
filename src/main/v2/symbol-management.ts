@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, extname, normalize } from 'node:path'
-import type { Evidence, Sample } from '../../shared/v2/case'
+import type { Evidence, PermissionPreview, Sample } from '../../shared/v2/case'
 import type { NativeModule } from '../../shared/v2/native'
 import { importantModules, reusableRoots } from '../../shared/v2/symbols'
 import type { RootSelection } from '../../shared/v2/desktop'
@@ -8,12 +8,36 @@ import { type Consent } from './agent'
 import { type Collector, type Progress, type SymbolPaths } from './collector'
 import { filePath, localTarget } from './files'
 import { canonicalGuid, validAge } from './symbol-source/identity'
+import { kernelImageKey, pdbKey } from './symbol-source/requests'
 import {
   fetchPublicKernelImage, fetchPublicSymbols, planModuleSymbols, resolvePublicKernelImage, verifyPdb,
-  type PdbVerification, type PublicSymbolRequest
+  type PdbVerification, type PublicKernelImageRequest, type PublicSymbolRequest
 } from './symbol-source'
 
 export { importantModules }
+
+type PublicApproval =
+  | {purpose:'metadata'|'kernel'; input:PublicKernelImageRequest}
+  | {purpose:'pdb'; input:PublicSymbolRequest[]}
+
+/** 仅展示已纳入计划的公开字段。下载端仍独立核对标识，不接受预览中的路径。 */
+export function publicSymbolPreview(action:PublicApproval):Pick<PermissionPreview,'kind'|'title'|'detail'|'payload'|'symbolAction'> {
+  const payload=JSON.stringify(action.input,null,2)
+  const path=(name:string,key:string)=>name+'/'+key+'/'+name
+  if(action.purpose==='pdb')return {
+    kind:'pdb',title:'核准公共 PDB 下载',payload,
+    detail:'先核验缓存，未命中时按 PDB 文件名、GUID 与 Age 向微软下载。moduleName 仅供本机对照。私有目录、转储和调试日志不会发送。完整映像另行授权。',
+    symbolAction:{purpose:'pdb',paths:action.input.map(item=>path(item.pdbName,pdbKey(item)))}
+  }
+  const metadata=action.purpose==='metadata'
+  return {
+    kind:'image',title:metadata?'查找公开内核的 PDB 标识':'缓存完整内核映像以匹配小型转储',payload,
+    detail:metadata
+      ?'此转储缺少 CodeView 标识。仅分段读取微软公开映像的标头、调试目录与身份记录，可能暴露系统构建信息。下载 PDB 和缓存完整映像均需另行授权。'
+      :'DbgEng 需要同版 PE 才能加载这份 PDB。先核验缓存，未命中时下载完整映像。校验时间戳、映像大小、校验和与符号身份。仅作本地调试数据，不会执行。',
+    symbolAction:{purpose:action.purpose,paths:[path(action.input.moduleName,kernelImageKey(action.input))]}
+  }
+}
 
 const sameName=(x?:string,y?:string)=>!!x&&!!y&&x.toLowerCase()===y.toLowerCase()
 type PdbTarget=NativeModule & {pdbName:string;pdbGuid:string;pdbAge:number}
@@ -155,8 +179,8 @@ export class SymbolManagement {
     const caseId=journal.file.id
     const original=JSON.stringify(plan)
     const destination='https://msdl.microsoft.com/download/symbols/ · 微软只读 Blob'
-    const confirm=async(kind:'pdb'|'image',title:string,detail:string,payload:unknown)=>{
-      const approval={id:randomUUID(),kind,title,destination,payload:JSON.stringify(payload,null,2),detail,
+    const confirm=async(action:PublicApproval)=>{
+      const approval={id:randomUUID(),...publicSymbolPreview(action),destination,
         symbolScope:{target,epoch:initial}}
       const result=await this.consent({...approval},signal)
       signal.throwIfAborted()
@@ -166,7 +190,7 @@ export class SymbolManagement {
       await localTarget(this.cacheDir,'directory-or-new')
       signal.throwIfAborted()
       // 先保存用户实际看到的范围。结果另记，不能把批准、命中缓存或中断当作成功外发。
-      const approvalEntry=journal.add(target,{op:'symbol-consent',title:'已授权 · '+title,source:'symbols',coverage:'complete',
+      const approvalEntry=journal.add(target,{op:'symbol-consent',title:'已授权 · '+approval.title,source:'symbols',coverage:'complete',
         detail:'本次范围已记录，实际访问情况见关联结果。缺少回执时发送状态未知。'},
         {caseId,target,epoch:initial,approved:true,preview:approval})
       journal.save()
@@ -180,7 +204,7 @@ export class SymbolManagement {
     }
     let kernelPdb:PublicSymbolRequest|undefined
     if(plan.kernel){
-      const authorization=await confirm('image','查找公开内核的 PDB 标识','此转储缺少 CodeView 标识。向微软查询映像头、调试目录与身份区间，可能暴露系统构建信息。',plan.kernel)
+      const authorization=await confirm({purpose:'metadata',input:plan.kernel})
       if(authorization){
         this.progress({target,label:'核对公开内核映像标识'})
         const resolved=await resolvePublicKernelImage(plan.kernel,{approved:true,signal})
@@ -191,7 +215,7 @@ export class SymbolManagement {
     }
     const requests=kernelPdb?[kernelPdb,...plan.symbols]:plan.symbols
     if(!requests.length)return '未取得可下载标识，请查看符号记录或指定本地文件。'
-    const pdbApproval=await confirm('pdb','核准公共 PDB 下载','先检查本机缓存。未命中时仅以所列标识向微软查询并下载，私有目录、转储和调试日志不会发送。',requests)
+    const pdbApproval=await confirm({purpose:'pdb',input:requests})
     if(!pdbApproval)return '未向微软发起 PDB 请求。'
     const options={cacheDir:this.cacheDir,approved:true,signal}
     const reply=await fetchPublicSymbols(requests,{...options,onProgress:result=>{
@@ -202,7 +226,7 @@ export class SymbolManagement {
     const accepted=reply.filter(r=>!!r.path)
     if(!accepted.length)throw new Error('没有通过身份核验的公共符号。请查看调试记录中的失败原因。')
     if(plan.kernel&&kernelPdb&&accepted.some(p=>p.pdbName===kernelPdb.pdbName)){
-      const peApproval=await confirm('image','缓存完整内核映像以匹配小型转储','DbgEng 需要同版 PE 才能加载这份 PDB。仅作本地调试数据，校验时间戳、映像大小、校验和与符号身份。不会执行它。',plan.kernel)
+      const peApproval=await confirm({purpose:'kernel',input:plan.kernel})
       if(peApproval){
         this.progress({target,label:'核对内核映像与符号配对'})
         const image=await fetchPublicKernelImage(plan.kernel,kernelPdb,options)

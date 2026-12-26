@@ -311,6 +311,8 @@ export interface PermissionPreview {
   destination:string
   budget?:string
   symbolScope?:{target:Target;epoch:number}
+  /** 供本机显示和授权回执使用。这里只列初始请求的相对路径，不包括下载服务的重定向参数。 */
+  symbolAction?:{purpose:'metadata'|'pdb'|'kernel';paths:string[]}
   // 仅用于渲染授权边界。主进程持有实际额度，客户端只回传预览编号和是否同意。
   modelPolicy?:{
     fresh:boolean

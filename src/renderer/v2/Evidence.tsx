@@ -297,7 +297,13 @@ function SymbolEnvironment({ s }: { s: Sample }) {
             >
               添加目录
             </Button>
-            <Button disabled={busy} size="sm" icon={FileKey2} onClick={() => send({ op: 'addPdb', sample: s.id })}>
+            <Button
+              disabled={busy}
+              size="sm"
+              icon={FileKey2}
+              aria-describedby="pdb-choice-scope"
+              onClick={() => send({ op: 'addPdb', sample: s.id })}
+            >
               选择 PDB
             </Button>
             <Button
@@ -319,6 +325,9 @@ function SymbolEnvironment({ s }: { s: Sample }) {
               重载关键模块
             </Button>
           </div>
+          <small className="pdb-choice-scope" id="pdb-choice-scope" data-testid="pdb-choice-scope">
+            所选 PDB 核验通过后，会将<b>所在目录</b>加入样本 {s.id} 的搜索路径首位并重载。缺目标标识时，请添加含同构建映像的目录。
+          </small>
           {!state.dia && (
             <Note tone="attention">
               基础版可核对映像及符号标识。解析 PDB 内的类型和字段需要 DIA。
@@ -388,9 +397,6 @@ function SymbolEnvironment({ s }: { s: Sample }) {
               />
             )}
           </div>
-          <small>
-            新目录优先。单选 PDB 通过身份核验后，会将其所在目录加入本样本。缺目标标识时，请添加含同构建映像的目录。
-          </small>
         </>
       )}
     </div>

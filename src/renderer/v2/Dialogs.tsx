@@ -70,6 +70,12 @@ export function Consent({ data }: { data: PermissionPreview }) {
   const license = data.kind === 'enhancement'
   const localRoot = data.kind === 'localRoot'
   const scope = data.symbolScope
+  const symbol = data.kind === 'image' || data.kind === 'pdb' ? data.symbolAction : undefined
+  const symbolLabel = symbol && {
+    metadata: '仅查询标识',
+    pdb: '允许下载 PDB',
+    kernel: '允许缓存完整映像'
+  }[symbol.purpose]
   const model = data.kind === 'model' || data.kind === 'probe'
   const policy = data.kind === 'model' ? data.modelPolicy : undefined
   const once = policy?.requests === 1
@@ -125,7 +131,7 @@ export function Consent({ data }: { data: PermissionPreview }) {
             loading={busy}
             disabled={license && !agreed}
             data-testid="consent"
-            aria-describedby={policy ? 'consent-policy' : undefined}
+            aria-describedby={policy ? 'consent-policy' : symbol ? 'symbol-request' : undefined}
             onClick={() => decide(true)}
           >
             {license
@@ -138,9 +144,7 @@ export function Consent({ data }: { data: PermissionPreview }) {
                     ? '确认发送'
                     : localRoot
                       ? '加入目录并重载'
-                      : data.kind === 'pdb'
-                        ? '允许下载'
-                        : '允许获取'}
+                      : symbolLabel ?? (data.kind === 'pdb' ? '允许下载' : '允许获取')}
           </Button>
         </>
       }
@@ -151,6 +155,19 @@ export function Consent({ data }: { data: PermissionPreview }) {
           <code>{data.destination}</code>
         </div>
         <Note tone="attention">{data.detail}</Note>
+        {symbol && (
+          <div className="symbol-request" id="symbol-request" data-testid="symbol-request">
+            <div className="inline">
+              <b>初始请求路径</b>
+              <small>
+                {symbol.purpose === 'pdb'
+                  ? 'PDB 文件名 / GUID + Age（十六进制）/ 文件名'
+                  : '映像名 / 时间戳 + 映像大小（十六进制）/ 映像名'}
+              </small>
+            </div>
+            {symbol.paths.map((path) => <code key={path}>{path}</code>)}
+          </div>
+        )}
         {policy && (policy.replacing || policy.previous) && (
           <p className="body-desc">
             {policy.replacing && '原授权已撤销。'}
@@ -163,7 +180,7 @@ export function Consent({ data }: { data: PermissionPreview }) {
         )}
         <div className="inline">
           <b id="consent-body-label">
-            {data.kind === 'model' ? '完整请求正文' : localRoot ? '授权读取的目录' : '此次操作明细'}
+            {data.kind === 'model' ? '完整请求正文' : localRoot ? '授权读取的目录' : symbol ? '本机核对字段' : '此次操作明细'}
           </b>
           <div className="grow" />
           {policy ? (
