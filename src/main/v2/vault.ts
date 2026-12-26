@@ -8,6 +8,16 @@ export interface Keyring {
   open(value: Uint8Array): string
 }
 
+export interface AsyncKeyring {
+  isAsyncEncryptionAvailable(): Promise<boolean>
+  encryptStringAsync(value: string): Promise<Buffer>
+  decryptStringAsync(value: Buffer): Promise<{
+    result: string
+    shouldReEncrypt?: boolean
+    isTemporarilyUnavailable?: boolean
+  }>
+}
+
 export interface StoredDocument { id: string; created: string; updated: string }
 export interface ChunkReceipt { bytes: number; digest: string }
 
@@ -37,7 +47,7 @@ export class Vault<T extends StoredDocument, S> {
   private readonly db: DatabaseSync
   private readonly keys = new Map<string, Buffer>()
   readonly temporary: boolean
-  constructor(file: string, private readonly keyring?: Keyring) {
+  constructor(file: string, private readonly keyring?: Keyring | AsyncKeyring) {
     this.temporary = !keyring || file === ':memory:'
     if (!this.temporary) mkdirSync(dirname(file), { recursive: true })
     this.db = new DatabaseSync(this.temporary ? ':memory:' : file, { allowExtension: false })
@@ -57,10 +67,54 @@ export class Vault<T extends StoredDocument, S> {
       CREATE INDEX IF NOT EXISTS recent ON cases(updated DESC);
     `)
   }
+  // 加载列表时本就要解开每个案件标题。先异步取得各案件密钥，后续证据事务保持同步原子性。
+  // 没有可用的系统保护时不打开磁盘数据库，也不回退到明文。
+  static async connect<D extends StoredDocument, I>(file: string, storage: AsyncKeyring) {
+    const available = await storage.isAsyncEncryptionAvailable().catch(() => false)
+    const vault = new Vault<D, I>(file, available ? storage : undefined)
+    if (vault.temporary) return vault
+    try {
+      await vault.unlock(storage)
+      return vault
+    } catch (error) {
+      vault.close()
+      throw error
+    }
+  }
+
+  private async unlock(storage: AsyncKeyring) {
+    const items = this.db.prepare('SELECT id, wrapped, title FROM cases ORDER BY updated DESC').all()
+    const rotate = this.db.prepare('UPDATE cases SET wrapped=? WHERE id=? AND wrapped=?')
+    for (const row of items) {
+      const id = String(row.id)
+      let candidate: Buffer | undefined
+      try {
+        const previous = Buffer.from(blob(row.wrapped))
+        const opened = await storage.decryptStringAsync(previous)
+        if (opened.isTemporarilyUnavailable || !/^[A-Za-z0-9+/]{43}=$/.test(opened.result)) continue
+        candidate = Buffer.from(opened.result, 'base64')
+        // 先用原来的案件标识验证标题和认证标签，再考虑迁移。任何失败都不更改旧包裹。
+        if (candidate.length !== 32 || candidate.toString('base64') !== opened.result) continue
+        read(candidate, id + '/list', blob(row.title)).fill(0)
+        this.keys.set(id, candidate)
+        candidate = undefined
+        if (opened.shouldReEncrypt) {
+          const next = await storage.encryptStringAsync(opened.result)
+          if (!next.length) continue
+          const checked = await storage.decryptStringAsync(next)
+          if (!checked.isTemporarilyUnavailable && checked.result === opened.result) rotate.run(next, id, previous)
+        }
+      } catch {
+        // 不可用、密钥改变或标题损坏只锁定这一条，由 list 展示锁定数量。重包裹失败不影响已验证的读取。
+      } finally {
+        candidate?.fill(0)
+      }
+    }
+  }
   private key(id: string, wrapped: Uint8Array) {
     let value = this.keys.get(id)
     if (!value) {
-      if (!this.keyring) throw new Error('当前仅能使用临时案件')
+      if (!this.keyring || !('open' in this.keyring)) throw new Error('无法解锁案件')
       value = Buffer.from(this.keyring.open(wrapped), 'base64')
       if (value.length !== 32) throw new Error('无法解锁案件')
       this.keys.set(id, value)
@@ -83,8 +137,31 @@ export class Vault<T extends StoredDocument, S> {
     }
   }
   create(doc: T, summary: S) {
+    if (this.keyring && !('seal' in this.keyring)) throw new Error('系统保护需要异步创建案件')
     const key = randomBytes(32)
-    const wrapped = this.temporary ? Buffer.alloc(0) : this.keyring!.seal(key.toString('base64'))
+    try {
+      const wrapped = this.temporary ? Buffer.alloc(0) : this.keyring!.seal(key.toString('base64'))
+      this.insert(doc, summary, key, wrapped)
+    } catch (e) {
+      key.fill(0)
+      throw e
+    }
+  }
+  async createProtected(doc: T, summary: S, signal?: AbortSignal) {
+    signal?.throwIfAborted()
+    if (!this.keyring || 'seal' in this.keyring) return this.create(doc, summary)
+    const key = randomBytes(32)
+    try {
+      const wrapped = await this.keyring.encryptStringAsync(key.toString('base64'))
+      signal?.throwIfAborted()
+      if (!wrapped.length) throw new Error('未能保护案件，请检查系统存储是否可用。')
+      this.insert(doc, summary, key, wrapped)
+    } catch (e) {
+      key.fill(0)
+      throw e
+    }
+  }
+  private insert(doc: T, summary: S, key: Buffer, wrapped: Uint8Array) {
     this.db.prepare('INSERT INTO cases VALUES (?,?,?,?,?,?)').run(
       doc.id, doc.created, doc.updated, wrapped,
       protect(key, doc.id + '/list', Buffer.from(JSON.stringify(summary))),

@@ -118,9 +118,7 @@ function register() {
 }
 async function main(){
   Menu.setApplicationMenu(null)
-  const vault=new Vault<CaseFile,IndexRow>(join(userData,'cases.sqlite'),safeStorage.isEncryptionAvailable()?{
-    seal:s=>safeStorage.encryptString(s),open:buf=>safeStorage.decryptString(Buffer.from(buf))
-  }:undefined)
+  const vault=await Vault.connect<CaseFile,IndexRow>(join(userData,'cases.sqlite'),safeStorage)
   const gateway=new ModelGateway({directory:userData,safeStorage})
   let runtime:Runtime|undefined
   let reason:string|undefined

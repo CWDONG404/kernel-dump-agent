@@ -123,8 +123,8 @@ export class Workspace {
     this.reportTicket=undefined
     this.journal=journal
   }
-  private create(file:CaseFile) {
-    this.vault.create(file,summary(file))
+  private async create(file:CaseFile,signal:AbortSignal) {
+    await this.vault.createProtected(file,summary(file),signal)
     this.switchTo(new Journal(file,this.vault))
   }
   private consent:Consent=(preview,signal)=>{
@@ -220,7 +220,7 @@ export class Workspace {
     const file=await createLab(this.dataDir,signal)
     try{
       signal.throwIfAborted()
-      this.create(file)
+      await this.create(file,signal)
     }catch(error){
       await removeLab(this.dataDir,file)
       throw error
@@ -239,7 +239,7 @@ export class Workspace {
     for(const path of list)rejectLabPath(this.dataDir,path)
     const infos=await Promise.all(list.map(inspect))
     signal.throwIfAborted()
-    if(!existing)this.create(newCase(infos[0]!.name.replace(/\.dmp$/i,'').slice(0,64)+(list.length>1?' · '+list.length+' 份转储':'')))
+    if(!existing)await this.create(newCase(infos[0]!.name.replace(/\.dmp$/i,'').slice(0,64)+(list.length>1?' · '+list.length+' 份转储':'')),signal)
     const samples=infos.map(info=>addSample(this.active.file,info))
     this.active.save()
     await this.collector().initial(samples,signal)
@@ -291,7 +291,7 @@ export class Workspace {
       if(r.op==='labSample')return this.startLab(signal)
       if(r.op==='demo'){
         const file=createExercise(r.branch)
-        this.create(file)
+        await this.create(file,signal)
         await this.collector().initial(file.samples,signal)
         return
       }
