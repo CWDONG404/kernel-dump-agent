@@ -20,7 +20,7 @@
     "test:desktop": "npm run check:runtime && node scripts/v2-desktop-test.mjs",
     "eval:lab": "node --import tsx scripts/eval-lab.ts",
     "test:legacy": "npm run check:runtime && electron-vite build --config electron.legacy.config.ts && node scripts/smoke-ui.mjs",
-    "test:engine": "node scripts/v2-native-smoke.mjs && node --import tsx scripts/test-v2-collector.mjs && node --import tsx --test tests/v2-lab.integration.ts tests/v2-cli.integration.ts",
+    "test:engine": "node scripts/v2-native-smoke.mjs && node scripts/v2-inpage.mjs && node --import tsx scripts/test-v2-collector.mjs && node --import tsx --test tests/v2-lab.integration.ts tests/v2-cli.integration.ts",
     "test:public-cache": "node scripts/v2-native-smoke.mjs --public-cache && node scripts/v2-operations.mjs --public-cache && node scripts/v2-reload.mjs",
     "test:operations": "node scripts/v2-operations.mjs",
     "test:report": "node scripts/v2-report-standalone.mjs",

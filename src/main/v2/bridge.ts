@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname,join } from 'node:path'
 import { z } from 'zod'
-import type { NativeOp, NativeRequest, NativeResult } from '../../shared/v2/native'
+import { inPageCategory, type NativeFault, type NativeOp, type NativeRequest, type NativeResult } from '../../shared/v2/native'
 import { type FileIdentity, verifyStamp } from './files'
 
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never
@@ -26,6 +26,25 @@ const byte = count.max(255)
 const readability = z.enum(['captured','unavailable','not_checked'])
 const moduleId = text.regex(/^m\d+$/)
 const matchState = z.enum(['match','mismatch','missing'])
+
+function coherentInPage(f: NativeFault): boolean {
+  const state = f.inPageStatus
+  if (state === 'verified') {
+    if (!f.ioStatus || !f.ioCategory || inPageCategory(f.ioStatus) !== f.ioCategory) return false
+  } else if (f.ioStatus || f.ioCategory) return false
+  // 旧版可以返回匹配的异常头，不能凭此声称已读到操作或下层状态。
+  if (!state) return f.exceptionCode !== '0xc0000006' || (!f.detailed && !f.access && !f.accessAddress && !f.accessStatus)
+  if (f.exceptionCode !== '0xc0000006' || f.exceptionRecord !== 'match' || f.exceptionAddress !== f.ip ||
+    !f.contextIP || f.accessStatus || f.nullExecution) return false
+  if (f.contextIP === 'missing') {
+    if (f.savedIP) return false
+  } else if (!f.savedIP || (f.contextIP === 'match') !== (f.savedIP === f.ip)) return false
+  const detail = state === 'verified' || state === 'invalid_status'
+  if (detail && (!f.detailed || !f.targetClass || !f.targetPage || !f.targetMapping || f.contextIP === 'mismatch')) return false
+  if (!detail && (f.detailed || f.targetClass || f.targetPage || f.targetMapping || f.targetModuleId)) return false
+  return detail || state === 'available' ? !!f.access && !!f.accessAddress : !f.access && !f.accessAddress
+}
+
 const layer = z.looseObject({
   index:count,current:z.boolean(),major:byte.optional(),minor:byte.optional(),device:addr.optional(),
   driver:addr.optional(),driverStart:addr.optional(),moduleId:moduleId.optional(),powerStateType:z.enum(['device','system']).optional(),
@@ -41,9 +60,12 @@ const shapes: Record<NativeOp,z.ZodType> = {
     exceptionRecord:matchState.optional(),contextIP:matchState.optional(),savedIP:addr.optional(),
     exceptionCode:addr.optional(),exceptionAddress:addr.optional(),nullExecution:z.literal(true).optional(),
     accessStatus:z.enum(['verified','missing_parameters','unknown_operation']).optional(),
+    inPageStatus:z.enum(['available','missing_parameters','unknown_operation','verified','invalid_status']).optional(),
+    ioStatus:text.regex(/^0x[c-f][0-9a-f]{7}$/).optional(),
+    ioCategory:z.enum(['timeout','device_error','device_missing','resources','other']).optional(),
     accessAddress:addr.optional(),targetClass:z.enum(['zero','low','kernel','other']).optional(),
     targetMapping:location.mapping.optional(),targetModuleId:moduleId.optional(),
-    targetPage:readability.optional()}),
+    targetPage:readability.optional()}).refine(coherentInPage),
   stack: z.looseObject({threadId:text,frames:z.array(z.looseObject({...location,index:count,stack:addr,returnAddress:addr})).max(256),truncated:z.boolean(),contextRestored:z.boolean()}),
   threads: z.looseObject({...page,scope:z.enum(['process_list','current_only','known_only','unavailable']),threads:z.array(z.looseObject({id:text,address:addr,current:z.boolean(),state:byte.optional(),waitReason:byte.optional()})).max(512)}),
   power: z.looseObject({subtype:count,layers:z.array(layer).max(64),devices:z.array(layer).max(64),
@@ -63,7 +85,7 @@ const shapes: Record<NativeOp,z.ZodType> = {
 const envelope = z.object({ id:text, op:text, ok:z.boolean(), complete:z.boolean(), elapsedMs:z.number().nonnegative(), reason:text.optional(), output:text, data:z.unknown() })
 const MAX_FRAME = 8 * 1024 * 1024
 export interface BridgeOptions { exe: string; args?: string[]; timeout?: number; idle?: number; scratch?:string; validate?:()=>Promise<void> }
-type Frame = { id:string; op:NativeOp; finish:(value:NativeResult | Error)=>void }
+type Frame = { id:string; op:NativeOp; faultDetail:boolean; finish:(value:NativeResult | Error)=>void }
 
 // stdout 只接受有序的 JSONL 帧。命令被中断后永远不复用旧管道或其隐式上下文。
 export class Engine {
@@ -109,8 +131,20 @@ export class Engine {
       this.fragments = []
       const result = envelope.parse(JSON.parse(raw))
       if (result.id !== frame.id || result.op !== frame.op) return this.stop('调试响应与请求不匹配')
-      if (result.ok) shapes[frame.op].parse(result.data)
-      else if (!result.reason) throw new Error('reason')
+      if (result.ok) {
+        shapes[frame.op].parse(result.data)
+        if (frame.op === 'fault') {
+          const fault = result.data as NativeFault
+          if (frame.faultDetail && fault.contextIP === 'mismatch') throw new Error('fault conflict')
+          if (fault.inPageStatus || fault.exceptionCode === '0xc0000006') {
+            if (!!fault.detailed !== frame.faultDetail) throw new Error('fault stage')
+            const partial = fault.contextIP !== 'match' || fault.targetPage === 'unavailable' ||
+              fault.exceptionRecord !== 'match' || fault.inPageStatus === 'missing_parameters' ||
+              fault.inPageStatus === 'unknown_operation' || fault.inPageStatus === 'invalid_status'
+            if (partial && (result.complete || !result.reason)) throw new Error('fault coverage')
+          }
+        }
+      } else if (!result.reason) throw new Error('reason')
       frame.finish(result as NativeResult)
     } catch {
       this.stop('调试引擎返回无效或不完整的数据，已终止当前实例')
@@ -125,7 +159,7 @@ export class Engine {
     return new Promise((resolve,reject)=>{
       const abort = ()=>this.stop('调查已取消，下一次查询会重开转储')
       const timer = setTimeout(()=>this.stop('调试查询超时，已终止当前实例'),this.options.timeout ?? (command.op==='open'?120_000:45_000))
-      this.active = { id, op:command.op, finish:(value)=>{
+      this.active = { id, op:command.op, faultDetail:command.op==='fault'&&command.detail==='operation', finish:(value)=>{
         this.active=undefined
         clearTimeout(timer)
         signal.removeEventListener('abort',abort)

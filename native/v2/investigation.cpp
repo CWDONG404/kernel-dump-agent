@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
+#include <cstring>
 
 namespace kda::v2 {
 namespace {
@@ -12,6 +14,41 @@ struct Links { ULONG64 next, previous; };
 
 bool IsException(ULONG code) {
     return code == 0x7e || code == 0x1000007e || code == 0x3b;
+}
+
+// x64 的 NTSTATUS 槽可能是零扩展或符号扩展。未知高位不能静默截断。
+bool StatusEncoding(ULONG64 value) {
+    const auto high = value >> 32;
+    return high == 0 || (high == 0xffffffffULL && (value & 0x80000000ULL));
+}
+
+bool InPagePrefix(IDebugDataSpaces* memory, ULONG64 address, EXCEPTION_RECORD64& record) {
+    // 初查只读到 ExceptionInformation[1]，即操作和目标。即使声明了三个参数，
+    // 第三个槽也可能跨页缺失，只有追加核验才会读取它和完整记录。
+    std::array<BYTE, offsetof(EXCEPTION_RECORD64, ExceptionInformation) + 2 * sizeof(ULONG64)> prefix{};
+    if (!ReadRecord(memory, address, prefix)) return false;
+    std::memcpy(&record, prefix.data(), prefix.size());
+    return true;
+}
+
+void InPageError(Result& result, ULONG64 raw) {
+    const auto status = static_cast<ULONG>(raw);
+    if (!StatusEncoding(raw) || (status >> 30) != 3) {
+        result.data.Text("inPageStatus", "invalid_status");
+        result.Partial("页面调入记录的第三参数不是可核验的 32 位 NTSTATUS 错误，未解释下层原因。");
+        return;
+    }
+    const char* category = "other";
+    switch (status) {
+    case 0xc00000b5: category = "timeout"; break;
+    case 0xc0000185: category = "device_error"; break;
+    case 0xc000009d:
+    case 0xc000000e: category = "device_missing"; break;
+    case 0xc000009a: category = "resources"; break;
+    }
+    result.data.Text("inPageStatus", "verified");
+    result.data.Text("ioStatus", Hex(status, 8));
+    result.data.Text("ioCategory", category);
 }
 
 std::string Mnemonic(IDebugDataSpaces* memory, IDebugControl7* control, ULONG64 ip) {
@@ -110,18 +147,19 @@ bool Session::Location(Object& target, ULONG64 ip, std::unordered_map<ULONG, std
 bool Session::SavedContext(CONTEXT& context) {
     if (!IsException(code_)) return false;
     const ULONG64 address = code_ == 0x3b ? args_[2] : args_[3];
+    // 有效控制上下文中保存的 RIP=0 仍是一条可供比对的事实。能否展开另由 Stack 判定。
     return KernelObject(address) && ReadRecord(memory_.Get(), address, context) &&
-           (context.ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL && context.Rip;
+           (context.ContextFlags & CONTEXT_CONTROL) == CONTEXT_CONTROL;
 }
 
 void Session::Fault(Result& result, bool detailed) {
     auto& data = result.data;
     if (detailed && code_ != 0x7e && code_ != 0x1000007e)
-        throw std::runtime_error("只有 0x7E 访问违规可核对目标地址。");
+        throw std::runtime_error("只有 0x7E 系列访问违规或页面调入失败可核对目标地址。");
     const auto ip = FaultIP(code_, args_.data());
     if (!ip) {
         // 仅在异常记录明确为执行零、保存上下文也指向零时接纳。不能放宽通用
-        // SavedContext 的可展开要求，否则 DbgEng 可能以当前线程替代未给定的 IP。
+        // Stack 的可展开要求，否则 DbgEng 可能以当前线程替代未给定的 IP。
         EXCEPTION_RECORD64 record{};
         CONTEXT saved{};
         if ((code_ != 0x7e && code_ != 0x1000007e) || static_cast<ULONG>(args_[0]) != EXCEPTION_ACCESS_VIOLATION ||
@@ -154,25 +192,43 @@ void Session::Fault(Result& result, bool detailed) {
     if (Location(data, ip)) data.Optional("mnemonic", Mnemonic(memory_.Get(), control_.Get(), ip));
     else result.Partial("故障地址不能唯一映射到已加载模块。");
     if (!IsException(code_)) return;
+    CONTEXT saved{};
+    // 0x7E 系列有独立的异常记录可比对。0x3B 仍要求已保存的控制地址非零。
+    const bool contextRead = SavedContext(saved) && (code_ != 0x3b || saved.Rip);
+    const bool contextMatch = contextRead && saved.Rip == ip;
     bool accessVerified = false;
     if (code_ != 0x3b) {
+        const bool inPage = static_cast<ULONG>(args_[0]) == EXCEPTION_IN_PAGE_ERROR;
+        if (detailed && contextRead && !contextMatch)
+            throw std::runtime_error("保存的 RIP 与停止参数冲突，未追加读取访问目标或下层状态。");
         EXCEPTION_RECORD64 record{};
-        bool read = ReadRecord(memory_.Get(), args_[2], record) && record.ExceptionCode &&
-                    record.ExceptionAddress && record.NumberParameters <= EXCEPTION_MAXIMUM_PARAMETERS;
-        bool match = read && record.ExceptionAddress == ip && record.ExceptionCode == static_cast<ULONG>(args_[0]);
+        const bool captured = (!inPage || KernelObject(args_[2])) && (inPage && !detailed ?
+            InPagePrefix(memory_.Get(), args_[2], record) : ReadRecord(memory_.Get(), args_[2], record));
+        if (inPage && detailed && !captured)
+            throw std::runtime_error("页面调入异常记录不完整，无法核验第三参数中的下层状态。");
+        const bool excess = inPage && captured && record.NumberParameters > 3;
+        const bool read = captured && record.ExceptionCode && record.ExceptionAddress && !excess &&
+                          record.NumberParameters <= EXCEPTION_MAXIMUM_PARAMETERS;
+        const bool match = read && record.ExceptionAddress == ip && record.ExceptionCode == static_cast<ULONG>(args_[0]) &&
+                           (!inPage || StatusEncoding(args_[0]));
         data.Text("exceptionRecord", !read ? "missing" : match ? "match" : "mismatch");
-        if (!match) result.Partial(read ? "异常记录与停止码参数冲突。" : "无法读取完整的异常记录。");
+        if (!match) result.Partial(excess ? "页面调入异常记录声明了超过三个参数，布局未核实。" :
+                                   read ? "异常记录与停止码参数冲突。" : "无法读取所需的异常记录。");
         if (read) {
             data.Text("exceptionCode", Hex(record.ExceptionCode, 8));
             data.Address("exceptionAddress", record.ExceptionAddress);
         }
-        if (match && record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record.NumberParameters < 2) {
-            data.Text("accessStatus", "missing_parameters");
-            result.Partial("异常位置相符，但访问违规记录缺少操作类型或目标地址参数。");
-        } else if (match && record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+        const bool memoryFault = match && (inPage || record.ExceptionCode == EXCEPTION_ACCESS_VIOLATION);
+        if (memoryFault && record.NumberParameters < (inPage ? 3U : 2U)) {
+            data.Text(inPage ? "inPageStatus" : "accessStatus", "missing_parameters");
+            result.Partial(inPage ? "页面调入异常记录声明的参数不足三项，无法核验下层状态。" :
+                           "异常位置相符，但访问违规记录缺少操作类型或目标地址参数。");
+        } else if (memoryFault) {
             const auto access = record.ExceptionInformation[0];
             if (access == 0 || access == 1 || access == 8) {
-                data.Text("accessStatus", "verified");
+                if (!inPage) data.Text("accessStatus", "verified");
+                else if (!detailed) data.Text("inPageStatus", "available");
+                else InPageError(result, record.ExceptionInformation[2]);
                 data.Text("access", access == 8 ? "execute" : access == 1 ? "write" : "read");
                 data.Address("accessAddress", record.ExceptionInformation[1]);
                 accessVerified = true;
@@ -197,19 +253,17 @@ void Session::Fault(Result& result, bool detailed) {
                     }
                 }
             } else {
-                data.Text("accessStatus", "unknown_operation");
-                result.Partial("异常位置相符，但访问违规记录中的操作类型无法识别，未解释目标地址。");
+                data.Text(inPage ? "inPageStatus" : "accessStatus", "unknown_operation");
+                result.Partial(inPage ? "页面调入记录的操作类型无法识别，未解释目标地址与下层状态。" :
+                               "异常位置相符，但访问违规记录中的操作类型无法识别，未解释目标地址。");
             }
         }
     }
     if (detailed && !accessVerified)
         throw std::runtime_error("异常记录未能核验访问类型与目标地址。");
-    CONTEXT saved{};
-    const bool read = SavedContext(saved);
-    const bool match = read && saved.Rip == ip;
-    data.Text("contextIP", !read ? "missing" : match ? "match" : "mismatch");
-    if (read) data.Address("savedIP", saved.Rip);
-    if (!match) result.Partial(read ? "保存的 RIP 与停止码参数冲突。" : "缺少有效的异常上下文。");
+    data.Text("contextIP", !contextRead ? "missing" : contextMatch ? "match" : "mismatch");
+    if (contextRead) data.Address("savedIP", saved.Rip);
+    if (!contextMatch) result.Partial(contextRead ? "保存的 RIP 与停止码参数冲突。" : "缺少有效的异常上下文。");
 }
 
 std::string Session::AddThread(ULONG64 address, ULONG64 process, ULONG64 nt, bool current) {
@@ -357,7 +411,8 @@ void Session::Stack(const Fields& fields, Result& result) {
     bool restored = true;
     if (target == "exception") {
         CONTEXT saved{};
-        if (!SavedContext(saved) || !saved.Rsp) throw std::runtime_error("转储未保留可展开的 x64 异常上下文。");
+        if (!SavedContext(saved) || !saved.Rip || !saved.Rsp)
+            throw std::runtime_error("转储未保留可展开的 x64 异常上下文。");
         if (saved.Rip != FaultIP(code_, args_.data())) result.Partial("本次使用保存的上下文，其 RIP 与停止码参数不一致。");
         std::vector<CONTEXT> context(limit + 1);
         status = control_->GetContextStackTraceEx(&saved, sizeof(saved), frames.data(), limit + 1, context.data(),

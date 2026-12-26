@@ -87,6 +87,11 @@ export interface NativeFault extends NativeLocation {
   exceptionAddress?: string
   /** 异常记录匹配位置和状态码，不一定能解释访问参数。 */
   accessStatus?: 'verified' | 'missing_parameters' | 'unknown_operation'
+  /** 仅 0x7E 系列的 STATUS_IN_PAGE_ERROR。available 表示可以尝试追加核验，不代表下层状态有效。 */
+  inPageStatus?: 'available' | 'missing_parameters' | 'unknown_operation' | 'verified' | 'invalid_status'
+  /** 仅追加查询核实三项参数并读到有效的下层错误时返回，和引发异常的模块没有责任绑定。 */
+  ioStatus?: string
+  ioCategory?: 'timeout' | 'device_error' | 'device_missing' | 'resources' | 'other'
   /** 仅 0x7E 系列，保存的控制上下文、异常记录、执行目标及停止参数均为零地址。 */
   nullExecution?: true
   access?: 'read' | 'write' | 'execute'
@@ -97,6 +102,19 @@ export interface NativeFault extends NativeLocation {
   targetMapping?: NativeLocation['mapping']
   targetModuleId?: string
   targetPage?: 'captured' | 'unavailable' | 'not_checked' // 仅查询目标处一个字节，不能推断整页或运行时权限
+}
+
+/** 仅解释已归一化为 32 位、严重级别为错误的下层 NTSTATUS。 */
+export function inPageCategory(status: string): NativeFault['ioCategory'] {
+  if (!/^0x[c-f][0-9a-f]{7}$/.test(status)) return undefined
+  switch (status) {
+    case '0xc00000b5': return 'timeout'
+    case '0xc0000185': return 'device_error'
+    case '0xc000009d':
+    case '0xc000000e': return 'device_missing'
+    case '0xc000009a': return 'resources'
+    default: return 'other'
+  }
 }
 
 export interface NativeFrame extends NativeLocation {
