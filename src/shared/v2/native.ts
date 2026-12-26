@@ -1,0 +1,198 @@
+// dump-engine.exe --v2。地址与 64 位值均用十六进制字符串，绝不经 JS Number。
+// 请求为扁平 JSONL，整数参数也需用十进制字符串。单个进程只拥有一个已打开的转储。
+export type NativeSymbolState =
+  | 'not_attempted' | 'deferred' | 'not_found' | 'mismatch'
+  | 'exports' | 'matched' | 'unverified' | 'error' | 'unloaded'
+
+export interface NativeModule {
+  id: string
+  index: number
+  name: string
+  moduleName?: string
+  loaded: boolean
+  base: string
+  end: string // 不包含末地址
+  size: number
+  timestamp: number
+  checksum: number
+  version?: string
+  imageKey?: string // PE 存储键，TimeDateStamp(8 位十六进制) + SizeOfImage
+  symbolType: string
+  symbolState: NativeSymbolState
+  attempted: boolean
+  pdbName?: string   // 期望的 CodeView 身份
+  pdbGuid?: string   // 32 位大写十六进制，无连接符
+  pdbAge?: number
+  pdbKey?: string    // GUID + Age(十六进制)
+  expectedFrom?: 'dump' | 'image' | 'engine'
+  pdbPath?: string   // 引擎实际命中的本地文件
+  actualPdbGuid?: string
+  actualPdbAge?: number
+  source?: string    // 实际命中的本地根目录，不推断其下载服务
+  imagePath?: string // 本机按模块时间标记和映像长度核对的候选 PE
+  candidatePdbPath?: string // 已检查的候选文件，不能据此宣称调试器已加载
+  candidatePdbGuid?: string
+  candidatePdbAge?: number
+  hasTypes?: boolean
+  hasLines?: boolean
+  hasGlobals?: boolean
+  hasPublics?: boolean
+  reason?: string
+}
+
+export interface NativeOpen {
+  architecture: 'x64'
+  dumpClass: string
+  code: number
+  args: string[]
+  build: number
+  loaded: number
+  unloaded: number
+  processors: number
+  symbolPath: string
+}
+
+export interface NativePage {
+  total: number
+  offset: number
+  nextOffset: number | null
+}
+
+export interface NativeModules extends NativePage {
+  modules: NativeModule[]
+  loaded: number
+  unloaded: number
+  missing: number[] // 本页内无法读取的模块索引
+}
+
+export interface NativeLocation {
+  ip: string
+  moduleId?: string
+  module?: string
+  rva?: string
+  symbol?: string
+  displacement?: string
+  mapping: 'unique' | 'ambiguous' | 'missing' | 'partial'
+}
+
+export interface NativeFault extends NativeLocation {
+  exceptionRecord?: 'match' | 'mismatch' | 'missing'
+  contextIP?: 'match' | 'mismatch' | 'missing'
+  savedIP?: string
+  exceptionCode?: string
+  exceptionAddress?: string
+  access?: 'read' | 'write' | 'execute'
+  accessAddress?: string
+  mnemonic?: string
+}
+
+export interface NativeFrame extends NativeLocation {
+  index: number
+  stack: string
+  returnAddress: string
+}
+
+export interface NativeStack {
+  threadId: string // 'current' | 'exception' | 由 threads 返回的已验证线程标识
+  frames: NativeFrame[]
+  truncated: boolean
+  contextRestored: boolean
+}
+
+export interface NativeThread {
+  id: string
+  address: string
+  process?: string
+  pid?: string
+  tid?: string
+  state?: number
+  waitReason?: number
+  current: boolean
+}
+
+export interface NativeThreads extends NativePage {
+  threads: NativeThread[]
+  scope: 'process_list' | 'current_only' | 'unavailable'
+}
+
+export interface NativePowerLayer {
+  index: number
+  current: boolean
+  major?: number
+  minor?: number
+  device?: string
+  driver?: string
+  driverStart?: string
+  moduleId?: string
+  module?: string
+  reason?: string
+}
+
+export interface NativePower {
+  subtype: number
+  irp?: string
+  pdo?: string
+  triage?: string
+  currentLocation?: number
+  stackCount?: number
+  blockedThread?: string
+  threadId?: string
+  timeoutSeconds?: number
+  triageVerified?: boolean
+  irpList?: string
+  threadList?: string
+  delayedWorkQueue?: string
+  completionQueue?: string
+  layers: NativePowerLayer[]
+  devices: NativePowerLayer[]
+}
+
+export interface NativeLookup {
+  moduleId: string
+  kind: 'export' | 'type' | 'field' | 'symbol'
+  name: string
+  field?: string
+  address?: string
+  rva?: string
+  size?: number
+  offset?: number
+  forwarded?: boolean
+  from?: 'dump' | 'image' | 'engine'
+}
+
+export interface NativeData {
+  open: NativeOpen
+  modules: NativeModules
+  fault: NativeFault
+  stack: NativeStack
+  threads: NativeThreads
+  power: NativePower
+  reload: { module: NativeModule, symbolPath: string }
+  lookup: NativeLookup
+  close: { closed: true }
+}
+
+export type NativeOp = keyof NativeData
+export type NativeRequest = { id: string } & (
+  | { op: 'open', dumpPath: string, symbolPath: string }
+  | { op: 'modules', moduleId?: string, offset?: string, limit?: string }
+  | { op: 'fault' | 'power' | 'close' }
+  | { op: 'stack', threadId?: string, limit?: string }
+  | { op: 'threads', offset?: string, limit?: string }
+  | { op: 'reload', moduleId: string, symbolPath?: string }
+  | { op: 'lookup', moduleId: string, kind: NativeLookup['kind'], name: string, field?: string }
+)
+
+// ok 表示动作执行成功。complete 仅描述本次查询范围，分页以 nextOffset 为准。
+// ok=false 时只能查看 reason 和 output。ok=true, complete=false 时 data 仍有可复用的部分证据。
+export type NativeResult<Op extends NativeOp = NativeOp> = {
+  id: string
+  op: Op
+  output: string
+  elapsedMs: number
+  complete: boolean
+  reason?: string
+} & (
+  | { ok: true, data: NativeData[Op] }
+  | { ok: false, data: Record<string, never>, reason: string }
+)
