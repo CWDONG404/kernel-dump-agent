@@ -684,10 +684,10 @@ function Workbench() {
     toast,
     theme,
     toggleTheme,
-    question: (goal, s) => {
+    question: (goal, s, compose) => {
       if (!file || state.task) return
-      if (s) askOnly(s)
-      setPrompt({ goal, scope: s })
+      if (s && !compose) askOnly(s)
+      setPrompt({ goal, scope: s, compose })
       dock(true)
     }
   }

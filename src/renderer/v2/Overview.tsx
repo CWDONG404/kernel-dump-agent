@@ -315,7 +315,7 @@ function ChangeLog() {
   )
 }
 function CandidateTable({ row }: { row: Finding }) {
-  const { modal } = useCase()
+  const { modal, question, busy, sample } = useCase()
   const [selected, choose] = useState(0)
   if (!row.candidates.length)
     return <Note tone="attention">现有证据不足以点名具体模块。缺页或映像边界不清都可能导致这一结果。</Note>
@@ -351,9 +351,21 @@ function CandidateTable({ row }: { row: Finding }) {
                   <p>{c.next}</p>
                 </div>
               )}
-              <div className="inline">
+              <div className="inline wrap">
                 <Refs ids={c.refs} />
                 <div className="grow" />
+                {c.moduleId && /^[a-z0-9_+.-]{1,200}\.(sys|dll|exe)$/i.test(c.name) && (
+                  <button
+                    className="link"
+                    disabled={busy || !!sample.symbolSnapshot}
+                    title="先填入问题，可修改范围和内容后再发送"
+                    onClick={() =>
+                      question('请核实 ' + c.name + ' 在异常中的作用。它可能只是受害者吗？', row.target, true)
+                    }
+                  >
+                    <ScanSearch size={14} /> 追问此模块
+                  </button>
+                )}
                 {c.moduleId && (
                   <button className="link" onClick={() => modal('module', c.moduleId, row.target)}>
                     模块详情 <ArrowUpRight size={14} />

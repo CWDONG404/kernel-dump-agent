@@ -30,6 +30,7 @@ import {
 } from '../../shared/v2/case'
 import { canFaultDetails, canPowerDetails } from '../../shared/v2/operation'
 import type { NativeModule } from '../../shared/v2/native'
+import { importantModules, symbolStatus } from '../../shared/v2/symbols'
 import {
   type Tone,
   Badge,
@@ -60,6 +61,8 @@ function KeyLine({ title, value }: { title: string; value?: string | number }) {
 }
 const yes = (v?: boolean) => (v === undefined ? '未核实' : v ? '可用' : '未检出')
 function impact(m: NativeModule) {
+  if (symbolStatus(m) === 'no_identity')
+    return '缺少预期 CodeView 标识。请添加含同一构建映像和 PDB 的目录，核实 GUID 和 Age 后再查询类型。'
   if (m.symbolState === 'matched')
     return m.hasTypes
       ? '已核实标识并检测到类型信息。具体字段仍需查询，对象值还取决于转储覆盖。'
@@ -82,19 +85,21 @@ function PdbSummary({ m, s }: { m: NativeModule; s: Sample }) {
           ? '本地目录 ' + (privateIndex + 1)
           : '来源待核'
   const note =
-    m.symbolState === 'matched'
-      ? source + ' · ' + (m.hasTypes ? '含类型' : '类型待查')
-      : m.symbolState === 'exports'
-        ? '仅具名导出'
-        : m.symbolState === 'mismatch'
-          ? '拒用错误标识'
-          : !m.loaded
-            ? '仅卸载记录'
-            : m.symbolState === 'deferred' || m.symbolState === 'not_attempted'
-              ? '尚未实测'
-              : m.symbolState === 'unverified'
-                ? '身份待核实'
-                : '缺少类型支持'
+    symbolStatus(m) === 'no_identity'
+      ? '请补同构建映像'
+      : m.symbolState === 'matched'
+        ? source + ' · ' + (m.hasTypes ? '含类型' : '类型待查')
+        : m.symbolState === 'exports'
+          ? '仅具名导出'
+          : m.symbolState === 'mismatch'
+            ? '拒用错误标识'
+            : !m.loaded
+              ? '仅卸载记录'
+              : m.symbolState === 'deferred' || m.symbolState === 'not_attempted'
+                ? '尚未实测'
+                : m.symbolState === 'unverified'
+                  ? '身份待核实'
+                  : '缺少类型支持'
   return (
     <div title={impact(m)}>
       <span className="mono">{filename ?? (m.pdbName ? '期望 ' + m.pdbName : '未取得文件名')}</span>
@@ -136,7 +141,12 @@ export function ModuleView({ id, target }: { id?: string; target?: Target }) {
               >
                 重新加载
               </Button>
-              <Button kind="solid" icon={ScanSearch} disabled={busy} onClick={() => modal('tool', m.id, s.id)}>
+              <Button
+                kind="solid"
+                icon={ScanSearch}
+                disabled={busy || !!s.symbolSnapshot}
+                onClick={() => modal('tool', m.id, s.id)}
+              >
                 查询字段
               </Button>
             </>
@@ -146,7 +156,7 @@ export function ModuleView({ id, target }: { id?: string; target?: Target }) {
     >
       <div className="form-stack module-details">
         <div className="inline">
-          <SymbolBadge value={m.symbolState} />
+          <SymbolBadge value={symbolStatus(m)} />
           <span className="mono">{m.symbolType}</span>
           <span className="grow" />
           {m.loaded ? '已加载映像' : '已卸载映像'}
@@ -327,7 +337,9 @@ function SymbolEnvironment({ s }: { s: Sample }) {
               />
             )}
           </div>
-          <small>新目录优先。选择 PDB 会将其所在目录加入本样本路径。修改后重新核实现场，旧记录会保留。</small>
+          <small>
+            新目录优先。单选 PDB 通过身份核验后，会将其所在目录加入本样本。缺目标标识时，请添加含同构建映像的目录。
+          </small>
         </>
       )}
     </div>
@@ -343,17 +355,20 @@ export function Symbols() {
   const [limit, setLimit] = useState(90)
   useEffect(() => setLimit(90), [s.id, filter, q])
   const all = s.modules
+  const focus = new Set(importantModules(s))
+  const matchedFocus = all.filter((m) => focus.has(m.id) && m.symbolState === 'matched').length
   const hits = all.filter((m) => m.symbolState === 'matched').length
-  const unresolved = ['not_found', 'error', 'mismatch', 'unverified', 'exports']
+  const unresolved = ['no_identity', 'not_found', 'error', 'mismatch', 'unverified', 'exports']
   const fail = all.filter((m) => unresolved.includes(m.symbolState)).length
   const delayed = all.filter((m) => m.symbolState === 'deferred' || m.symbolState === 'not_attempted').length
   const rows = all
     .filter(
       (m) =>
         (filter === 'all' ||
+          (filter === 'key' && focus.has(m.id)) ||
           (filter === 'issues' && unresolved.includes(m.symbolState)) ||
           (filter === 'delayed' && ['deferred', 'not_attempted'].includes(m.symbolState)) ||
-          m.symbolState === filter) &&
+          symbolStatus(m) === filter) &&
         [m.name, m.moduleName, m.version, m.base, m.end, m.pdbGuid, m.pdbPath, m.pdbName, m.pdbKey, m.source]
           .join(' ')
           .toLowerCase()
@@ -370,7 +385,7 @@ export function Symbols() {
   const stats: [string, string, number, Tone][] = [
     ['all', '全部模块', all.length, 'neutral'],
     ['matched', '已匹配', hits, 'ok'],
-    ['issues', '需要关注', fail, 'attention'],
+    ['issues', '异常或受限', fail, 'attention'],
     ['delayed', '延迟或未尝试', delayed, 'info']
   ]
   return (
@@ -386,6 +401,30 @@ export function Symbols() {
           </button>
         ))}
       </div>
+      {focus.size > 0 && (
+        <div className="inline wrap key-coverage" data-testid="key-coverage">
+          <span>关键模块 PDB</span>
+          <b>
+            {matchedFocus} / {focus.size} 已匹配
+          </b>
+          <span className="key-track" aria-hidden>
+            {Array.from(focus, (id) => (
+              <i key={id} className={all.find((m) => m.id === id)?.symbolState === 'matched' ? 'hit' : ''} />
+            ))}
+          </span>
+          <span className="grow" />
+          <button
+            className="link"
+            title="按内核、异常位置、请求栈和各调用栈前八帧筛选，最多十二个已加载映像"
+            onClick={() => {
+              search('')
+              setFilter(filter === 'key' ? 'all' : 'key')
+            }}
+          >
+            {filter === 'key' ? '恢复全部' : '只看关键模块'}
+          </button>
+        </div>
+      )}
       <div className="environment">
         <button className="env-title" aria-expanded={environment} onClick={() => toggle(!environment)}>
           <ShieldCheck size={17} />
@@ -444,7 +483,8 @@ export function Symbols() {
         </label>
         <select aria-label="符号状态" value={filter} onChange={(e) => setFilter(e.target.value)}>
           <option value="all">所有状态</option>
-          <option value="issues">需要关注</option>
+          <option value="issues">异常或受限</option>
+          {!!focus.size && <option value="key">关键模块</option>}
           <option value="delayed">延迟或未尝试</option>
           {Object.entries(symbolNames).map(([v, t]) => (
             <option key={v} value={v}>
@@ -468,7 +508,7 @@ export function Symbols() {
             <button onClick={() => setSort(sort === 'name' ? 'index' : 'name')}>
               映像与版本 <ChevronsUpDown size={13} />
             </button>
-            <span>加载范围</span>
+            <span title="起始地址包含在内，结束地址不含">加载范围 [起，止)</span>
             <button onClick={() => setSort(sort === 'status' ? 'index' : 'status')}>
               符号状态 <ChevronsUpDown size={13} />
             </button>
@@ -491,7 +531,7 @@ export function Symbols() {
                 <small>{m.end}</small>
               </div>
               <div>
-                <SymbolBadge value={m.symbolState} />
+                <SymbolBadge value={symbolStatus(m)} />
               </div>
               <PdbSummary m={m} s={s} />
               <ChevronRight size={14} />

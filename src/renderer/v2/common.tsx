@@ -82,7 +82,7 @@ export interface UI {
   raw: (ref: string) => void
   send: (r: Request) => Promise<CommandResult>
   toast: (value: string, level?: Tone) => void
-  question: (goal: string, scope?: AskScope) => void
+  question: (goal: string, scope?: AskScope, compose?: boolean) => void
   showAgent: (on: boolean) => void
   agentOpen: boolean
   settings?: ModelSettings
@@ -218,7 +218,7 @@ export function SymbolBadge({ value }: { value: NativeSymbolState }) {
           ? 'ok'
           : value === 'error' || value === 'mismatch'
             ? 'bad'
-            : value === 'unverified' || value === 'not_found'
+            : value === 'unverified' || value === 'not_found' || value === 'no_identity'
               ? 'attention'
               : value === 'exports'
                 ? 'info'

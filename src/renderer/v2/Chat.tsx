@@ -35,6 +35,7 @@ import { useGrantWindow } from './Settings'
 export interface Prompt {
   goal: string
   scope?: AskScope
+  compose?: boolean
 }
 function Transcript({ turn, working = false }: { turn: Turn; working?: boolean }) {
   const [open, setOpen] = useState(false)
@@ -175,6 +176,7 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
     state,
     settings,
     showAgent,
+    toast,
     send,
     modal,
     busy,
@@ -242,6 +244,16 @@ export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => vo
     if (!prompt) return
     if (!busy) {
       consumed()
+      if (prompt.compose) {
+        if (value.trim() && value !== prompt.goal) {
+          toast('已保留未发送的问题。清空输入框后可填入驱动追问。', 'attention')
+        } else {
+          if (prompt.scope) askOnly(prompt.scope)
+          setValue(prompt.goal)
+        }
+        requestAnimationFrame(() => input.current?.focus())
+        return
+      }
       void investigate(prompt)
     }
   }, [prompt, busy])

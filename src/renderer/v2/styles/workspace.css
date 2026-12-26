@@ -838,6 +838,12 @@ p.fine-print {
     padding: 9px;
   }
 }
+.key-coverage {margin-block:-7px; padding-inline:3px; color: var(--muted); font-size:12px}
+.key-coverage b {color:var(--text); font-variant-numeric:tabular-nums}
+.key-track {display:flex; gap:2px;flex:1;min-width:60px; max-width:132px}
+.key-track i {height:5px; background:var(--edge); border-radius:1px;flex:1}
+.key-track i.hit {background:var(--green)}
+@container work (max-width:480px) {.key-track{display:none}}
 .stack-addresses {grid-column:2 / -1;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
 .stack-frame .mono{overflow-wrap:anywhere}
 .stack-frame strong small{display:inline-block;margin-inline-start:8px;color:var(--muted);font-family:inherit;font-weight:normal}
