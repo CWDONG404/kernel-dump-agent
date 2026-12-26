@@ -261,7 +261,20 @@ function Runtime() {
         <Hint tone={engine ? 'ok' : 'bad'}>{engine ? '可用' : '异常'}</Hint>
       </div>
       <p className="body-desc">Windows x64 · DbgEng · 独立只读工作进程</p>
-      {engineIssue && <Note tone="bad">{engineIssue}</Note>}
+      {engineIssue && (
+        <Note tone={engine ? 'attention' : 'bad'}>
+          <span style={{ overflowWrap: 'anywhere' }}>
+            {engineIssue}
+            {engine && (
+              <>
+                {' '}
+                默认应用数据目录为 <code>%LOCALAPPDATA%\KernelDumpAgentV2</code>
+                。若使用自定义位置，请检查对应目录。
+              </>
+            )}
+          </span>
+        </Note>
+      )}
       <div className="runtime-row">
         <Cpu />
         <div>
@@ -276,9 +289,9 @@ function Runtime() {
           <b>调试符号解析 · DIA</b>
           <p>用于解析 PDB、查询类型和成员。没有符号、缺页或符号未收录私有类型时，增强组件也无法恢复这些信息。</p>
         </div>
-        <Hint tone={dia ? 'ok' : 'attention'}>{dia ? '已就绪' : '可选'}</Hint>
+        <Hint tone={dia ? 'ok' : 'attention'}>{dia ? '已就绪' : engineIssue ? '不可用' : '可选'}</Hint>
       </div>
-      {!dia && engine && (
+      {!dia && engine && !engineIssue && (
         <>
           <h3>开发者增强组件</h3>
           <p>
@@ -344,7 +357,7 @@ function Privacy() {
       </div>
       <p>
         原始转储留在选取位置。案件保存文件路径、调查内容、调试原文和发送记录。请用受信任的 Windows
-        用户账户，妥善保护备份和导出文件。
+        用户账户，妥善保护备份和导出文件。需要严格离线时，请选用本机固定磁盘上的非同步目录，避开网络映射、按需下载与云备份。
       </p>
       <p className="body-desc">
         从历史案件移除记录不会删除转储、已导出的 HTML、公共缓存或已发送的副本。无法保证存储设备上的痕迹被彻底擦除。

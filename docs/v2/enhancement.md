@@ -42,6 +42,12 @@
 - [Visual Studio 2026 REDIST](https://learn.microsoft.com/en-us/visualstudio/releases/2026/redistribution) 另列出特定 DIA SDK 目录的原件。[Community 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-community/) 包含专门的可分发代码授权和条件。[独立 Build Tools 条款](https://visualstudio.microsoft.com/license-terms/vs2026-ga-diagnostic-buildtools/) 对有效许可、开放源代码依赖用途及分发另有限制。不能将机器上存在 Build Tools、同名 DLL 或其他产品清单等同于当前 NuGet 文件的分发授权。
 - 在将增强功能面向一般用户发布前，仍需通过适用的正式许可或微软书面答复确认使用和分发范围。不得将自行下载设计用于规避授权条件。
 
+## 后装组件异常时的处理
+
+启动以及打开新调试进程前，应用分别核验基础组件和后装组件。基础目录、程序清单或用户数据根不可信时拒绝启动调试。仅后装组件异常时，显示警告并退回可信的基础调试。不会从异常目录尝试加载文件，也不会自动删除或替换它们。
+
+请先查看“设置 → 调试环境”中的说明，退出应用后再处理。仅当上级目录通过核验，界面才会给出需改名留存的版本目录。默认位置在 `%LOCALAPPDATA%\KernelDumpAgentV2` 下。涉及链接或权限异常时请由管理员处理。恢复目录后重新进入设置，使用原版包重新安装。没有默认 RTF 查看器时，应用会再次校验 SDK 许可并请求资源管理器定位原件。
+
 ## 验证与可复查范围
 
 `node --import tsx --test tests/v2-enhancement.test.ts` 仅运行离线测试。完整安装测试依赖开发者已通过项目恢复的原版包、许可和 DLL，缺少材料时会明确跳过对应组。模拟网络测试通过假响应覆盖重定向、长度、截断、摘要、取消和成功路径，不会从测试自动下载组件。

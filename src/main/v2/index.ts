@@ -10,7 +10,7 @@ import { Vault } from './vault'
 import { ModelGateway } from './models'
 import { filePath } from './files'
 import { errorText } from './collector'
-import { enhancementInfo, installEnhancement, locateEngine, verifiedSdkLicense } from './enhancement'
+import { discoverEngine, enhancementInfo, installEnhancement, viewSdkLicense } from './enhancement'
 
 const installed=app.isPackaged
 const base=join(installed?process.resourcesPath:join(app.getAppPath(),'resources'),'native')
@@ -52,15 +52,12 @@ const pick=async(kind:Picker)=>{
 }
 const host:Host={
   verify:async runtime=>{
-    const check=await locateEngine(base,userData)
-    if(check.exe!==runtime.exe||check.dia!==runtime.dia)throw new Error('调试环境已改变，请重启应用进行核验。')
+    const check=await discoverEngine(base,userData)
+    if(check.exe!==runtime.exe||check.dia!==runtime.dia||check.warning!==runtime.warning)throw new Error('调试环境已改变，请重启应用进行核验。')
   },
   choose:pick,
   locate:path=>shell.showItemInFolder(path),
-  license:async()=>{
-    const error=await shell.openPath(await verifiedSdkLicense(base))
-    if(error)throw new Error('请用支持 RTF 的阅读器打开随附 SDK 许可')
-  },
+  license:()=>viewSdkLicense(base,shell),
   async output(kind,data,signal){
     signal?.throwIfAborted()
     if(kind==='copy'){clipboard.writeText(data);return true}
@@ -121,7 +118,7 @@ async function main(){
   const gateway=new ModelGateway({directory:userData,safeStorage})
   let runtime:Runtime|undefined
   let reason:string|undefined
-  try{runtime=await locateEngine(base,userData)}catch(error){reason=errorText(error)}
+  try{runtime=await discoverEngine(base,userData)}catch(error){reason=errorText(error)}
   workspace=new Workspace(userData,vault,gateway,host,state=>{
     if(win&&!win.isDestroyed())win.webContents.send('kda:state',state)
   },runtime,reason)

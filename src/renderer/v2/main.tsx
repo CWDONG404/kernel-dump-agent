@@ -320,8 +320,8 @@ function StatusBar() {
   return (
     <footer className="status-bar">
       <button title="查看调试组件与能力" onClick={() => modal('settings', 'runtime')}>
-        <Dot tone={engine ? 'ok' : 'bad'} />
-        {engine ? 'DbgEng · x64' : '引擎不可用'}
+        <Dot tone={!engine ? 'bad' : state.engineIssue ? 'attention' : 'ok'} />
+        {engine ? (state.engineIssue ? '基础调试 · 增强异常' : 'DbgEng · x64') : '引擎不可用'}
         {dia && <span>+ DIA</span>}
       </button>
       <span className="thin-line" />

@@ -48,14 +48,14 @@ export const requestShape=z.discriminatedUnion('op',[
   z.strictObject({op:z.enum(['export','copy']),caseId:id,token:id}),
   z.strictObject({op:z.literal('enhance'),source:z.enum(['download','file'])})
 ])
-export interface Runtime { exe:string; dia:boolean }
+export interface Runtime { exe:string; dia:boolean; warning?:string }
 export type Picker='dump'|'root'|'pdb'|'relink'|'package'
 export interface Host {
   verify?:(runtime:Runtime)=>Promise<void>
   choose:(kind:Picker)=>Promise<string[]>
   output:(type:'export'|'copy',data:string,signal?:AbortSignal)=>Promise<boolean>
   locate:(file:string)=>void
-  license:()=>Promise<void>
+  license:()=>Promise<void|string>
   enhance:(source:'download'|'file',confirm:Consent,signal:AbortSignal,update:(bytes:number,total:number)=>void)=>Promise<Runtime|undefined>
 }
 type StateUpdate=(state:Snapshot)=>void
@@ -83,7 +83,7 @@ export class Workspace {
   }
   private attach(runtime:Runtime) {
     this.runtime=runtime
-    this.engineIssue=undefined
+    this.engineIssue=runtime.warning
     this.pool?.close()
     this.pool=new EnginePool({exe:runtime.exe,scratch:join(this.dataDir,'scratch'),validate:async()=>this.host.verify?.(runtime)})
   }
@@ -245,7 +245,10 @@ export class Workspace {
       return {ok:true}
     }
     if(r.op==='license'){
-      try{await this.host.license();return {ok:true}}catch{return {ok:false,detail:'无法打开许可文件'}}
+      try{
+        const detail=await this.host.license()
+        return detail?{ok:true,detail}:{ok:true}
+      }catch{return {ok:false,detail:'无法打开许可文件，请检查安装目录与许可原件'}}
     }
     if(r.op==='revoke'){
       if(this.journal){

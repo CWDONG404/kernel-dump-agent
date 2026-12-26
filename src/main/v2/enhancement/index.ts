@@ -37,6 +37,7 @@ const diaHash = { bytes: 2_293_280, sha256: '3499CF0BF1EE71EE04C197C9376FA843896
 const symHash = { bytes: 2_017_312, sha256: '26CC026688A94533B780F0508DB23A299198577C94EE4601AD157000278EBC2E' }
 
 export type EngineLocation = { exe: string; dia: boolean }
+export type EngineDiscovery = EngineLocation & { warning?: string }
 export type EnhancementOptions = {
   approved: boolean
   signal: AbortSignal
@@ -170,14 +171,32 @@ export async function verifiedSdkLicense(baseDir: string): Promise<string> {
   }
 }
 
+// Windows 不一定已为 RTF 配置默认阅读器。定位前重新验原件，绝不接受外部传入的文件名。
+export async function viewSdkLicense(baseDir: string, viewer: {
+  openPath(path: string): Promise<string>
+  showItemInFolder(path: string): void
+}): Promise<string | void> {
+  const path = await verifiedSdkLicense(baseDir)
+  try {
+    if ((await viewer.openPath(path)) === '') return
+  } catch {
+    // 系统既可能返回错误文字，也可能拒绝打开。不要将系统错误中的私有路径传给界面。
+  }
+  viewer.showItemInFolder(await verifiedSdkLicense(baseDir))
+  return '未能用默认程序打开许可。已请求在资源管理器中定位原件，请选择可信的 RTF 阅读器查看。'
+}
+
 function members(worker: Fingerprint): Record<string, Fingerprint> {
   return { ...BASE, [WORKER]: worker, [DIA]: diaHash, [PACKAGE]: enhancementInfo }
 }
 
+const enhancementRoot = 'debugger-enhancement'
+const versionPath = (base: LocalBase) => join(enhancementRoot, VERSION + '-' + base.worker.sha256)
+
 function target(base: LocalBase, dataDir: string) {
   const data = localPath(dataDir)
   ensure(data !== parse(data).root && !sharedTree(data, base.path), '请使用与安装目录分开的独立本机数据目录')
-  return join(data, 'debugger-enhancement', VERSION + '-' + base.worker.sha256)
+  return join(data, versionPath(base))
 }
 
 async function verifyEnhanced(path: string, base: LocalBase, signal?: AbortSignal): Promise<EngineLocation> {
@@ -201,14 +220,41 @@ async function installed(base: LocalBase, dataDir: string, signal?: AbortSignal)
 }
 
 // 信任根是受保护的基础应用安装及随附 worker 清单。每次启动均重新核对实际文件。
-export async function locateEngine(baseDir: string, dataDir: string): Promise<EngineLocation> {
+async function findEngine(baseDir: string, dataDir: string, allowFallback: boolean): Promise<EngineDiscovery> {
   try {
     const base = await verifyBase(localPath(baseDir))
-    return await installed(base, dataDir) ?? { exe: join(base.path, WORKER), dia: false }
+    const basic = { exe: join(base.path, WORKER), dia: false }
+    try {
+      return await installed(base, dataDir) ?? basic
+    } catch (error) {
+      if (!allowFallback || base.dia) throw error
+      // 只允许跳过应用数据中的可选组件。基础目录、清单或数据根自身异常均不可降级。
+      const folder = dirname(target(base, dataDir))
+      await directory(localPath(dataDir))
+      let recovery: string
+      try {
+        await directory(folder)
+        recovery = '请退出应用，将应用数据目录中的 ' + versionPath(base) +
+          ' 改名留存。重新打开后，可在「设置 → 调试环境」使用微软原包重新安装。'
+      } catch {
+        recovery = '退出应用后，请联系管理员检查应用数据目录中 ' + enhancementRoot +
+          ' 的权限和目录链接。修复后可在「设置 → 调试环境」重新安装。'
+      }
+      return { ...basic, warning: '开发者增强组件未通过核验，已退回基础调试。请勿运行异常目录中的文件。' + recovery }
+    }
   } catch (error) {
     if (error instanceof EnhancementError) throw error
     throw new EnhancementError('无法核验调试运行目录，请检查本机安装、受控目录和读权限')
   }
+}
+
+// 严格核验用于验收与诊断。桌面端只有在可明确提示降级时才使用 discoverEngine。
+export function locateEngine(baseDir: string, dataDir: string): Promise<EngineLocation> {
+  return findEngine(baseDir, dataDir, false)
+}
+
+export function discoverEngine(baseDir: string, dataDir: string): Promise<EngineDiscovery> {
+  return findEngine(baseDir, dataDir, true)
 }
 
 async function download(options: EnhancementOptions): Promise<Buffer> {

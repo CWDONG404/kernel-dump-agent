@@ -2,14 +2,18 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { existsSync, writeFileSync } from 'node:fs'
-import { copyFile, link, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises'
+import { copyFile, link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises'
 import type { IncomingMessage } from 'node:http'
 import https, { type RequestOptions } from 'node:https'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { Readable } from 'node:stream'
 import test, { type TestContext } from 'node:test'
-import { enhancementInfo, installEnhancement, locateEngine, verifiedSdkLicense } from '../src/main/v2/enhancement'
+import { discoverEngine, enhancementInfo, installEnhancement, locateEngine, verifiedSdkLicense, viewSdkLicense } from '../src/main/v2/enhancement'
+import { ModelGateway } from '../src/main/v2/models'
+import { Vault } from '../src/main/v2/vault'
+import { Workspace, type Host } from '../src/main/v2/workspace'
+import type { CaseFile, IndexRow } from '../src/shared/v2/case'
 
 const version = '20260319.1511.0'
 const packageName = 'Microsoft.Debugging.Platform.DbgEng.' + version + '.nupkg'
@@ -93,6 +97,7 @@ test('下载元数据固定，拒绝未经用户批准、预先取消和无效�
   await assert.rejects(installEnhancement(base, data, { ...options(), approved: false }), /许可/)
   await assert.rejects(installEnhancement(base, data, { approved: true, signal: AbortSignal.abort() }), { name: 'AbortError' })
   await assert.rejects(locateEngine(base, data), /核验/)
+  await assert.rejects(discoverEngine(base, data), /核验/)
   await assert.rejects(verifiedSdkLicense(base), /许可/)
   await assert.rejects(installEnhancement(base, data, { ...options(), packageFile: undefined }), /安装失败/)
   assert.deepEqual(await readdir(path), [])
@@ -138,6 +143,7 @@ test('开发目录只认固定版本 DIA，拒绝错误 worker、附加 DLL 和�
   assert.ok(!existsSync(data))
   await writeFile(join(base, workerName), 'inert-fixture-bad')
   await assert.rejects(locateEngine(base, data), /摘要/)
+  await assert.rejects(discoverEngine(base, data), /摘要/)
   await build('one', true)
   const extra = join(base, 'surprise.dll')
   await writeFile(extra, 'inert')
@@ -174,6 +180,116 @@ test('外部打开 SDK 许可前校验原件，拒绝修改、额外链接和相
   assert.equal(net.mock.callCount(), 0)
 })
 
+test('工作区区分可用的基础调试与不可用的增强，转达许可查看结果且不暴露系统错误', async t => {
+  const { data, base } = await workspace(t)
+  const net = noNetwork(t)
+  const warning = '增强异常，基础调试仍可用'
+  const detail = '请使用 RTF 阅读器查看原件'
+  const host: Host = {
+    choose: async () => [], locate: () => {}, output: async () => false, enhance: async () => undefined,
+    license: async () => detail
+  }
+  const w = new Workspace(data, new Vault<CaseFile, IndexRow>(':memory:'), new ModelGateway({ directory: data }),
+    host, () => {}, { exe: join(base, workerName), dia: false, warning })
+  t.after(() => w.close())
+  assert.equal(w.snapshot().engine, true)
+  assert.equal(w.snapshot().dia, false)
+  assert.equal(w.snapshot().engineIssue, warning)
+  assert.deepEqual(await w.request({ op: 'license' }), { ok: true, detail })
+  host.license = async () => {}
+  assert.deepEqual(await w.request({ op: 'license' }), { ok: true })
+  host.license = async () => { throw new Error('private-path') }
+  const refused = await w.request({ op: 'license' })
+  assert.equal(refused.ok, false)
+  assert.match(refused.detail!, /许可/)
+  assert.doesNotMatch(refused.detail!, /private-path/)
+  assert.equal(w.snapshot().engineIssue, warning)
+  assert.equal(net.mock.callCount(), 0)
+})
+
+test('未安装默认 RTF 阅读器时定位经二次核验的许可，读取期间被修改则停止', local, async t => {
+  const { base } = await fixture(t)
+  const net = noNetwork(t)
+  const file = join(base, licenseName)
+  const calls: string[] = []
+  const viewer = {
+    openPath: async (path: string) => { calls.push(path); return '' },
+    showItemInFolder: (path: string) => { calls.push(path) }
+  }
+  assert.equal(await viewSdkLicense(base, viewer), undefined)
+  assert.deepEqual(calls, [file])
+  for (const fail of [false, true]) {
+    calls.length = 0
+    const result = await viewSdkLicense(base, { ...viewer, openPath: async path => {
+      calls.push(path)
+      if (fail) throw new Error('不应显示的系统错误')
+      return '没有关联程序'
+    } })
+    assert.match(String(result), /资源管理器.*RTF/)
+    assert.doesNotMatch(String(result), /系统错误|模拟安装/)
+    assert.deepEqual(calls, [file, file])
+  }
+  calls.length = 0
+  await assert.rejects(viewSdkLicense(base, { ...viewer, openPath: async path => {
+    await writeFile(path, 'changed')
+    return 'failed'
+  } }), /许可/)
+  await assert.rejects(viewSdkLicense(base, viewer), /许可/)
+  assert.deepEqual(calls, [])
+  assert.equal(net.mock.callCount(), 0)
+})
+
+test('增强损坏时桌面仅使用核验过的基础目录，保留异常副本并允许用户隔离后重装', local, async t => {
+  const { base, data, workerSha } = await fixture(t)
+  const net = noNetwork(t)
+  const basic = { exe: join(base, workerName), dia: false }
+  assert.deepEqual(await discoverEngine(base, data), basic)
+  await assert.rejects(discoverEngine(base, join(base, 'sub')), /分开/)
+  const enhanced = await installEnhancement(base, data, options())
+  assert.deepEqual(await discoverEngine(base, data), enhanced)
+  const versionDir = join('debugger-enhancement', version + '-' + workerSha)
+  const dir = join(data, versionDir)
+  const damaged = join(dir, 'msdia140.dll')
+  const bytes = await readFile(damaged)
+  bytes[100] = bytes[100]! ^ 1
+  await writeFile(damaged, bytes)
+  await assert.rejects(locateEngine(base, data), /SHA-256/)
+  await assert.rejects(installEnhancement(base, data, options()), /SHA-256/)
+  const { warning, ...selected } = await discoverEngine(base, data)
+  assert.deepEqual(selected, basic)
+  assert.match(warning!, /退回基础调试.*改名留存.*设置.*调试环境/)
+  assert.ok(warning!.includes(versionDir) && !warning!.includes(data))
+  assert.deepEqual(await readFile(damaged), bytes)
+  // 只移动本次生成的占位版本目录，不写入任何真实应用目录。
+  const preserved = join(data, 'retained')
+  assert.equal(dirname(enhanced.exe), dir)
+  const canonical = (p: string) => process.platform === 'win32' ? p.toLowerCase() : p
+  assert.equal(canonical(await realpath(dir)), canonical(dir))
+  assert.equal(canonical(await realpath(data)), canonical(data))
+  assert.equal(dirname(preserved), data)
+  await rename(dir, preserved)
+  assert.deepEqual(await discoverEngine(base, data), basic)
+  await installEnhancement(base, data, options())
+  assert.deepEqual(await discoverEngine(base, data), enhanced)
+  assert.deepEqual(await readFile(join(preserved, 'msdia140.dll')), bytes)
+  await writeFile(join(base, 'dbghelp.dll'), 'changed')
+  await assert.rejects(discoverEngine(base, data), /大小|摘要/)
+  assert.equal(net.mock.callCount(), 0)
+})
+
+test('增强目录结构异常时仅提示检查目录，不能建议进入异常子路径', local, async t => {
+  const { base, data, workerSha } = await fixture(t)
+  const net = noNetwork(t)
+  await mkdir(data)
+  await writeFile(join(data, 'debugger-enhancement'), 'not a directory')
+  const result = await discoverEngine(base, data)
+  assert.equal(result.exe, join(base, workerName))
+  assert.equal(result.dia, false)
+  assert.match(result.warning!, /管理员.*debugger-enhancement/)
+  assert.ok(!result.warning!.includes(workerSha))
+  assert.equal(net.mock.callCount(), 0)
+})
+
 test('拒绝外部链接、错误文件和篡改的完整包，取消及失败不创建可启动的增强目录', local, async t => {
   const { path, base, data } = await fixture(t)
   const net = noNetwork(t)
@@ -205,6 +321,7 @@ test('拒绝外部链接、错误文件和篡改的完整包，取消及失败�
     await symlink(other, redirected, process.platform === 'win32' ? 'junction' : 'dir')
     await assert.rejects(installEnhancement(base, redirected, options()))
     await assert.rejects(locateEngine(base, redirected))
+    await assert.rejects(discoverEngine(base, redirected))
     assert.deepEqual(await readdir(other), [])
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error
@@ -222,6 +339,7 @@ test('增强目录出现外部文件、DLL、修改或硬链接时不返回污�
     await writeFile(join(dir, name), 'inert')
     await assert.rejects(locateEngine(base, data), /额外/)
     await assert.rejects(installEnhancement(base, data, options()), /额外/)
+    assert.equal((await discoverEngine(base, data)).exe, join(base, workerName))
     await unlink(join(dir, name))
   }
   for (const name of [workerName, 'dbgeng.dll', 'msdia140.dll', licenseName, packageName]) {
@@ -233,6 +351,7 @@ test('增强目录出现外部文件、DLL、修改或硬链接时不返回污�
   }
   await link(join(dir, 'msdia140.dll'), join(path, 'linked-dll'))
   await assert.rejects(locateEngine(base, data), /硬链接/)
+  assert.equal((await discoverEngine(base, data)).exe, join(base, workerName))
   assert.equal(net.mock.callCount(), 0)
 })
 

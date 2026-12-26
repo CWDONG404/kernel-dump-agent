@@ -215,14 +215,16 @@ export function Home() {
           <ShieldCheck size={15} />
           原始转储仅在本机读取，使用模型前需单独授权。
         </div>
-        {(!state.engine || state.temporary || state.locked > 0) && (
-          <Note tone="attention">
-            {state.engineIssue ??
-              (state.temporary
-                ? '系统凭据保护不可用，本次案件仅在当前会话保留。'
-                : state.locked + ' 个历史案件无法解锁，已保留原始数据。')}
+        {(!state.engine || state.engineIssue) && (
+          <Note tone={state.engine ? 'attention' : 'bad'}>
+            {state.engine ? '增强组件异常，仅使用已核验的基础引擎。' : (state.engineIssue ?? '调试引擎不可用。')}{' '}
+            <button className="link" onClick={() => modal('settings', 'runtime')}>
+              查看调试环境
+            </button>
           </Note>
         )}
+        {state.temporary && <Note tone="attention">系统凭据保护不可用，本次案件仅在当前会话保留。</Note>}
+        {state.locked > 0 && <Note tone="attention">{state.locked} 个历史案件无法解锁，已保留原始数据。</Note>}
         {recent.length > 0 && (
           <div className="home-section">
             <div className="block-title">
@@ -254,7 +256,9 @@ export function Home() {
                   {state.engine
                     ? state.dia
                       ? 'DbgEng 与 DIA 已就绪'
-                      : '基础引擎已就绪，可选装 DIA'
+                      : state.engineIssue
+                        ? '仅基础引擎可用，查看修复步骤'
+                        : '基础引擎已就绪，可选装 DIA'
                     : '调试引擎不可用'}
                 </small>
               </span>
