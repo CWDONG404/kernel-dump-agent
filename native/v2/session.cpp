@@ -49,10 +49,17 @@ bool LocalDrive(const std::wstring& path) {
     if (path.size() < 3 || !((path[0] >= L'A' && path[0] <= L'Z') ||
         (path[0] >= L'a' && path[0] <= L'z')) || path[1] != L':' || path[2] != L'\\') return false;
     const auto drive = path.substr(0, 3);
+    // 查询 DOS 设备映射，不先向映射盘发出目录/文件请求。仅接受普通硬盘卷，
+    // 包括挂载为本机卷的 VHD。SUBST、网络重定向器和无法核实的设备均拒绝。
+    wchar_t device[1024]{};
+    if (!QueryDosDeviceW(drive.substr(0, 2).c_str(), device, static_cast<DWORD>(std::size(device)))) return false;
+    constexpr std::wstring_view prefix = L"\\Device\\HarddiskVolume";
+    const std::wstring_view target(device);
+    if (!target.starts_with(prefix) || target.size() == prefix.size() ||
+        target.find_first_not_of(L"0123456789", prefix.size()) != target.npos) return false;
     wchar_t volume[64]{};
-    return GetDriveTypeW(drive.c_str()) == DRIVE_FIXED &&
-           GetVolumeNameForVolumeMountPointW(drive.c_str(), volume, static_cast<DWORD>(std::size(volume))) &&
-           std::wstring_view(volume).starts_with(L"\\\\?\\Volume{");
+    return GetVolumeNameForVolumeMountPointW(drive.c_str(), volume, static_cast<DWORD>(std::size(volume))) &&
+           std::wstring_view(volume).starts_with(L"\\\\?\\Volume{") && GetDriveTypeW(drive.c_str()) == DRIVE_FIXED;
 }
 
 void PrepareHost() {
@@ -80,24 +87,73 @@ std::wstring EmptySearchPath() {
     return path.wstring();
 }
 
-} // namespace
-
-bool LocalPath(const fs::path& path, bool directory) {
+bool CheckLocalPath(const fs::path& path, bool directory, bool allowMissing) {
     const std::wstring& s = path.native();
     if (s.size() > 4096 || s.find_first_of(L"/*?\"<>|;") != s.npos ||
         s.find(L':', 2) != s.npos || !LocalDrive(s)) return false;
     // 逐级先查父目录，避免解析到联接点、重解析文件或云占位符。
     fs::path part = path.root_path();
+    bool missing = false;
+    bool isDirectory = true;
     for (const auto& entry : path.relative_path()) {
         const auto& segment = entry.native();
-        if (segment.empty() || segment.back() == L'.' || segment.back() == L' ') return false;
+        if (!isDirectory || segment.empty() || segment.back() == L'.' || segment.back() == L' ') return false;
+        auto stem = segment.substr(0, segment.find(L'.'));
+        while (!stem.empty() && stem.back() == L' ') stem.pop_back();
+        if (!_wcsicmp(stem.c_str(), L"CON") || !_wcsicmp(stem.c_str(), L"NUL") ||
+            !_wcsicmp(stem.c_str(), L"PRN") || !_wcsicmp(stem.c_str(), L"AUX") ||
+            !_wcsicmp(stem.c_str(), L"CONIN$") || !_wcsicmp(stem.c_str(), L"CONOUT$") ||
+            (stem.size() == 4 && std::wstring_view(L"0123456789¹²³").find(stem[3]) != std::wstring_view::npos &&
+             (!_wcsnicmp(stem.c_str(), L"COM", 3) || !_wcsnicmp(stem.c_str(), L"LPT", 3)))) return false;
+        if (missing) continue;
         part /= entry;
-        DWORD attr = GetFileAttributesW(part.c_str());
-        if (attr == INVALID_FILE_ATTRIBUTES ||
-            (attr & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_OFFLINE))) return false;
+        const DWORD attr = GetFileAttributesW(part.c_str());
+        if (attr == INVALID_FILE_ATTRIBUTES) {
+            const auto reason = GetLastError();
+            if (!allowMissing || (reason != ERROR_FILE_NOT_FOUND && reason != ERROR_PATH_NOT_FOUND)) return false;
+            missing = true;
+            continue;
+        }
+        if (attr & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_OFFLINE |
+                    FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS)) return false;
+        isDirectory = (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
     }
-    DWORD attr = GetFileAttributesW(path.c_str());
-    return attr != INVALID_FILE_ATTRIBUTES && ((attr & FILE_ATTRIBUTE_DIRECTORY) != 0) == directory;
+    return missing || isDirectory == directory;
+}
+
+} // namespace
+
+bool LocalPath(const fs::path& path, bool directory) {
+    return CheckLocalPath(path, directory, false);
+}
+
+int VerifyLocal() {
+    // 与调查通道分开。仅通过 stdin 接收路径，不在进程列表、日志或回复中回显。
+    // 可新建模式只核实已有祖先和名称，绝不代表已创建或获准覆盖文件。
+    std::string line;
+    for (char ch; std::cin.get(ch);) {
+        if (ch != '\n') {
+            if (line.size() >= kMaxRequest) return 4;
+            line.push_back(ch);
+            continue;
+        }
+        bool accepted = false;
+        try {
+            const auto fields = ParseRequest(line);
+            const auto kind = Require(fields, "kind");
+            const auto path = Utf8ToWide(Require(fields, "path"));
+            if (fields.size() == 2 && (kind == "file" || kind == "directory" ||
+                                       kind == "file-or-new" || kind == "directory-or-new")) {
+                accepted = CheckLocalPath(path, kind == "directory" || kind == "directory-or-new",
+                                          kind == "file-or-new" || kind == "directory-or-new");
+            }
+        } catch (...) {
+            // 单条不合格或格式错误仅拒绝本条检查。
+        }
+        std::cout << (accepted ? "1\n" : "0\n") << std::flush;
+        line.clear();
+    }
+    return line.empty() ? 0 : 4;
 }
 
 HRESULT Capture::QueryInterface(REFIID iid, void** out) {

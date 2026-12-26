@@ -22,7 +22,10 @@ async function setup(t: TestContext, subtype: 3 | 4 = 4) {
   const dir = await mkdtemp(join(tmpdir(), 'kda-thread-reopen-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const path = join(dir, 'generated.dmp')
-  await writeFile(path, Buffer.concat([Buffer.from('PAGEDU64'), Buffer.alloc(96)]))
+  const header = Buffer.alloc(104)
+  header.write('PAGEDU64')
+  header.writeUInt32LE(0x8664, 0x30)
+  await writeFile(path, header)
   const file = newCase('合成会话切换')
   const s = addSample(file, await inspect(path))
   s.status = 'ready'

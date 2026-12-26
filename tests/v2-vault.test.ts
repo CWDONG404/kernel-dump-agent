@@ -69,6 +69,7 @@ test('相同头尾而中段不同的文件不能被当成重复，拒绝移花�
   try {
     const input = Buffer.alloc(257*1024)
     input.write('PAGEDU64')
+    input.writeUInt32LE(0x8664,0x30)
     const path = join(process.cwd(),folder,'副本.dmp')
     await writeFile(path,input)
     const signal = new AbortController().signal

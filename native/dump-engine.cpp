@@ -575,8 +575,11 @@ int Analyze(const std::wstring& dumpPath,
 
 int main(int argc, char** argv) {
     const bool v2 = argc == 2 && std::string(argv[1]) == "--v2";
-    if (argc != 1 && !v2) return 4;
+    const bool verifyLocal = argc == 2 && std::string(argv[1]) == "--verify-local";
+    if (argc != 1 && !v2 && !verifyLocal) return 4;
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+    // 文件预检只读取路径属性。无 DbgEng 会话、COM、调试命令或用户路径命令行参数。
+    if (verifyLocal) return kda::v2::VerifyLocal();
     SetConsoleOutputCP(CP_UTF8);
     const HRESULT comResult = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(comResult)) {

@@ -3,7 +3,7 @@ import { basename, dirname, extname } from 'node:path'
 import type { Sample } from '../../shared/v2/case'
 import { type Consent } from './agent'
 import { type Collector, type Progress } from './collector'
-import { filePath, localDirectory } from './files'
+import { filePath, localDirectory, localTarget } from './files'
 import { folded } from './judgment'
 import {
   fetchPublicKernelImage, fetchPublicSymbols, planModuleSymbols, resolvePublicKernelImage, verifyPdb,
@@ -40,6 +40,8 @@ export class SymbolManagement {
     this.validate(s)
     const checked=filePath(path,true)
     if(extname(checked).toLowerCase()!=='.pdb')throw new Error('仅接受 PDB 文件')
+    await localTarget(checked,'file')
+    signal.throwIfAborted()
     const targets=s.modules.filter(m=>m.loaded&&sameName(m.pdbName,basename(checked)))
     const ids:string[]=[]
     for(const m of targets) {
@@ -76,6 +78,8 @@ export class SymbolManagement {
       if(initial!==s.epoch||caseId!==this.collector.file.id||this.collector.file.samples.find(m=>m.id===target)!==s||
         s.moduleCoverage!=='complete'||JSON.stringify(planModuleSymbols(s.modules))!==original)throw new Error('样本已变更，请重新核验')
       if(!result)return
+      await localTarget(this.cacheDir,'directory-or-new')
+      signal.throwIfAborted()
       // 先保存用户实际看到的范围。结果另记，不能把批准、命中缓存或中断当作成功外发。
       const approvalEntry=journal.add(target,{op:'symbol-consent',title:'已授权 · '+title,source:'symbols',coverage:'complete',
         detail:'本次范围已记录，实际访问情况见关联结果。缺少回执时发送状态未知。'},

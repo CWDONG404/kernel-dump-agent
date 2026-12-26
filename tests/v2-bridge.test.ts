@@ -68,7 +68,10 @@ test('进程池按目标隔离，更新符号代或手动关闭时重新打开�
   const path=join(dir,'fixture.dmp')
   const pool=new EnginePool({exe:process.execPath,args:worker('console.log(JSON.stringify(result))')})
   t.after(async()=>{pool.close();await rm(dir,{recursive:true,force:true})})
-  await writeFile(path,'PAGEDU64'+'0'.repeat(64))
+  const header=Buffer.alloc(72)
+  header.write('PAGEDU64')
+  header.writeUInt32LE(0x8664,0x30)
+  await writeFile(path,header)
   const target={id:'A',file:await inspect(path),epoch:1}
   const a=await pool.open(target,[],signal)
   assert.equal(a.opened?.ok,true)

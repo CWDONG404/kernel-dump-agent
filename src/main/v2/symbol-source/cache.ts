@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { link, open, unlink, type FileHandle } from 'node:fs/promises'
 import { dirname, join, parse } from 'node:path'
+import { localTarget } from '../files'
 import { checkDirectories, localPath, openLocalFile, sameFile } from './identity'
 import { failure, MicrosoftFile, requestSignal, SymbolError, type FetchFailure, type NetworkConsent, type Source } from './network'
 import { kernelImageKey, pdbKey, type PublicKernelImageRequest, type PublicSymbolRequest } from './requests'
@@ -41,6 +42,8 @@ async function download(
 ): Promise<void> {
   const directory = dirname(target)
   const tmp = join(directory, '.' + randomUUID() + '.part')
+  await localTarget(tmp, 'file-or-new')
+  signal.throwIfAborted()
   const file = await open(tmp, 'wx+', 0o600)
   let published = false
   try {
@@ -61,6 +64,8 @@ async function download(
     await sameFile(file, tmp)
     signal.throwIfAborted()
     // 原子、排他发布。另一个请求若已完成同一键，交由调用方重验；绝不覆盖已有私有或旧文件。
+    await localTarget(target, 'file-or-new')
+    signal.throwIfAborted()
     await link(tmp, target)
     published = true
   } finally {
@@ -93,6 +98,8 @@ export async function acquire(request: PublicFile, options: CacheOptions, verify
     // 网络构造器再验证一次名称和标识。未经授权的目标不允许创建本机目录。
     network = new MicrosoftFile(request, signal, kind)
     source = 'cache'
+    await localTarget(path, 'file-or-new')
+    signal.throwIfAborted()
     await checkDirectories(directory, true)
     const existing = await cachedBytes(path, kind, signal, verify)
     if (existing !== null) {

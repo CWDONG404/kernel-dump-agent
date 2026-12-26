@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { after, test } from 'node:test'
@@ -44,6 +44,29 @@ const operation = { op: 'power', detail: 'operation' }
 const target = { op: 'fault', detail: 'operation' }
 const kernel = { op: 'reload', moduleId: 'm0' }
 const driver = { op: 'reload', moduleId: 'm1' }
+
+test('固定卷预检只读取属性，不接受目录联接、设备、路径穿越和类型错配', () => {
+  const data = fixtureDump()
+  writeFileSync(dumpPath, data)
+  const junction = join(workspace, '仅指向本次合成目录的联接')
+  symlinkSync(dir, junction, 'junction')
+  const absent = join(dir, '尚未创建', 'report.html')
+  const paths = [
+    [dir, 'directory', 1], [dumpPath, 'file', 1], [dumpPath, 'directory', 0], [dir, 'file', 0],
+    [absent, 'file', 0], [absent, 'file-or-new', 1], [dirname(absent), 'directory-or-new', 1],
+    [join(dumpPath, 'foo'), 'directory-or-new', 0], [junction, 'directory', 0],
+    [join(junction, basename(dumpPath)), 'file', 0], [join(junction, 'new.html'), 'file-or-new', 0],
+    [dir + '\\..\\new.html', 'file-or-new', 0], [join(dir, 'AUX.exe'), 'file-or-new', 0],
+    [dumpPath + ':alternate', 'file', 0], [dumpPath, 'arbitrary', 0], [dumpPath, 'file', 1]
+  ]
+  const check = spawnSync(executable, ['--verify-local'], { ...options, encoding: 'utf8',
+    input: paths.map(([path,kind]) => JSON.stringify({path,kind}) + '\n').join('') })
+  if (check.error) throw check.error
+  assert.equal(check.status, 0, check.stderr)
+  assert.deepEqual(check.stdout.trim().split(/\r?\n/), paths.map(([, , expected]) => String(expected)))
+  assert.equal(existsSync(dirname(absent)), false)
+  assert.deepEqual(readFileSync(dumpPath), data)
+})
 function lookup(moduleId, kind, name, field) {
   return { op: 'lookup', moduleId, kind, name, field }
 }
@@ -345,10 +368,14 @@ test('真实 DbgEng 与采集器联动，复核延迟加载、重开后按需恢
   const unregister = register()
   const { EnginePool } = await import('../src/main/v2/bridge.ts')
   const { Collector } = await import('../src/main/v2/collector.ts')
-  const { inspect } = await import('../src/main/v2/files.ts')
+  const { inspect, bindLocalProbe, localWorker } = await import('../src/main/v2/files.ts')
   const { newCase, addSample, Journal } = await import('../src/main/v2/journal.ts')
   const pool = new EnginePool({ exe: executable, scratch: workspace })
+  const gate = localWorker(executable)
+  bindLocalProbe(gate.check)
   try {
+    assert.deepEqual(await Promise.all([gate.check(dir, 'directory'), gate.check(dir, 'file'),
+      gate.check(dumpPath, 'file')]), [true, false, true])
     const file = newCase('生成的驱动和长列表')
     const journal = new Journal(file)
     const collector = new Collector(journal, { pool })
@@ -399,6 +426,7 @@ test('真实 DbgEng 与采集器联动，复核延迟加载、重开后按需恢
     assert.equal(s.lookups.at(-1).value.offset, 0)
   } finally {
     pool.close()
+    gate.close()
     await unregister()
   }
 })

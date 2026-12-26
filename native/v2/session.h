@@ -2,4 +2,5 @@
 
 namespace kda::v2 {
 int Serve();
+int VerifyLocal();
 }

@@ -8,7 +8,7 @@ import type { CaseFile, IndexRow } from '../../shared/v2/case'
 import { Workspace, type Host, type Picker, type Runtime } from './workspace'
 import { Vault } from './vault'
 import { ModelGateway } from './models'
-import { filePath } from './files'
+import { bindLocalProbe, filePath, localTarget, localWorker } from './files'
 import { errorText } from './collector'
 import { discoverEngine, enhancementInfo, installEnhancement, viewSdkLicense } from './enhancement'
 
@@ -37,6 +37,7 @@ const dev=!installed&&/^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/?$/.test(proces
 const entry=join(__dirname,'../renderer/index.html')
 let win:BrowserWindow|undefined
 let workspace:Workspace|undefined
+let localChecks:ReturnType<typeof localWorker>|undefined
 const windowRef=()=>{
   if(!win||win.isDestroyed())throw new Error('窗口已关闭')
   return win
@@ -52,6 +53,7 @@ const pick=async(kind:Picker)=>{
 }
 const host:Host={
   verify:async runtime=>{
+    await localTarget(join(userData,'scratch'),'directory-or-new')
     const check=await discoverEngine(base,userData)
     if(check.exe!==runtime.exe||check.dia!==runtime.dia||check.warning!==runtime.warning)throw new Error('调试环境已改变，请重启应用进行核验。')
   },
@@ -65,8 +67,9 @@ const host:Host={
       filters:[{name:'离线 HTML 报告',extensions:['html']}],properties:['dontAddToRecent','showOverwriteConfirmation']})
     if(result.canceled||!result.filePath)return false
     signal?.throwIfAborted()
-    const destination=filePath(result.filePath)
+    const destination=await localTarget(result.filePath,'file-or-new')
     if(extname(destination).toLowerCase()!=='.html')throw new Error('请保存为 .html 文件')
+    signal?.throwIfAborted()
     // 即使目标在文件名确认后发生变化，也绝不写入既有文件、链接或转储。
     try {await writeFile(destination,data,{flag:'wx',encoding:'utf8'})}
     catch(error){if((error as NodeJS.ErrnoException).code==='EEXIST')throw new Error('为保护先前的证据，请改用新的报告文件名');throw error}
@@ -84,6 +87,9 @@ const host:Host={
         bytes:enhancementInfo.bytes,sha256:enhancementInfo.sha256},null,2)
     },signal)
     if(!allow)return
+    if(packageFile)await localTarget(packageFile,'file')
+    await localTarget(join(userData,'debugger-enhancement'),'directory-or-new')
+    signal.throwIfAborted()
     return installEnhancement(base,userData,{approved:true,signal,packageFile,progress:n=>progress(n,enhancementInfo.bytes)})
   }
 }
@@ -118,7 +124,18 @@ async function main(){
   const gateway=new ModelGateway({directory:userData,safeStorage})
   let runtime:Runtime|undefined
   let reason:string|undefined
-  try{runtime=await discoverEngine(base,userData)}catch(error){reason=errorText(error)}
+  try{
+    // discoverEngine 同时核验基础 worker 及其依赖。只从核验过的基础目录启动路径守卫。
+    runtime=await discoverEngine(base,userData)
+    localChecks=localWorker(join(base,'dump-engine.exe'))
+    if(!await localChecks.check(base,'directory'))throw new Error('基础安装必须位于本机固定磁盘，请修复安装后重启。')
+  }catch(error){
+    localChecks?.close()
+    localChecks=undefined
+    runtime=undefined
+    reason=errorText(error)
+  }
+  bindLocalProbe(localChecks?.check)
   workspace=new Workspace(userData,vault,gateway,host,state=>{
     if(win&&!win.isDestroyed())win.webContents.send('kda:state',state)
   },runtime,reason)
@@ -155,7 +172,7 @@ if(!app.requestSingleInstanceLock())app.quit()
 else {
   app.on('second-instance',()=>{if(win?.isMinimized())win.restore();win?.focus()})
   app.on('window-all-closed',()=>app.quit())
-  app.once('before-quit',()=>{workspace?.close();workspace=undefined})
+  app.once('before-quit',()=>{workspace?.close();workspace=undefined;localChecks?.close()})
   app.whenReady().then(main).catch((error)=>{
     dialog.showErrorBox('无法打开工作台','请检查程序组件和本机案件库是否可用。'+errorText(error))
     app.quit()
