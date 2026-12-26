@@ -129,7 +129,7 @@ async function prepare(t: TestContext, change?: (page: NativeModules) => void) {
   return { file, sample, calls, state, collector, signal, reopen, journal }
 }
 
-test('强制复查 power 沿用已核验细项，重开记录后须用双索引证明操作类型', async t => {
+test('强制复查 power 沿用已核验细项，旧记录须用双索引证明操作类型', async t => {
   const { file, sample, collector, calls, signal } = await prepare(t)
   const first = await collector.run({ sample: 'A', op: 'powerDetails' }, '查请求', signal)
   const next = await collector.run({ sample: 'A', op: 'power' }, '保留详查复读', signal, true)
@@ -139,6 +139,8 @@ test('强制复查 power 沿用已核验细项，重开记录后须用双索引�
   assert.equal(file.evidence.find(e => e.id === ref)?.op, 'power')
   assert.equal(calls.filter(q => q.op === 'power' && q.detail === 'operation').length, 2)
   const restored = structuredClone(file)
+  // 模拟没有实参标记的旧案件，直接动作名无法区分普通复读和保留细项的复读。
+  restored.evidence = restored.evidence.map(e => e.id === ref ? { ...e, queryDetail: undefined } : e)
   const s = restored.samples[0]!
   const key = actionKey({ sample: 'A', op: 'powerDetails' })
   assert.equal(s.actions[key], ref)
@@ -153,6 +155,36 @@ test('强制复查 power 沿用已核验细项，重开记录后须用双索引�
   assert.deepEqual(checks(), [])
   assert(!graph().edges.some(e => e.label === '回调地址落在'))
   assert(graph().nodes.some(n => n.kind === 'irp' && !n.title.includes('D3')))
+})
+
+test('二次重开撤销临时线程编号与动作复用，强制复读已取得的电源现场仍有直接凭据', async t => {
+  const { file, sample, collector, signal, reopen, journal, state } = await prepare(t)
+  const base = sample.power!.ref
+  const first = await collector.run({ sample: 'A', op: 'powerDetails' }, '追加电源细项', signal)
+  reopen()
+  await collector.run({ sample: 'A', op: 'power' }, '强制复查', signal, true)
+  const ref = sample.power!.ref
+  const raw = journal.raw(ref)
+  assert.ok(sample.power!.value.threadId)
+  assert.equal(JSON.parse(raw).command.detail, 'operation')
+  reopen()
+  state.instance = 'next'
+  const step = await collector.run({ sample: 'A', op: 'module', moduleId: 'm0' }, '独立核对内核模块', signal, true)
+  assert.equal(step.source, 'new')
+  assert.equal(sample.power!.value.threadId, undefined)
+  for (const op of ['power', 'powerDetails'] as const) assert.equal(sample.actions[actionKey({ sample: 'A', op })], undefined)
+  assert.equal(sample.power!.ref, ref)
+  assert.equal(journal.raw(ref), raw)
+  const restored = structuredClone(file)
+  const graph = buildGraph(restored, 'A', 'detail')
+  assert(graph.edges.some(e => e.label === '回调地址落在' && e.refs.includes(ref)))
+  assert(graph.nodes.some(n => n.kind === 'irp' && n.title.includes('D3')))
+  const turn = { scope: 'A', modelRefs: [ref], modelNote: 'A 请求目标为 D0。' } as Turn
+  assert.equal(checkModelFacts(restored, turn, new Set([ref]))[0]?.mismatch, true)
+  for (const id of [base, first.refs[0], ref]) {
+    const row = restored.evidence.find(e => e.id === id)!
+    assert.equal(row.queryDetail, JSON.parse(journal.raw(row.id)).command.detail ?? 'basic')
+  }
 })
 
 test('模块覆盖按实际清单计算，PDB 异常不等于模块缺失，部分栈可从摘要回溯', async t => {

@@ -430,8 +430,10 @@ export class Collector {
   private record(s:Sample, op:string, title:string, result:NativeResult, instance:string, purpose?:string, replaces?:string, command?:Query) {
     const completeness:Coverage=!result.ok?'failed':!result.complete?'partial':'complete'
     const detail=outline(result)
+    const queryDetail=command?.op==='power'||command?.op==='fault'?command.detail??'basic':undefined
     const item=this.journal.add(s.id,{
       op,title,instance,purpose,replaces,coverage:completeness,source:this.file.replay?'replay':'dbgeng',
+      ...(queryDetail&&{queryDetail}),
       detail:detail+(result.reason&&result.reason!==detail?' · '+result.reason:''),elapsedMs:result.elapsedMs
     },{command:command??{op:'open'},response:result})
     try {

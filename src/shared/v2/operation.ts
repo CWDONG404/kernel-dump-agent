@@ -7,13 +7,14 @@ export function actionKey(a:Action){
   return [a.op,a.moduleId,thread,a.kind,a.name,a.field,a.offset??0].join('|')
 }
 
-/** 显式详查有自己的动作名。强制复读基础动作时，仅采集器确认实际执行了详查才会同时更新两个索引。 */
+/** 重开会话会撤销含临时线程号的动作缓存。只有无实参标记的旧版基础动作才需要双索引作证。 */
 export function detailRecorded(s: Sample, op: 'fault' | 'power', row?: Evidence) {
   const current = s[op]
   if (!current?.value.detailed || !row || row.id !== current.ref || row.target !== s.id ||
     row.epoch !== s.epoch || !['dbgeng', 'replay'].includes(row.source) ||
     !['complete', 'partial'].includes(row.coverage)) return false
   const detail = op === 'fault' ? 'faultDetails' : 'powerDetails'
+  if (row.queryDetail !== undefined) return row.queryDetail === 'operation' && (row.op === op || row.op === detail)
   if (row.op === detail) return true
   return row.op === op && s.actions[actionKey({ sample: s.id, op })] === row.id &&
     s.actions[actionKey({ sample: s.id, op: detail })] === row.id

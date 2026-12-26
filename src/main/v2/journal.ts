@@ -51,7 +51,7 @@ export function requireSample(doc:CaseFile,id:Target) {
   if(!s) throw new Error('当前案件没有这个样本')
   return s
 }
-export type NewEntry=Pick<Evidence,'op'|'title'|'detail'|'source'|'coverage'>&Partial<Pick<Evidence,'purpose'|'instance'|'elapsedMs'|'replaces'>>
+export type NewEntry=Pick<Evidence,'op'|'title'|'detail'|'source'|'coverage'>&Partial<Pick<Evidence,'purpose'|'instance'|'elapsedMs'|'replaces'|'queryDetail'>>
 export class Journal {
   readonly pending=new Map<string,string>()
   constructor(readonly file:CaseFile,private readonly vault?:Vault<CaseFile,IndexRow>) {}

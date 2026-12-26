@@ -26,6 +26,8 @@ export interface Evidence {
   id:string
   target:Scope
   op:string
+  /** fault / power 实际读取的细节级别。采集后固定，独立于随调试实例失效的动作缓存。 */
+  readonly queryDetail?:'basic'|'operation'
   title:string
   detail:string
   at:string

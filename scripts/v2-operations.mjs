@@ -15,10 +15,13 @@ import { inPageFixture } from './v2-inpage-fixture.mjs'
 const unregister = register()
 const { Investigator } = await import('../src/main/v2/agent.ts')
 const { EnginePool } = await import('../src/main/v2/bridge.ts')
-const { Collector, allowed } = await import('../src/main/v2/collector.ts')
+const { Collector, actionKey, allowed } = await import('../src/main/v2/collector.ts')
 const { inspect } = await import('../src/main/v2/files.ts')
 const { newCase, addSample, Journal } = await import('../src/main/v2/journal.ts')
+const { revise } = await import('../src/main/v2/judgment.ts')
+const { checkModelFacts } = await import('../src/main/v2/model-facts.ts')
 const { ModelGateway } = await import('../src/main/v2/models/index.ts')
+const { preparePlan } = await import('../src/main/v2/planning.ts')
 const { buildReport, bugSummary } = await import('../src/main/v2/reports/index.ts')
 const { project } = await import('../src/main/v2/reports/projection.ts')
 const { current } = await import('../src/shared/v2/case.ts')
@@ -169,6 +172,99 @@ async function investigate(t, scene, mode) {
   return { turn, packets: model?.packets }
 }
 
+// 强制复读基础动作时，实际请求仍带 detail。用两次不同的原生进程排除旧会话或缓存碰巧命中。
+// 仅在内存生成匿名投影和核验用的反例，不启动模型或发送请求。
+async function forceReadback({ file, collector, journal, pool }, turn, op) {
+  const sample = file.samples[0]
+  const actions = [op, op + 'Details'].map(name => ({ sample: 'A', op: name }))
+  const prior = file.evidence.find(e => e.id === sample[op].ref)
+  assert.equal(prior.op, actions[1].op)
+  const previous = journal.raw(prior.id)
+  assert.equal(JSON.parse(previous).response.data.detailed, true)
+  pool.close('A')
+  const step = await collector.run(actions[0], '重开后强制复读并保留细项', fresh(), true)
+  assert.equal(step.source, 'new', step.outcome)
+  const ref = sample[op].ref
+  assert.notEqual(ref, prior.id, step.outcome)
+  assert.deepEqual(step.refs, [ref])
+  const row = file.evidence.find(e => e.id === ref)
+  assert.equal(row.source, 'dbgeng')
+  assert.equal(row.op, op)
+  assert.equal(row.replaces, prior.id)
+  assert.equal(row.epoch, sample.epoch)
+  assert.ok(row.instance && row.instance !== prior.instance)
+  assert.ok(file.evidence.some(e => e.target === 'A' && e.op === 'reopen' && e.instance === row.instance))
+  assert.ok(['complete', 'partial'].includes(row.coverage), row.detail)
+  assert.equal(journal.raw(prior.id), previous)
+  const { command, response } = JSON.parse(journal.raw(ref))
+  assert.deepEqual(command, { op, detail: 'operation' })
+  assert.equal(row.queryDetail, command.detail)
+  assert.equal(response.ok, true)
+  assert.equal(response.data.detailed, true)
+  const count = file.evidence.length
+  for (const action of actions) {
+    assert.equal(sample.actions[actionKey(action)], ref)
+    const hit = await collector.run(action, '复用本次复读', fresh())
+    assert.equal(hit.source, 'existing')
+    assert.deepEqual(hit.refs, [ref])
+  }
+  assert.equal(file.evidence.length, count)
+  revise(file, '复核强制复读后的现场')
+  verifyReadback(file, turn, row, response)
+
+  // 再开一个新的进程，只查模块。上个实例的线程编号和包含该编号的动作缓存必须失效。
+  if (op === 'power') assert.ok(sample.power.value.threadId)
+  pool.close('A')
+  const lookup = await collector.run({ sample: 'A', op: 'module', moduleId: 'm0' }, '另一次重开仅查询模块', fresh(), true)
+  assert.equal(lookup.source, 'new', lookup.outcome)
+  const module = file.evidence.find(e => e.id === lookup.refs[0])
+  assert.equal(module.op, 'module')
+  assert.equal(sample.moduleRefs.m0, module.id, module.detail)
+  assert.ok(module.instance && module.instance !== row.instance)
+  assert.ok(file.evidence.some(e => e.target === 'A' && e.op === 'reopen' && e.instance === module.instance))
+  assert.equal(sample[op].ref, ref)
+  if (op === 'power') {
+    assert.equal(sample.power.value.threadId, undefined)
+    for (const action of actions) assert.equal(sample.actions[actionKey(action)], undefined)
+  }
+  assert.deepEqual(JSON.parse(journal.raw(ref)), { command, response })
+  revise(file, '核对另一进程查询后保留的实测细项')
+  verifyReadback(file, turn, row, response)
+}
+
+function verifyReadback(file, turn, row, response) {
+  const { id: ref, op } = row
+  const snapshot = structuredClone(file)
+  const [a] = snapshot.samples
+  const graph = buildGraph(snapshot, 'A', 'detail')
+  const fault = op === 'fault'
+  const edge = graph.edges.find(e => e.label === (fault ? '访问目标落在' : '回调地址落在') && e.to.endsWith('module-m0'))
+  assert.ok(edge?.refs.includes(ref) && edge.refs.includes(a.moduleRefs.m0) && !edge.refs.includes(row.replaces))
+  const plan = preparePlan(snapshot, turn, grant.fields, true, 8)
+  assert.doesNotMatch(plan.request.user, privateText)
+  const packet = JSON.parse(plan.request.user)
+  const view = packet.samples.find(s => s.sample === 'A')
+  assert.equal(view[op].ref, ref)
+  assert.ok(plan.refs.has(ref))
+  const alias = fault ? view.fault.targetModule : view.power.layers[0].callback
+  assert.match(alias, /^MOD_\d+$/)
+  assert.ok(view.modules.some(m => m.module === alias && m.ref === a.moduleRefs.m0))
+  if (fault) {
+    assert.equal(response.data.targetModuleId, 'm0')
+    assert.equal(view.fault.targetClass, 'kernel')
+    assert.equal(view.fault.targetByte, 'unavailable')
+    assert.equal(packet.pairs[0].fault.targetClassAligned, false)
+  } else {
+    assert.equal(response.data.layers[0].completionModuleId, 'm0')
+    assert.equal(view.power.layers[0].target, 'D3')
+    assert.equal(packet.pairs[0].handoff.target, 'different')
+  }
+  const modelNote = fault ? 'A 访问了零地址。' : 'A 请求目标为 D0。'
+  const checks = checkModelFacts(snapshot, { ...turn, modelRefs: [ref], modelNote }, plan.refs)
+  assert.ok(checks.some(c => c.sample === 'A' && c.ref === ref && c.cited && c.mismatch))
+  assert.equal(file.sends.length, 0)
+}
+
 for (const mode of ['local', 'B+', 'D3']) {
   test('0x7E · 同一指令位置与不同访问目标，独立核验和匿名投影 · ' + mode, async t => {
     const ctx = await scene(t, [faultAccessFixture('image'), faultAccessFixture('null')])
@@ -204,6 +300,7 @@ for (const mode of ['local', 'B+', 'D3']) {
     assert.equal(cached.source, 'existing')
     assert.deepEqual(cached.refs, [a.fault.ref])
     assert.equal(file.evidence.length, before)
+    if (mode === 'local') await forceReadback(ctx, turn, 'fault')
   })
 }
 
@@ -405,6 +502,7 @@ if (process.argv.includes('--public-cache')) {
       assert.equal(a.power.value.detailed, true)
       assert.equal(current(file).pairs[0].kind, 'unknown')
       assert.ok(file.evidence.find(e => e.id === a.power.ref && e.epoch === a.epoch && e.op === 'powerDetails'))
+      if (mode === 'local') await forceReadback(ctx, turn, 'power')
     })
   }
   test('0x9F/4 · 持锁线程与已等待、运行态区分，等待原因只在等待态参与', async t => {

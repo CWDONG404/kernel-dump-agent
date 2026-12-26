@@ -228,17 +228,18 @@ test('强制复读 fault 返回详查，冷启动后双索引仍支持目标对�
 })
 
 test('普通 fault、索引只绑定其一或错绑旧记录，不能冒充访问目标详查', () => {
-  for (const mode of ['none', 'fault', 'faultDetails', 'old', 'undetailed']) {
+  for (const mode of ['none', 'fault', 'faultDetails', 'old', 'undetailed', 'basic']) {
     const { file, a, b, turn, probe } = scene()
     const old = a.fault!.ref
     probe(a)
     const ref = a.fault!.ref
     file.evidence.find(e => e.id === ref)!.op = 'fault'
     for (const op of ['fault', 'faultDetails'] as const) {
-      if (mode === op || mode === 'undetailed') a.actions[actionKey({ sample: 'A', op })] = ref
+      if (mode === op || mode === 'undetailed' || mode === 'basic') a.actions[actionKey({ sample: 'A', op })] = ref
       if (mode === 'old') a.actions[actionKey({ sample: 'A', op })] = op === 'fault' ? ref : old
     }
     if (mode === 'undetailed') a.fault!.value.detailed = false
+    if (mode === 'basic') file.evidence = file.evidence.map(e => e.id === ref ? { ...e, queryDetail: 'basic' } : e)
     const checks = checkModelFacts(file, { ...turn, modelRefs: [ref], modelNote: 'A 访问了零地址。' }, new Set([ref]))
     assert.equal(checks[0]?.observation, '访问操作 · 写', mode)
     assert(!peerProjection(file, a, b)?.leftTargetAtRightIP, mode)

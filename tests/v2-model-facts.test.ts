@@ -83,8 +83,8 @@ test('电源目标仅核对本轮可见的当前层和当代证据，不能将 D
   const { file, turn } = await ask('B 请求目标为 D0，C 请求目标为 D3。')
   const b = file.samples[1]!
   const ref = b.power!.ref
-  const e = file.evidence.find((e) => e.id === ref)!
-  e.op = 'powerDetails'
+  const index = file.evidence.findIndex((e) => e.id === ref)
+  file.evidence[index]!.op = 'powerDetails'
   b.power!.value.detailed = true
   const row = b.power!.value.layers.find((l) => l.current)!
   row.powerStateType = 'device'
@@ -92,6 +92,10 @@ test('电源目标仅核对本轮可见的当前层和当代证据，不能将 D
   const visible = new Set([ref])
   turn.modelRefs = [ref]
   const checks = () => checkModelFacts(file, turn, visible)
+  // 基础读取仅替换动作名称，不能冒充详查。
+  assert.deepEqual(checks(), [])
+  const e = { ...file.evidence[index]!, queryDetail: 'operation' as const }
+  file.evidence[index] = e
   assert.deepEqual(checks(), [{ sample: 'B', ref, observation: '请求目标 D3', cited: true, mismatch: true }])
   assert.deepEqual(checkModelFacts(file, turn, new Set()), [])
   e.epoch--
@@ -124,8 +128,11 @@ test('访问操作和目标共用同一记录，核对正文声称的读写及�
       contextIP: 'match'
     }
   }
-  file.evidence.find((e) => e.id === ref)!.op = 'faultDetails'
+  const index = file.evidence.findIndex((e) => e.id === ref)
+  file.evidence[index]!.op = 'faultDetails'
   const checks = () => checkModelFacts(file, turn, new Set([ref]))
+  assert.equal(checks()[0]!.observation, '访问操作 · 读')
+  file.evidence[index] = { ...file.evidence[index]!, queryDetail: 'operation' }
   assert.equal(checks().length, 1)
   assert.match(checks()[0]!.observation, /读.*内核地址/)
   assert.ok(checks()[0]!.mismatch)
