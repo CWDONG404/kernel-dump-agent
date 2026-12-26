@@ -60,7 +60,7 @@ export class Investigator {
     const t=Date.now()
     const v=current(file)!.version
     const turn:Turn={id:randomUUID(),at:when(),goal:ask.goal,scope:ask.scope,method:ask.method,
-      strategy:ask.strategy,startVersion:v,endVersion:v,hypotheses:hypotheses(file,ask.scope),steps:[],
+      strategy:ask.strategy,startVersion:v,endVersion:v,hypotheses:hypotheses(file,ask.scope,ask.goal),steps:[],
       answer:'',refs:[],stop:'',calls:0,actions:0,elapsedMs:0,bytes:0,plan:[]}
     const controls=new AbortController()
     const active=AbortSignal.any([signal,controls.signal])
@@ -82,16 +82,23 @@ export class Investigator {
       if(turn.actions>=limits.actions)throw new Error('已达到单次问题的工具上限')
       turn.actions++
       note(choice.purpose)
+      const before=file.evidence.length
       const result=await this.collector.run(choice.action,choice.purpose,active)
+      const {sample,op}=choice.action
+      const epoch=file.samples.find(s=>s.id===sample)?.epoch
+      // 本动作新增的本代观测才算进展。恢复会话、失败审计、空记录和旧引用都不续期。
+      const added=(result.source==='new'||result.source==='replay')&&result.sample===sample&&
+        file.evidence.slice(before).some(e=>result.refs.includes(e.id)&&e.target===sample&&e.op===op&&e.epoch===epoch&&
+          (e.source==='dbgeng'||e.source==='replay')&&(e.coverage==='complete'||e.coverage==='partial'))
       if(result.source!=='existing') {
         turn.modelNote=undefined
         turn.modelRefs=undefined
         revise(file,result.sample+' · '+result.title)
-        turn.hypotheses=hypotheses(file,ask.scope)
+        turn.hypotheses=hypotheses(file,ask.scope,ask.goal,turn.startVersion)
         journal.save()
       }
       step(result)
-      return result
+      return added
     }
     const local=async()=>{
       let stalled=0
@@ -99,10 +106,8 @@ export class Investigator {
         active.throwIfAborted()
         const candidate=nextLocal(file,turn)
         if(!candidate)break
-        const result=await take(candidate)
-        const readable=result.refs.some(id=>file.evidence.find(e=>e.id===id)?.coverage==='complete')
-        stalled=result.source==='existing'||!readable?stalled+1:0
-        if(stalled>=3&&!nextLocal(file,turn)?.action.threadId){turn.stop='连续检查未获取完整记录，改由用户补充材料';break}
+        stalled=await take(candidate)?0:stalled+1
+        if(stalled>=3&&!nextLocal(file,turn)?.action.threadId){turn.stop='连续检查未获取可用的新记录，改由用户补充材料';break}
       }
       if(!turn.stop)turn.stop=turn.actions>=limits.actions?'本轮 8 项工具额度已用完':
         turn.actions?'当前问题的可用检查已完成，未重复已知查询':'没有需要执行的新检查，仅依据案件记录说明'
@@ -229,12 +234,9 @@ export class Investigator {
         step({sample:turn.scope,title:'模型提出待核实的解释',purpose:output.hypothesis,outcome:output.test,source:'model',refs:output.refs,ms:reply.receipt.durationMs})
         if(!items.length){turn.stop='模型停止补查，当前解释保留为待复核意见';return}
         let added=0
-        for(const item of items){
-          const result=await take(item)
-          if(result.source!=='existing'&&result.refs.some(r=>file.evidence.find(e=>e.id===r)?.coverage!=='failed'))added++
-        }
+        for(const item of items)if(await take(item))added++
         staleRounds=added?0:staleRounds+1
-        if(staleRounds>=2){turn.stop='连续两轮没有取得新记录，已停止';return}
+        if(staleRounds>=2){turn.stop='连续两轮没有取得可用的新记录，已停止';return}
       }
       turn.stop=turn.actions>=limits.actions?'工具预算已用完，已按末次取证更新本地判断':'三轮模型请求已用完，已按末次取证更新本地判断'
     }

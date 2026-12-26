@@ -5,7 +5,8 @@ import {
 import { actionKey } from './collector'
 import { activeSite, compareHandoff, compareTargets, handoff } from '../../shared/v2/handoff'
 import { accessModule, canFaultDetails, canPowerDetails, linkedThread, threadLabel } from '../../shared/v2/operation'
-import { compareFaultSites,exceptionFamily,folded,isSystemPath,otherThreadHit,resolveModule,subtype } from './judgment'
+import { compareFaultSites,exceptionFamily,folded,isSystemPath,moduleKey,otherThreadHit,resolveModule,subtype } from './judgment'
+import { driverQuestion, localFocus, namedReview, nextNamed } from './named'
 
 export type Goal='compare'|'disprove'|'deeper'|'threads'|'symbols'|'release'|'handoff'|'explain'|'choose'|'participants'|'other'
 export const goals:Record<Goal,string>={
@@ -14,6 +15,8 @@ export const goals:Record<Goal,string>={
   participants:'梳理其他参与路径',other:'分析用户问题'
 }
 export function intent(text:string):Goal {
+  // 文件名中的 Thread、Symbol 等不属于提问意图，也不能通过意图标签外发。
+  text=driverQuestion(text)?.clean??text
   const patterns:[RegExp,Goal][]=[
     [/其他线程|线程|thread|并发|锁主|持锁|锁等待|工作队列/i,'threads'],
     [/反例|反证|推翻|排除|受害|质疑|提前破坏|反驳|证伪|相反|disprove|refut|victim|counterexam/i,'disprove'],
@@ -67,12 +70,13 @@ function targetQuestion(goal:Goal,query:string) {
     /访问(?:的)?(?:目标|地址)|被访问(?:的)?地址|access (?:target|address)/i.test(query)&&
     !/反证|反例|推翻|排除|受害|并发|继续(?:深挖|调查|追查)|根因|来源|上游|其他驱动|还有谁|[.](?:sys|dll|exe)\b/i.test(query)
 }
-export function options(file:CaseFile,scope:AskScope,query:string):Option[]{
+export function options(file:CaseFile,scope:AskScope,query:string,includeQuestion=true):Option[]{
   const list:Option[]=[]
   const goal=intent(query)
+  const named=new Set(includeQuestion?driverQuestion(query)?.keys:[])
   for(const s of prioritize(file,scope,goal)) {
     const {id:sample}=s
-    if(!s.open||s.status==='failed'||s.status==='cancelled')continue
+    if(!s.open||s.symbolSnapshot||s.status==='opening'||s.status==='failed'||s.status==='cancelled')continue
     const add=(group:Option['group'],params:Omit<Action,'sample'>,purpose:string)=>{
       const action:Action={sample,...params}
       if(!s.actions[actionKey(action)])list.push({action,purpose,group})
@@ -102,9 +106,10 @@ export function options(file:CaseFile,scope:AskScope,query:string):Option[]{
       for(const [name,field] of checks)add('类型',{op:'lookup',moduleId:nt.id,kind:'field',name,field},'实测 '+name+'.'+field+' 是否可解析，区分类型缺失与对象页缺失')
     }
     const ids=unique([s.fault?.value.moduleId,accessModule(s)?.id,...(s.power?.value.layers.flatMap(l=>[l.moduleId,l.completionModuleId])??[]),...s.stacks.flatMap(st=>st.value.frames.map(f=>f.moduleId)),nt?.id])
-    const modules=s.modules.filter(m=>m.loaded&&(ids.includes(m.id)||query.toLowerCase().includes(m.name.toLowerCase()))&&
+    const modules=s.modules.filter(m=>m.loaded&&(ids.includes(m.id)||named.has(moduleKey(m.name)))&&
       !s.actions[actionKey({sample,op:'module',moduleId:m.id})])
-    for(const m of modules.sort((a,b)=>Number(isSystemPath(a.name))-Number(isSystemPath(b.name))).slice(0,8)) {
+    for(const m of modules.sort((a,b)=>Number(named.has(moduleKey(b.name)))-Number(named.has(moduleKey(a.name)))||
+      Number(isSystemPath(a.name))-Number(isSystemPath(b.name))).slice(0,8)) {
       add('版本',{op:'module',moduleId:m.id},'核对参与模块的版本与符号身份，避免仅按同名归组')
     }
   }
@@ -114,7 +119,8 @@ export function options(file:CaseFile,scope:AskScope,query:string):Option[]{
 /** 无模型时只做明确可解释的调查规则。每次新读后根据已知事实重建选项。 */
 export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
   const goal=intent(turn.goal)
-  const targetOnly=targetQuestion(goal,turn.goal)
+  const named=localFocus(file,turn.scope,turn.goal,turn.startVersion)
+  const targetOnly=targetQuestion(goal,named?.clean??turn.goal)
   if(!targetOnly&&!['disprove','threads','deeper','compare','symbols','participants'].includes(goal))return
   const selected=inScope(file,turn.scope)
   const attempted=new Set(turn.steps.flatMap(st=>st.action?[actionKey(st.action)+'@'+st.action.sample]:[]))
@@ -124,6 +130,7 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
     // 本地规则对完全重复的文件只补查一次，显式指定单个样本时仍可查询。
     return !selected.some(t=>t.file.sha256&&s.file.sha256===t.file.sha256&&t.id<s.id)
   })
+  if(named)return nextNamed(file,selected,named,goal,candidates,targetOnly)
   if(targetOnly)return candidates.find(o=>o.action.op==='faultDetails')
   const first=(group:Option['group'])=>candidates.find(o=>o.group===group)
   if(goal==='symbols'){
@@ -159,11 +166,13 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
     candidates.find(o=>o.group==='类型'&&!turn.steps.some(st=>st.action?.op==='lookup'&&st.sample===o.action.sample))??
     candidates.find(o=>o.group==='版本'&&!turn.steps.some(st=>st.action?.op==='module'&&st.sample===o.action.sample))
 }
-export function hypotheses(file:CaseFile,scope:AskScope):Hypothesis[] {
+export function hypotheses(file:CaseFile,scope:AskScope,query='',start?:number):Hypothesis[] {
   const result:Hypothesis[]=[]
   const j=current(file)
   if(!j)return []
   const samples=inScope(file,scope)
+  const named=localFocus(file,scope,query,start)
+  if(named)return namedReview(file,samples,named).hypotheses
   for(const pair of pairsInScope(file,scope)) {
     if(pair.kind==='duplicate')continue
     const a=samples.find(s=>s.id===pair.left)!,b=samples.find(s=>s.id===pair.right)!
@@ -260,17 +269,11 @@ function threadSummary(s:Sample,refs:string[]) {
   return s.id+' · '+state+coverage+(paths.length?'。'+paths.slice(-4).join('，'):'。未取得其他线程栈，无法排除并发路径。')
 }
 function victimAnswer(s:Sample,f:Finding,turn:Turn,refs:string[]) {
-  const query=turn.goal.toLowerCase()
-  const named=/\.(?:sys|dll|exe)\b/i.test(query)
-  const lead=named?f.candidates.find(c=>{
-    const index=query.indexOf(c.name.toLowerCase())
-    return index>=0&&!/[\w.+-]/.test(query[index-1]??'')&&!/[\w+-]/.test(query[index+c.name.length]??'')
-  }):f.candidates.find(c=>c.role!=='observer')??f.candidates[0]
+  const lead=f.candidates.find(c=>c.role!=='observer')??f.candidates[0]
   refs.push(...f.refs)
   const parts=[s.id+' · ']
   if(!s.open||s.status==='failed'||s.status==='cancelled')parts.push('本次现场调查没有完成，暂时无法判断。')
-  else if(!lead)parts.push(named?'本份现场没有足以关联指定模块的证据，无法判断它是否受影响。':
-    '没有可指名的模块证据，无法区分损坏来源和受影响方。')
+  else if(!lead)parts.push('没有可指名的模块证据，无法区分损坏来源和受影响方。')
   else {
     refs.push(...lead.refs)
     parts.push(lead.name+' 可能只是受影响方。'+lead.reason)
@@ -328,8 +331,12 @@ function releaseAnswer(file:CaseFile,turn:Turn,refs:string[]) {
 }
 
 /** 一次重载可能产生多条记录。只比较本样本本代的实际重载及其明确替代的上一代依据。 */
-function symbolChanges(file:CaseFile,s:Sample,refs:string[]) {
-  const latest=s.symbols.at(-1)
+function symbolChanges(file:CaseFile,s:Sample,refs:string[],names?:string[]) {
+  const selected=names?s.symbols.filter(x=>{
+    const m=resolveModule(s,x.moduleId)
+    return m&&names.includes(moduleKey(m.name))&&s.modules.filter(v=>v.loaded&&moduleKey(v.name)===moduleKey(m.name)).length===1
+  }):s.symbols
+  const latest=selected.at(-1)
   const verification=latest&&file.evidence.find(e=>e.id===latest.ref&&e.target===s.id&&e.epoch===s.epoch&&
     e.source==='symbols'&&e.op==='verify')
   if(verification){
@@ -338,7 +345,7 @@ function symbolChanges(file:CaseFile,s:Sample,refs:string[]) {
       '最近的候选 PDB 未通过文件核验，未据此重载。')+'不能据此认定已加载新符号。'
   }
   const records=new Map(file.evidence.filter(e=>e.target===s.id&&e.source==='dbgeng').map(e=>[e.id,e]))
-  const checks=s.symbols.filter(x=>{
+  const checks=selected.filter(x=>{
     const e=records.get(x.ref)
     return e?.op==='reload'&&e.epoch===s.epoch
   })
@@ -368,7 +375,7 @@ function symbolChanges(file:CaseFile,s:Sample,refs:string[]) {
   }
   if(checks.length>8)changes.push('仅列出前 8 项，共 '+checks.length+' 项。')
   if(s.status==='cancelled'||s.status==='failed')changes.push('本轮现场复核没有完成，暂缓比较判断。')
-  else if(previousEpoch!==undefined){
+  else if(previousEpoch!==undefined&&!names){
     const history=file.judgments.flatMap(j=>j.findings.filter(f=>f.target===s.id))
     const before=history.findLast(f=>f.refs.some(id=>{
       const e=records.get(id)
@@ -391,10 +398,10 @@ function symbolChanges(file:CaseFile,s:Sample,refs:string[]) {
 function targetAnswer(file:CaseFile,s:Sample,refs:string[]){
   const records=new Map(file.evidence.filter(e=>e.target===s.id&&e.epoch===s.epoch&&
     ['dbgeng','replay'].includes(e.source)&&['complete','partial'].includes(e.coverage)).map(e=>[e.id,e]))
-  if(!s.open||!records.has(s.open.ref)||['failed','cancelled','opening'].includes(s.status))return '本次现场读取未完成，暂时无法核对访问目标。'
+  if(!s.open||s.symbolSnapshot||records.get(s.open.ref)?.op!=='open'||['failed','cancelled','opening'].includes(s.status))return '本次现场读取未完成，暂时无法核对访问目标。'
   refs.push(s.open.ref)
   if(!exceptionFamily(s.open.value.code))return '该停止码不适用当前 0x7E 访问目标检查。'
-  if(!s.fault||!records.has(s.fault.ref))return '缺少有效的异常记录，无法核实访问目标。'
+  if(!s.fault||!['fault','faultDetails'].includes(records.get(s.fault.ref)?.op??''))return '缺少有效的异常记录，无法核实访问目标。'
   refs.push(s.fault.ref)
   const f=s.fault.value
   if(f.exceptionRecord==='mismatch'||f.contextIP==='mismatch')return '异常记录或上下文与停止参数冲突，暂不采用访问目标。'
@@ -402,10 +409,11 @@ function targetAnswer(file:CaseFile,s:Sample,refs:string[]){
   if(!f.detailed)return '尚未取得可核验的访问目标细项。请核对异常记录及转储覆盖情况。'
   const target=accessModule(s)
   const moduleRef=target&&s.moduleRefs[target.id]
+  const mapped=target&&moduleRef&&['modules','module','reload'].includes(records.get(moduleRef)?.op??'')
   const access=({read:'读取',write:'写入',execute:'执行'} as const)[f.access!]
-  const where=target&&moduleRef&&records.has(moduleRef)?'落在 '+target.name+' 的已加载映像范围内':
+  const where=mapped?'落在 '+target.name+' 的已加载映像范围内':
     f.targetClass==='zero'?'为零地址':f.targetClass==='low'?'为低地址':'没有可核实的唯一映像归属'
-  if(moduleRef&&records.has(moduleRef))refs.push(moduleRef)
+  if(mapped)refs.push(moduleRef)
   const coverage=f.targetPage==='unavailable'?'目标处的一个字节不可读，不能推断崩溃时的访问权限。':
     f.targetPage==='captured'?'目标处可读到一个字节，不能证明整个对象有效。':'没有目标字节的读取结果。'
   return access+'目标'+where+'。'+coverage
@@ -419,7 +427,21 @@ export function interpret(file:CaseFile,turn:Turn) {
   const refs:string[]=[]
   const text:string[]=[]
   const linked=goal==='compare'||goal==='disprove'||goal==='deeper'
-  if(targetQuestion(goal,turn.goal)){
+  const named=localFocus(file,turn.scope,turn.goal,turn.startVersion)
+  if(named){
+    const review=namedReview(file,samples,named)
+    text.push(...review.lines)
+    refs.push(...review.refs)
+    if(turn.method==='model'&&turn.calls&&file.grant?.fields.question===false)
+      text.push('点名对象由本机核对。模型收到了问题类型和获准的现场信息，没有收到本轮问题原文。')
+    if(named.keys.length&&targetQuestion(goal,named.clean)){
+      for(const s of samples)text.push(s.id+' · '+targetAnswer(file,s,refs))
+    }
+    if(named.keys.length&&goal==='symbols'&&/变|前后|补.{0,6}后|重载|重新加载|差异|更新|改善|changed?|reload/i.test(named.clean)){
+      for(const s of samples)if(!s.symbolSnapshot)text.push(symbolChanges(file,s,refs,named.keys))
+    }
+    if(named.keys.length&&goal==='release')text.push('以下是样本范围内的复测，仍需单独核对点名模块的构建。',...releaseAnswer(file,turn,refs))
+  }else if(targetQuestion(goal,turn.goal)){
     for(const s of samples)text.push(s.id+' · '+targetAnswer(file,s,refs))
     text.push('访问目标与执行指令的位置要分开看。地址落入某一映像不能证明对象来源或损坏责任。')
   }else if(goal==='choose'){
@@ -472,8 +494,7 @@ export function interpret(file:CaseFile,turn:Turn) {
   } else {
     if(goal==='compare')text.push('需要至少两份样本才能比较，以下是单份现场可支持的判断。')
     for(const f of rows){
-      const named=f.candidates.find(c=>turn.goal.toLowerCase().includes(c.name.toLowerCase()))
-      const lead=named??f.candidates[0]
+      const lead=f.candidates[0]
       refs.push(...f.refs)
       const s=samples.find(t=>t.id===f.target)!
       if(goal==='participants'){

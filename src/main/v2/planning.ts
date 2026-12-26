@@ -5,6 +5,7 @@ import { compareHandoff, handoff, requestSites } from '../../shared/v2/handoff'
 import { accessModule, callbackModule, linkedThread, targetLabel } from '../../shared/v2/operation'
 import { actionKey } from './collector'
 import { evidenceInScope, goals, inScope, intent, options, pairsInScope, type Option } from './reasoning'
+import { mentionsDriver } from './named'
 import { type ModelReply, type ModelRequest } from './models'
 
 export const planSchema={
@@ -27,9 +28,9 @@ const cleanBase=(value:string)=>/^[\p{L}\p{N}_ ()+-][\p{L}\p{N}_. ()+-]{0,90}$/u
 const version=(value?:string)=>value&&/^[\d. ,-]{1,50}$/.test(value)?value:undefined
 
 // 固定流程一次选择一组同型检查；动态流程可按本轮新观察组合不同对象。两者逐个目标记账。
-export function menuFor(file:CaseFile,turn:Turn,remaining:number) {
+export function menuFor(file:CaseFile,turn:Turn,remaining:number,includeQuestion=false) {
   const tried=new Set(turn.steps.flatMap(st=>st.action?[st.action.sample+'@'+actionKey(st.action)]:[]))
-  const list=options(file,turn.scope,turn.goal).filter(o=>!tried.has(o.action.sample+'@'+actionKey(o.action)))
+  const list=options(file,turn.scope,turn.goal,includeQuestion).filter(o=>!tried.has(o.action.sample+'@'+actionKey(o.action)))
   const menu:MenuItem[]=[]
   function add(items:Option[],description:string) {
     if(items.length&&items.length<=remaining)menu.push({id:'K'+(menu.length+1),items,description})
@@ -63,7 +64,8 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
   const refs=new Set<string>()
   const aliases=new Map<string,string>()
   const keys=new Map<string,string>()
-  const menu=menuFor(file,turn,remaining)
+  // 目录也会决定投影哪些模块。只有本轮问题原文经预览授权，才可用点名信息改变目录。
+  const menu=menuFor(file,turn,remaining,fields.question)
   const samples=inScope(file,turn.scope)
   const allowed=evidenceInScope(file,turn.scope)
   function ref(r?:string) {
@@ -173,7 +175,9 @@ export function preparePlan(file:CaseFile,turn:Turn,fields:GrantFields,allowTool
       field:a.name?a.name+'.'+a.field:undefined}
   })}))
   const history=file.turns.filter(t=>t.scope===turn.scope).slice(-3).map(t=>({
-    intent:goals[intent(t.goal)],evidence:t.refs.filter(r=>refs.has(r)).slice(-6),changed:t.startVersion!==t.endVersion
+    // 旧问题的点名对象不能通过其专属引用集合再次暴露。独立的现场证据仍在 samples。
+    intent:goals[intent(t.goal)],evidence:mentionsDriver(t.goal,file.turns[file.turns.indexOf(t)-1]?.goal)?[]:
+      t.refs.filter(r=>refs.has(r)).slice(-6),changed:t.startVersion!==t.endVersion
   }))
   const recent=turn.steps.filter(st=>st.action&&st.sample===st.action.sample&&samples.some(s=>s.id===st.sample)).slice(-8).map(st=>({
     sample:st.sample,op:st.action!.op,refs:st.refs.filter(id=>refs.has(id)),source:st.source
