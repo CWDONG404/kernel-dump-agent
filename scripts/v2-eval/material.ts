@@ -15,7 +15,7 @@ export const project = fileURLToPath(new URL('../../', import.meta.url))
 export type NativeCase = 'fault-target' | 'power-target' | 'pnp-state'
 export type Scenario = Replay | NativeCase
 type Fixtures = Partial<Record<NativeCase, [Buffer, Buffer]>>
-const assets = [
+export const assets = [
   ['ntoskrnl.exe', 'C90790D61047000', '945b23dbe1c67bb89dd9ed1428d1779d31857c92803696642de5bb921c0cc9f8'],
   [
     'ntkrnlmp.pdb',
@@ -158,7 +158,7 @@ export async function versions(native: boolean) {
   ]
   const runtime: Record<string, string> = {}
   if (native) {
-    sources.push('scripts/fixture-dump.mjs', 'scripts/v2-native-fixture.mjs')
+    sources.push('scripts/fixture-dump.mjs', 'scripts/v2-native-fixture.mjs', 'src/main/v2/lab-fixture.mjs')
     const dir = join(project, 'resources/native')
     for (const name of [
       'dump-engine.exe',
