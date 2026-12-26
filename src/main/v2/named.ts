@@ -9,7 +9,7 @@ import {
 } from '../../shared/v2/case'
 import { activeSite, compareHandoff, handoff, requestSites } from '../../shared/v2/handoff'
 import type { NativeModule } from '../../shared/v2/native'
-import { accessModule, callbackModule, mappedModule, targetLabel } from '../../shared/v2/operation'
+import { accessModule, callbackModule, mappedModule, powerThreadVerified, targetLabel } from '../../shared/v2/operation'
 import { isSystemPath, moduleKey } from './judgment'
 import type { Goal, Option } from './reasoning'
 
@@ -184,7 +184,7 @@ function inspect(file: CaseFile, s: Sample, q: DriverQuestion) {
       const row = known.get(id)
       const page = s.threadRefs?.[id] ?? s.threads?.ref
       const listed = row && valid(page, 'threads')
-      const linked = power?.value.threadId === id
+      const linked = power?.value.threadId === id && powerThreadVerified(s)
       const special = id === 'current' || id === 'exception'
       if (!special && !linked && !listed) continue
       const other = !!listed && !row.current && seenCurrent && !special

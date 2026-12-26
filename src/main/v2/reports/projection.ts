@@ -5,7 +5,8 @@ import {
 } from '../../../shared/v2/case'
 import type { NativeModule } from '../../../shared/v2/native'
 import { activeSite, compareHandoff, handoff } from '../../../shared/v2/handoff'
-import { accessModule, callbackModule, canFaultDetails, targetLabel, threadLabel } from '../../../shared/v2/operation'
+import { accessModule, callbackModule, canFaultDetails, nullExecution, powerThreadVerified, targetLabel, threadLabel } from '../../../shared/v2/operation'
+import { accessText, pdoText, threadText, stopException } from '../../../shared/v2/scene'
 import { hasModuleRecord, retainedScope, stackCoverage } from './coverage'
 import { faultComparison, observedThread, powerComparison } from './comparison'
 
@@ -106,13 +107,18 @@ function nextFor(s: Sample) {
   if (s.symbolSnapshot) return '按现有授权重新加载符号，再核对现场和判断。'
   if (!s.open) return '先核对转储来源、读取状态和调试组件。'
   if (powerType(s) === 3) {
+    const chain = pdoText(s)
+    if (chain?.state === 'conflict') return '分别复核 IRP 当前栈位置和 PDO 附加关系，核对设备变更时间。'
+    if (chain?.state === 'missing' && s.power?.value.pdoCheck === 'incomplete') return '补齐设备对象与附加链，再比较等待阶段。'
     const { wait, status } = handoff(s)
     if (status === 'unbound') return '重新核对交接标注所指的请求、设备与栈层。'
     if (wait?.state === 'queued') return '核实请求与队列的关联，记录唤醒、取消和完成时序。'
     if (wait?.state === 'forwarded') return '核实下层操作与完成回调，同时检查上层是否改变时序。'
     return '补采同一请求的入队、下发、接收与完成记录。'
   }
-  if (powerType(s) === 4) return '检查 PnP 持锁线程的调用栈，定位其等待的对象。'
+  if (powerType(s) === 4) return powerThreadVerified(s) ? '检查 PnP 持锁线程的调用栈，定位其等待的对象。'
+    : '补齐内核符号和线程对象页，核实第 3 参数，再查对应线程栈。'
+  if (nullExecution(s)) return '复核异常发生前的调用或返回路径，结合复现确认转移来源。'
   if (s.fault?.value.contextIP === 'mismatch' || s.fault?.value.exceptionRecord === 'mismatch') {
     return '分别核对停止参数、异常记录和上下文后再判断故障位置。'
   }
@@ -153,8 +159,12 @@ function sampleView(file: CaseFile, s: Sample, f: Finding | undefined, options: 
   const facts: string[] = []
   const gaps: string[] = []
   if (!s.open) gaps.push('缺少可读的停止参数。')
+  const exception = stopException(s)
+  if (exception) facts.push('停止参数记录了' + exception.title + '。')
   if (sub === 3) {
     facts.push('电源请求超时。')
+    const pdo = pdoText(s)
+    if (pdo && s.power?.value.pdoCheck) (pdo.state === 'fact' ? facts : gaps).push(pdo.text)
     const { wait, status, binding } = handoff(s)
     const active = activeSite(s)
     if (active) facts.push('当前请求栈层关联 ' + moduleLabel(s, active.module.id) + '。')
@@ -172,7 +182,9 @@ function sampleView(file: CaseFile, s: Sample, f: Finding | undefined, options: 
   }
   if (sub === 4) {
     facts.push('电源切换等待 PnP 同步超时。')
-    if (!s.power?.value.threadId || !s.stacks.some(st => st.value.threadId === s.power?.value.threadId && st.value.frames.length)) {
+    const thread = threadText(s)
+    if (thread) (thread.state === 'fact' ? facts : gaps).push(thread.text)
+    if (!powerThreadVerified(s) || !s.power?.value.threadId || !s.stacks.some(st => st.value.threadId === s.power?.value.threadId && st.value.frames.length)) {
       gaps.push('缺少可核验的持锁线程栈。')
     }
   }
@@ -183,9 +195,14 @@ function sampleView(file: CaseFile, s: Sample, f: Finding | undefined, options: 
     const conflict = context.contextIP === 'mismatch' || context.exceptionRecord === 'mismatch'
     if (conflict) gaps.push('异常记录或保存的指令地址与停止参数冲突。')
     else if (context.contextIP === 'match' && context.exceptionRecord === 'match') facts.push('异常记录与上下文均相符。')
-    if (context.mapping !== 'unique') gaps.push('指令地址未能唯一映射。')
+    const av = accessText(s)
+    if (nullExecution(s)) {
+      facts.push(av!.text)
+      gaps.push('零地址无法定位原调用方。')
+    } else if (context.mapping !== 'unique') gaps.push('指令地址未能唯一映射。')
     const access = label({ read: '读', write: '写', execute: '执行' }, context.access, '')
-    if (access) facts.push('访问类型为' + access + '。')
+    if (av?.state === 'missing') gaps.push(av.text)
+    else if (access) facts.push('访问类型为' + access + '。')
     if (context.detailed && canFaultDetails(s) && !conflict) {
       if (target) facts.push('访问目标在 ' + moduleLabel(s, target.id) + ' 的加载范围内，无法据此推断对象来源。')
       else if (context.targetClass === 'zero') facts.push('访问目标为零地址。')

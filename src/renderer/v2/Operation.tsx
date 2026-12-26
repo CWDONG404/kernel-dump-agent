@@ -12,6 +12,7 @@ import {
   threadLabel
 } from '../../shared/v2/operation'
 import { Button, Hint, Refs, useCase } from './common'
+import { accessText, pdoText, threadText } from '../../shared/v2/scene'
 
 const accessRange = { zero: '零地址', low: '低 64 KiB · 非零', kernel: '内核地址区间', other: '其他地址区间' }
 const byteStatus = { captured: '可读 1 字节', unavailable: '未读到目标字节', not_checked: '未探测目标字节' }
@@ -114,8 +115,18 @@ export function PowerFacts({ s }: { s: Sample }) {
   const p = s.power?.value
   if (!p) return null
   const { thread, status } = operationFacts(s)
+  const check = pdoText(s) ?? threadText(s)
   return (
     <>
+      {check && (p.subtype === 4 || p.pdoCheck) && (
+        <div className="inline wrap scene-check" data-testid="power-proof">
+          <Hint tone={check.state === 'fact' ? 'ok' : check.state === 'conflict' ? 'bad' : 'attention'}>
+            {check.label}
+          </Hint>
+          <span>{check.text}</span>
+          <Refs ids={[s.open?.ref, s.power?.ref]} />
+        </div>
+      )}
       {thread && (
         <div className="inline wrap check-fact">
           <span>{thread.role}</span>
@@ -131,7 +142,7 @@ export function PowerFacts({ s }: { s: Sample }) {
               [
                 ['pdo', 'PDO'],
                 ['irp', 'IRP'],
-                ['blockedThread', '持锁线程'],
+                ['blockedThread', '第 3 参数'],
                 ['triage', 'TRIAGE']
               ] as const
             ).map(([page, label]) => {
@@ -190,6 +201,15 @@ export function PowerFacts({ s }: { s: Sample }) {
 export function AccessFacts({ s }: { s: Sample }) {
   const { modal } = useCase()
   const { range, access, page } = operationFacts(s)
+  const check = accessText(s)
+  if (check?.state === 'missing')
+    return (
+      <div data-testid="access-missing" className="inline wrap scene-check">
+        <Hint tone="attention">{check.label}</Hint>
+        <span>{check.text}</span>
+        <Refs ids={[s.fault?.ref]} />
+      </div>
+    )
   return s.fault?.value.detailed ? (
     <div className="access-result" data-testid="access-result">
       <div className="inline wrap">

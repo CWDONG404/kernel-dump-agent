@@ -66,13 +66,18 @@ test('优先展示持锁线程的栈，保留手工选择，失效线程编号�
   const sample = {
     ...s,
     stacks,
-    power: { ref: 'E002', value: { threadId: 'g1:t0', subtype: 4, blockedThread: '0xffff800000000150' } }
+    open: { ref: 'E003', value: { code: 0x9f, args: ['0x4', '0x10', '0xffff800000000150', '0x20'] } },
+    power: { ref: 'E002', value: { threadId: 'g1:t0', subtype: 4, blockedThread: '0xffff800000000150', threadObject: 'verified' } }
   } as Sample
   const initial = stackChoice(sample, '')
   assert.equal(initial.selected?.ref, 'E001')
   assert.match(initial.labels('g1:t0'), /持锁线程/)
   assert.equal(initial.missing, undefined)
   assert.equal(stackChoice(sample, 'E000').selected?.ref, 'E000')
+  sample.power!.value.threadObject = 'unavailable'
+  assert.equal(stackChoice(sample, '').selected?.ref, 'E000')
+  assert.equal(stackChoice(sample, '').labels('g1:t0'), 'g1:t0')
+  sample.power!.value.threadObject = 'verified'
   sample.stacks[1]!.value.frames = []
   assert.equal(stackChoice(sample, 'E001').missing, 'PnP 持锁线程')
   sample.power!.value.threadId = 'g3:t0'

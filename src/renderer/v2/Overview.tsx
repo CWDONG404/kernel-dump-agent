@@ -23,7 +23,8 @@ import {
 } from 'lucide-react'
 import { compareHandoff, handoff } from '../../shared/v2/handoff'
 import { framePosition, idDisplay, stackChoice, threadMatches } from '../../shared/v2/stack'
-import { threadLabel } from '../../shared/v2/operation'
+import { nullExecution, powerThreadVerified, threadLabel } from '../../shared/v2/operation'
+import { accessText, exceptionName, pdoText, threadText } from '../../shared/v2/scene'
 import { RequestLayer, AccessFacts, PowerFacts, operationFacts } from './Operation'
 import { argumentLabels } from '../../shared/bugcheck'
 import {
@@ -406,7 +407,9 @@ function Scene({ s }: { s: Sample }) {
       {p && s.power && (
         <div className="power-context">
           <div className="inline">
-            <b>{p.subtype === 3 ? '阻塞 IRP' : 'PnP 持锁线程'}</b>
+            <b>
+              {p.subtype === 3 ? '阻塞 IRP' : powerThreadVerified(s) ? 'PnP 持锁线程' : '线程指针 · 第 3 参数'}
+            </b>
             <span className="mono">{displayAddress(p.irp ?? p.blockedThread)}</span>
             <div className="grow" />
             <Refs ids={[s.power.ref]} />
@@ -428,7 +431,7 @@ function Scene({ s }: { s: Sample }) {
       {f && s.fault && (
         <div className="power-context">
           <div className="inline">
-            <b>指令地址</b>
+            <b>{nullExecution(s) ? '零地址执行' : '指令地址'}</b>
             <span className="mono">{displayAddress(f.ip)}</span>
             {f.mnemonic && <Hint>{f.mnemonic}</Hint>}
             <div className="grow" />
@@ -454,14 +457,17 @@ function Scene({ s }: { s: Sample }) {
             {f.exceptionCode && (
               <>
                 <dt>异常代码</dt>
-                <dd>{f.exceptionCode}</dd>
+                <dd>
+                  {f.exceptionCode}
+                  {exceptionName(f.exceptionCode) && <small> · {exceptionName(f.exceptionCode)?.name}</small>}
+                </dd>
               </>
             )}
-            {f.access && (
+            {f.access && accessText(s)?.state !== 'missing' && (
               <>
                 <dt>访问</dt>
                 <dd>
-                  {f.access} · {displayAddress(f.accessAddress)}
+                  {{ read: '读', write: '写', execute: '执行' }[f.access]} · {displayAddress(f.accessAddress)}
                 </dd>
               </>
             )}
@@ -621,7 +627,9 @@ export function StackView({ s }: { s: Sample }) {
                   )}
                 </div>
                 <span>
-                  {t.id === s.power?.value.threadId ? labels(t.id).split(' · ')[0] + ' · ' : ''}
+                  {t.id === s.power?.value.threadId && powerThreadVerified(s)
+                    ? labels(t.id).split(' · ')[0] + ' · '
+                    : ''}
                   {t.current ? '当前 · ' : ''}
                   {threadLabel(t.state, t.waitReason) ?? '状态未知'}
                 </span>
@@ -797,14 +805,24 @@ export function Compare() {
       ['电源子型', power?.subtype, s.power?.ref],
       ['电源操作', facts.operation, s.power?.ref],
       ['目标状态', facts.state, s.power?.ref],
+      ['PDO 设备核验', power?.pdoCheck ? pdoText(s)?.label : undefined, s.power?.ref],
+      ['线程对象', threadText(s)?.label, s.power?.ref],
       ['完成例程映像', facts.completion?.name, s.power?.ref],
       ['关联线程状态', facts.status, facts.thread?.refs.at(-1)],
       ['请求交接', power?.subtype === 3 ? outcome(s) : undefined, s.waits?.ref ?? s.power?.ref],
       ['交接阶段', handoff(s).wait?.phase, s.waits?.ref],
       ['标注模块', handoff(s).wait?.owner, s.waits?.ref],
       ['异常代码', fault?.exceptionCode, s.fault?.ref],
-      ['异常位置', normalized, s.fault?.ref],
-      ['访问类型', fault?.access, s.fault?.ref],
+      ['异常位置', nullExecution(s) ? '零地址执行' : normalized, s.fault?.ref],
+      [
+        '访问类型',
+        accessText(s)?.state === 'missing'
+          ? accessText(s)?.label
+          : fault?.access
+            ? { read: '读', write: '写', execute: '执行' }[fault.access]
+            : undefined,
+        s.fault?.ref
+      ],
       ['访问目标范围', facts.range, s.fault?.ref],
       ['目标映像', facts.access?.name, s.fault?.ref],
       ['目标字节', facts.page, s.fault?.ref],

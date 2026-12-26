@@ -838,6 +838,13 @@ p.fine-print {
     padding: 9px;
   }
 }
+.scene-check {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.65;
+  padding: 6px 0;
+}
+.scene-check > span:nth-child(2) { flex: 1 1 220px; }
 .key-coverage {margin-block:-7px; padding-inline:3px; color: var(--muted); font-size:12px}
 .key-coverage b {color:var(--text); font-variant-numeric:tabular-nums}
 .key-track {display:flex; gap:2px;flex:1;min-width:60px; max-width:132px}

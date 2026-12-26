@@ -1,4 +1,5 @@
 import { BUGCHECK_NAMES } from '../../shared/bugcheck'
+import { stopException } from '../../shared/v2/scene'
 import {
   current, displayAddress, pairNames, stopCode, unique,
   type Candidate, type CaseFile, type Finding, type Judgment, type Pair, type Sample, type Strength
@@ -68,7 +69,10 @@ const problemSummary:Record<number,string> = {
 }
 function explanation(s:Sample) {
   const code=s.open!.value.code
-  if(exceptionFamily(code)) return '系统线程遇到未处理的异常'
+  if(exceptionFamily(code)) {
+    const kind=stopException(s)
+    return kind?'系统线程未能处理'+kind.title:'系统线程遇到未处理的异常'
+  }
   if(code===0x9f) {
     if(subtype(s)===3) return '电源状态切换时，设备请求长时间没有完成'
     if(subtype(s)===4) return '电源切换等待即插即用同步时超时'

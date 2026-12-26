@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, writeFileSync, existsSync, lstatSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fixtureDump } from './fixture-dump.mjs'
-import { faultAccessFixture, powerFixture } from './v2-native-fixture.mjs'
+import { executeZeroFixture, faultAccessFixture, powerFixture } from './v2-native-fixture.mjs'
 import { createDesktopRun, disposeDesktopRun, launchDesktop, createDesktopModel } from './v2-desktop-driver.mjs'
 
 const zip = process.argv.includes('--zip')
@@ -45,7 +45,9 @@ const trials = [
   ['合成 · 访问异常.dmp', faultAccessFixture('image')],
   ['合成 · 恢复电源.dmp', powerFixture('resume')],
   ['合成 · PnP 持锁.dmp', powerFixture('pnp')],
-  ['合成 · 分块核验.dmp', Buffer.concat([native], 96 * 1024 * 1024)]
+  ['合成 · 分块核验.dmp', Buffer.concat([native], 96 * 1024 * 1024)],
+  ['合成 · 访问参数缺失.dmp', faultAccessFixture('short')],
+  ['合成 · 零地址执行.dmp', executeZeroFixture()]
 ].map(([name, data]) => {
   const path = join(root, name)
   writeFileSync(path, data, { flag: 'wx' })
@@ -438,7 +440,9 @@ async function check(d, scale) {
   await idleToast()
   await page.getByLabel('调查问题').clear()
   await btn('追问此模块').click()
-  await page.waitForFunction(()=>document.querySelector('textarea[aria-label="调查问题"]')?.value.includes('ExampleIO.sys'))
+  await page.waitForFunction(() =>
+    document.querySelector('textarea[aria-label="调查问题"]')?.value.includes('ExampleIO.sys')
+  )
   assert.match(await page.getByLabel('调查问题').inputValue(), /ExampleIO\.sys/)
   assert.equal((await d.snapshot()).file.turns.length, 0, '准备问题不能触发调查或外发')
   await page.getByLabel('调查问题').clear()
@@ -690,6 +694,25 @@ async function check(d, scale) {
   await screen('operation-graph')
   result('真实 DbgEng · 0x7E 从指令位置补查访问目标，核对原始字节与图谱')
   await key('Control+n')
+  await test('home').waitFor()
+  await drag([trials[8].path])
+  await d.waitForState((s) => s.file?.samples[0]?.fault?.value.accessStatus === 'missing_parameters' && !s.task)
+  const missingAccess = test('access-missing')
+  assert.match(await missingAccess.innerText(), /访问类型和目标未核实/)
+  await missingAccess.evaluate((el) => el.scrollIntoView({ block: 'center' }))
+  await screen('operation-missing')
+  await key('Control+n')
+  await test('home').waitFor()
+  await drag([trials[9].path])
+  const zero = await d.waitForState((s) => s.file?.samples[0]?.fault?.value.nullExecution && !s.task)
+  assert.equal(zero.file.judgments.at(-1).findings[0].candidates.length, 0)
+  assert.match(await page.locator('.finding-header .lead').innerText(), /零地址执行/)
+  await screen('operation-execute-zero')
+  await nav('graph')
+  assert.match(await page.locator('body').innerText(), /零地址执行/)
+  await screen('graph-execute-zero')
+  result('异常核验 · 有效的零地址执行和访问参数缺失分别呈现，均未推测调用方')
+  await key('Control+n')
   await test('start-lab').click()
   const lab = await d.waitForState((s) => s.file?.lab === 'access-v1' && !s.task)
   assert.equal(lab.file.samples.length, 2)
@@ -855,6 +878,7 @@ async function check(d, scale) {
     await nav('overview')
     await test('select-A').click()
     await page.locator('.object-list summary').click()
+    assert.match(await test('power-proof').innerText(), /PDO.*印证/)
     await page
       .locator('.irp-layer')
       .first()
@@ -864,6 +888,9 @@ async function check(d, scale) {
     await test('home').waitFor()
     await drag([trials[6].path])
     await d.waitForState((s) => s.file?.samples[0]?.power?.value.subtype === 4 && !s.task)
+    assert.match(await test('power-proof').innerText(), /对象待核/)
+    await test('power-proof').evaluate((el) => el.scrollIntoView({ block: 'center' }))
+    await screen('pnp-unverified')
     await nav('symbols')
     await d.queueOpen([cache])
     await btn('添加目录').click()
@@ -871,6 +898,7 @@ async function check(d, scale) {
     await nav('overview')
     await test('scene-powerDetails').click()
     await d.waitForState((s) => s.file.samples[0].power?.value.detailed && !s.task)
+    assert.match(await test('power-proof').innerText(), /已核验.*线程对象/)
     await page.locator('.check-fact').evaluate((el) => el.scrollIntoView({ block: 'center' }))
     assert.match(await page.locator('.check-fact').innerText(), /等待原因码 7/)
     const pnp = (await d.snapshot()).file.samples[0]

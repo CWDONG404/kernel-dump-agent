@@ -54,3 +54,9 @@ node.exe scripts/v2-operations.mjs --public-cache
 ```
 
 原生回归包括持锁线程类型错、同址未核验、缺页、PDO 链提前终止或成环，以及零执行的两种停止码和九组独立反例。采集器还用合成异常回复验证拒绝合并时仍保留一条可定位的失败记录。[回环对照](../../scripts/v2-operations.mjs) 使用确定性本机服务，不代表实际模型的准确率。合成样本结果也不能外推为生产转储的根因命中率。
+
+## 图谱、桌面和报告
+
+图谱的线程关系要通过与判断相同的对象核验。只有参数指针时，图中保留“线程对象待核”并引用停止参数和读取记录。设备交叉检查分为相符、完整遍历未见、链未读全和未知。当前 CPU 栈始终单独展示。异常记录给出的访问操作不完整时，图、报告和样本对照都会保留缺口。零地址执行经多处印证后可以作为事实，但不能因此确定调用方。
+
+异常名称仅针对允许的停止类型、完整的已知 32 位状态码及其正确扩展。[诊断说明表](../../src/shared/v2/scene.ts)参考微软 [NTSTATUS 列表](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)、[0x7E 参数](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x7e--system-thread-exception-not-handled) 和 [EXCEPTION_RECORD](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-exception_record)。[视图回归](../../tests/v2-scene-view.test.ts)用合成结构区分零地址执行与参数缺失。桌面验收在合成文件上运行 DbgEng 获取相应记录。

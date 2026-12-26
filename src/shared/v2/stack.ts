@@ -1,6 +1,6 @@
 import { displayAddress, type Sample } from './case'
 import type { NativeLocation, NativeThread } from './native'
-import { mappedModule } from './operation'
+import { mappedModule, powerThreadVerified } from './operation'
 
 const hex = (s?: string) => (s && /^0x[a-f0-9]{1,16}$/i.test(s) ? BigInt(s) : undefined)
 
@@ -26,7 +26,7 @@ export function framePosition(sample: Sample, f: NativeLocation) {
 }
 
 export function stackChoice(s: Sample, chosenRef: string) {
-  const linked = s.power?.value.threadId
+  const linked = powerThreadVerified(s) ? s.power?.value.threadId : undefined
   const role = s.power?.value.subtype === 4 ? 'PnP 持锁线程' : '请求关联线程'
   const usable = s.stacks.filter((st) => st.value.frames.length)
   const related = linked ? usable.find((st) => st.value.threadId === linked) : undefined

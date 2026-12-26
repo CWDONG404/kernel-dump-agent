@@ -5,7 +5,8 @@ import {
 } from './case'
 import type { NativeLocation, NativeModule, NativePowerLayer } from './native'
 import { activeSite, handoff, requestSites } from './handoff'
-import { accessModule, callbackModule, linkedThread, targetLabel, threadLabel } from './operation'
+import { accessModule, callbackModule, linkedThread, nullExecution, powerThreadVerified, targetLabel, threadLabel } from './operation'
+import { accessText, pdoText, threadText } from './scene'
 
 export type GraphLevel = 'fact' | 'link' | 'hypothesis' | 'conflict' | 'missing'
 export type NodeKind = 'bugcheck' | 'exception' | 'thread' | 'frame' | 'module' | 'device' | 'irp'
@@ -161,11 +162,14 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
     const f = s.fault?.value
     const faultRef = native(s.fault?.ref)
     if (f && faultRef && hex(f.ip) !== undefined) {
+      const zero = nullExecution(s)
+      const av = accessText(s)
       const mismatch = f.exceptionRecord === 'mismatch' || f.contextIP === 'mismatch'
         || hex(f.savedIP) !== undefined && hex(f.ip) !== hex(f.savedIP)
       const limited = f.mapping !== 'unique' || f.exceptionRecord === 'missing' || f.contextIP === 'missing'
-      const level = mismatch ? 'conflict' : limited ? 'missing' : 'fact'
-      fault = node(a, 'fault', 'exception', 1, 1, mismatch ? '异常现场冲突' : '故障指令', address(f.ip),
+      const level = mismatch ? 'conflict' : !zero && limited ? 'missing' : 'fact'
+      fault = node(a, 'fault', 'exception', 1, 1, mismatch ? '异常现场冲突' : zero ? '零地址执行' : '故障指令', address(f.ip),
+        zero ? av!.text + '当前线程栈不能确定此前的调用方。' :
         '停止参数指令地址 ' + address(f.ip) + '。' + (mismatch ? '现场记录存在矛盾，暂缓归属。'
           : limited ? '上下文或地址映射尚不完整。' : '该位置不等于损坏来源。'), level, [faultRef.id])
       edge(root, fault, '核对现场', '按停止类型核对参数中的指令地址、异常记录或保存的上下文。', level, [start.id, faultRef.id])
@@ -177,14 +181,21 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
             ? '异常记录与停止参数不符。' : '需分别核对记录来源与指令地址。'), level, [faultRef.id])
         edge(fault, saved, mismatch ? '记录冲突' : '保存现场', '比较同一份转储的停止参数、异常记录和保存的寄存器。', level, [faultRef.id])
       }
-      if (hex(f.accessAddress) !== undefined) {
+      if (av?.state === 'missing') {
+        const gap = node(a, 'access-gap', 'evidence', 2, 3, '访问参数待核', av.label, av.text, av.state, [faultRef.id])
+        edge(fault, gap, '参数缺口', av.text, av.state, [faultRef.id])
+      }
+      if (hex(f.accessAddress) !== undefined && (!av || av.state === 'fact' || !f.accessStatus)) {
         const op = f.access ? ({ read: '读', write: '写', execute: '执行' })[f.access] : '访问'
         const readable = f.targetPage === 'captured' ? '调试器能读取目标处一个字节，不能推断运行时权限。'
           : f.targetPage === 'unavailable' ? '调试器无法读取目标字节，不能据此推断运行时权限。' : ''
-        const memory = node(a, 'memory', 'memory', 2, mismatch && multi ? 7 : 2, op + '目标地址', address(f.accessAddress),
-          '现场记录中的访问目标。' + readable + '仅凭地址不能推出对象所有者、释放者或损坏时间。', 'fact', [faultRef.id])
-        edge(fault, memory, op + '访问', '故障指令与所访问的地址是两个不同的对象。', mismatch ? 'conflict' : 'link', [faultRef.id])
-        const target = accessModule(s)
+        const uncertain = av?.state === 'missing'
+        const memory = node(a, 'memory', 'memory', 2, mismatch && multi ? 7 : 2, uncertain ? '记录地址待核' : op + '目标地址', address(f.accessAddress),
+          uncertain ? av.text : '现场记录中的访问目标。' + readable + '仅凭地址不能推出对象所有者、释放者或损坏时间。',
+          uncertain ? 'missing' : 'fact', [faultRef.id])
+        edge(fault, memory, uncertain ? '记录待核' : op + '访问', uncertain ? av.text : zero ? av!.text :
+          '分别核对指令位置和访问目标，二者可能相同。', mismatch ? 'conflict' : uncertain ? 'missing' : 'link', [faultRef.id])
+        const target = !uncertain && accessModule(s)
         if (target && modules.has(target.id)) {
           const to = moduleNode(target, 5)
           if (to) edge(memory, to, '访问目标落在', '访问目标在该映像的地址范围内。这条边不代表执行位置、模块间调用或责任。',
@@ -213,9 +224,16 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
           '停止参数与电源对象未能对齐，停止连接后续路径。', state, [start.id, ref])
         edge(root, unavailable, '核对参数', '不能用其他对象代替停止参数引用的对象。', state, [start.id, ref])
       } else {
-        linkedId = power.threadId ?? ''
-        linkedAddress = (subtype === 3 ? power.requestThread : power.blockedThread) ?? ''
-        linkedRef = ref
+        if (powerThreadVerified(s)) {
+          linkedId = power.threadId ?? ''
+          linkedAddress = (subtype === 3 ? power.requestThread : power.blockedThread) ?? ''
+          linkedRef = ref
+        } else if (subtype === 4) {
+          const check = threadText(s)!
+          const gap = node(a, 'holder-check', 'evidence', 1, 1, '线程对象待核', address(power.blockedThread),
+            check.text, check.state, [start.id, ref])
+          edge(root, gap, '第 3 参数', check.text, check.state, [start.id, ref])
+        }
         if (subtype === 3) {
           const activeLayer = activeSite(s)?.layer
           const target = power.detailed && activeLayer && native(s.moduleRefs[activeLayer.moduleId!]) ? targetLabel(activeLayer) : undefined
@@ -283,6 +301,13 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
           }
           for (const layer of [...power.layers].sort((x, y) => Number(y.current) - Number(x.current))) layerNode(layer, true)
           for (const layer of power.devices) layerNode(layer, false)
+          const pdo = pdoText(s)
+          if (pdo && power.pdoCheck && power.pdoCheck !== 'unknown') {
+            const rank = pdo.state === 'fact' ? 10 : 3
+            const check = node(a, 'pdo-check', 'evidence', 2, rank, 'PDO 附加链', pdo.label,
+              pdo.text + '这项检查只核实两个来源的设备对象能否对应。', pdo.state, [start.id, ref])
+            edge(irp, check, '核对设备', pdo.text, pdo.state, [start.id, ref])
+          }
         }
         if (power.triageVerified) {
           for (const [key, title, value] of [

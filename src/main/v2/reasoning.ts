@@ -4,7 +4,7 @@ import {
 } from '../../shared/v2/case'
 import { actionKey } from './collector'
 import { activeSite, compareHandoff, compareTargets, handoff } from '../../shared/v2/handoff'
-import { accessModule, canFaultDetails, canPowerDetails, linkedThread, threadLabel } from '../../shared/v2/operation'
+import { accessModule, canFaultDetails, canPowerDetails, linkedThread, powerThreadVerified, threadLabel } from '../../shared/v2/operation'
 import { compareFaultSites,exceptionFamily,folded,isSystemPath,moduleKey,otherThreadHit,resolveModule,subtype } from './judgment'
 import { driverQuestion, localFocus, namedReview, nextNamed } from './named'
 
@@ -95,7 +95,7 @@ export function options(file:CaseFile,scope:AskScope,query:string,includeQuestio
     const seenStacks=new Set(s.stacks.map(st=>st.value.threadId))
     const threads=s.threads?.value.threads.filter(t=>!t.current&&!seenStacks.has(t.id)&&
       !s.actions[actionKey({sample,op:'stack',threadId:t.id})])??[]
-    const related=(id:string)=>s.power?.value.threadId===id||s.waits?.value.thread===id
+    const related=(id:string)=>s.power?.value.threadId===id&&powerThreadVerified(s)||s.waits?.value.thread===id
     for(const t of threads.sort((x,y)=>Number(related(y.id))-Number(related(x.id))||Number(y.state===5)-Number(x.state===5)).slice(0,12)) {
       add('路径',{op:'stack',threadId:t.id},related(t.id)?'交叉核对记录指向的等待线程':'检查其他线程是否涉及相同模块，单独保留栈的来源')
     }
