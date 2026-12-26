@@ -40,6 +40,8 @@ function table(columns: string[], rows: TableRow[]) {
 }
 
 function sampleBlock(s: ReportView['samples'][number]) {
+  const limits = s.limits.map(note => '<p class="' + (note.warning ? 'note' : 'small') + '">' + escape(note.text)
+    + (note.ref ? ' ' + references(note.refs) : '') + '</p>').join('')
   const candidates = s.candidates.length ? table(['候选模块', '现场角色', '依据与限制', '符号状态', '引用'],
     s.candidates.map(c => ({ cells: [
       escape(c.module) + small(c.version), escape(c.role) + '<br>' + tag(c.level, c.tone),
@@ -54,6 +56,7 @@ function sampleBlock(s: ReportView['samples'][number]) {
       <h3>样本 ${escape(s.id)} <span class="mono">${escape(s.stop)}</span><code>${escape(s.name)}</code></h3>
       <div>${tag(s.status)} ${tag(s.level, s.tone)}</div>
     </div>
+    ${limits}
     <p class="small">${s.build ? 'Windows Build ' + escape(s.build) + ' · ' : ''}符号代 ${escape(s.epoch)} · ${escape(s.moduleStats)}</p>
     <p>${escape(s.facts)}</p>
     ${s.gaps ? '<p class="note">待核实 · ' + escape(s.gaps) + '</p>' : ''}
@@ -102,7 +105,9 @@ function sections(view: ReportView) {
   })
   list.push({
     id: 'evidence', title: '证据索引',
-    body: '<p class="small">点击编号可定位本报告内的记录。核对原文时，请在原案件中查找同一编号。范围完整仅针对该次查询。</p>'
+    body: '<p class="small">点击编号可定位本报告内的记录。' +
+      (view.handoffId ? '核对原文时，请先按交接号查找本机案件，再核对样本和证据编号。' : '请在原案件中核对样本和证据编号。') +
+      '范围完整仅针对该次查询。</p>'
       + (view.evidence.length
         ? table(['编号', '范围', '来源', '环节', '覆盖情况', '符号代', '替代的记录'], view.evidence.map(e => ({
           id: e.linked ? e.id : undefined,
@@ -145,7 +150,8 @@ export function buildReport(file: CaseFile, options?: ReportOptions): string {
 <body>
 <main id="top">
   <header><div class="brand"><span class="mark" aria-hidden="true"></span>Kernel Dump Agent</div>
-    <span class="small">离线报告 · ${view.version === '—' ? '尚无判断' : '判断 v' + view.version}</span></header>
+    <span class="small">离线报告 · ${view.version === '—' ? '尚无判断' : '判断 v' + view.version}${view.handoffId
+      ? ' · 交接号 <span class="mono">' + escape(view.handoffId) + '</span>' : ''}</span></header>
   <h1>内核崩溃调查报告</h1>
   <p class="muted">${visibility(view)}</p>
   ${alerts}
@@ -171,12 +177,14 @@ export function bugSummary(file: CaseFile, options?: ReportOptions): string {
     view.lab ? '【实读演练】本机生成的合成转储，模块和故障均为虚构，不可用于真实故障归因。' : '',
     view.replay ? '【合成回放】' + synthetic : '',
     '内核崩溃调查' + (view.version === '—' ? '' : ' v' + view.version) + ' · ' + view.headline,
+    view.handoffId ? '交接号 ' + view.handoffId : '',
     visibility(view), view.expose.notes ? noteRisk : ''
   ]
   for (const s of view.samples) {
     const lead = s.candidates[0]
     lines.push('样本 ' + s.id + ' · ' + [s.stop, s.name, s.build ? 'Build ' + s.build : '', s.level].filter(Boolean).join(' · ')
       + cite(s.refs))
+    for (const note of s.limits) lines.push(note.text + cite(note.refs))
     if (s.facts || s.gaps) lines.push(s.facts + s.gaps)
     if (lead) lines.push('优先核对 ' + [lead.module, lead.version, lead.role, lead.symbols].filter(Boolean).join(' · ')
       + '。' + lead.basis + cite(lead.refs))

@@ -28,6 +28,7 @@ const digest = (bytes, encoding = 'hex') => createHash('sha256').update(bytes).d
 const source = readFileSync(pathFor('example-report.html'))
 const html = source.toString('utf8')
 assert(html.includes('<title>合成回放 · 内核崩溃调查报告</title>') && html.includes('含合成回放材料'))
+assert.match(html, /交接号 <span class="mono">KDA-[A-F0-9]{12}<\/span>/)
 assert(html.includes('模块别名 · 隐藏系统与模块版本 · 隐藏复测原文') && html.trimEnd().endsWith('</html>'))
 assert(
   !/<(?:script|iframe|object|embed|img|svg|link|base|form|audio|video)\b|\s(?:src|srcset|on\w+)=|@import|url\s*\(/i.test(

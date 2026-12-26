@@ -1,11 +1,13 @@
 import { BUGCHECK_NAMES } from '../../../shared/bugcheck'
 import {
-  coverageNames, current, pairNames, roleNames, sourceNames, stopCode, strengthNames, symbolNames,
+  coverageNames, current, handoffId, pairNames, roleNames, sourceNames, stopCode, strengthNames, symbolNames,
   type AskScope, type Candidate, type CaseFile, type Evidence, type Finding, type Pair, type Sample
 } from '../../../shared/v2/case'
 import type { NativeModule } from '../../../shared/v2/native'
 import { activeSite, compareHandoff, handoff } from '../../../shared/v2/handoff'
-import { accessModule, callbackModule, linkedThread, targetLabel, threadLabel } from '../../../shared/v2/operation'
+import { accessModule, callbackModule, canFaultDetails, targetLabel, threadLabel } from '../../../shared/v2/operation'
+import { hasModuleRecord, retainedScope, stackCoverage } from './coverage'
+import { faultComparison, observedThread, powerComparison } from './comparison'
 
 export interface ReportOptions {
   names?: boolean
@@ -35,7 +37,8 @@ const operationNames = {
   fault: '故障指令核验', exception: '异常上下文', threads: '枚举线程', stack: '线程栈',
   power: '电源请求', wait: '请求交接', reload: '重载符号', lookup: '符号查询',
   powerDetails: '电源操作与关联线程', faultDetails: '访问目标与保存范围',
-  manual: '人工补充', experiment: '对照复测', model: '模型请求'
+  manual: '人工补充', experiment: '对照复测', model: '模型请求', reopen: '恢复会话', relink: '原件重新关联',
+  paths: '更新符号目录', 'paths-revoked': '撤回符号授权', 'symbol-rollback': '保留上次符号视图'
 }
 
 function evidenceIndex(file: CaseFile) {
@@ -58,6 +61,8 @@ function evidenceIndex(file: CaseFile) {
 
   // 不将案件内部任意字符串拼入 HTML id。重复或损坏的编号不能充当可追溯引用。
   const valid = (id: string) => /^E\d{3,12}$/.test(id) && counts.get(id) === 1
+  const entries = new Map(file.evidence.filter(e => valid(e.id)).map(e => [e.id, e]))
+  const lookup = (id: string) => entries.get(id)
   function refs(...values: (string | undefined)[]): References {
     const unique = [...new Set(values.filter((x): x is string => !!x))]
     const ids = unique.filter(valid)
@@ -65,20 +70,23 @@ function evidenceIndex(file: CaseFile) {
   }
   function project(e: Evidence, index: number) {
     const tone: Tone = e.coverage === 'complete' ? 'ok' : e.coverage === 'failed' ? 'bad' : 'wait'
+    const operation = e.op.startsWith('symbol-attempt-')
+      ? '未采用 · ' + label(operationNames, e.op.slice('symbol-attempt-'.length), '符号复核')
+      : kinds.get(e.id) ?? label(operationNames, e.op, '调查记录')
     return {
       id: valid(e.id) ? e.id : '行 ' + (index + 1), linked: valid(e.id), scope: scope(e.target),
-      source: label(sourceNames, e.source), operation: kinds.get(e.id) ?? label(operationNames, e.op, '调查记录'),
+      source: label(sourceNames, e.source), operation,
       coverage: label(coverageNames, e.coverage), tone, epoch: e.target === 'all' ? '—' : numberText(e.epoch),
       replaces: refs(e.replaces)
     }
   }
-  return { refs, rows: file.evidence.map(project) }
+  return { refs, rows: file.evidence.map(project), lookup }
 }
 
-type RefBuilder = ReturnType<typeof evidenceIndex>['refs']
+type Index = ReturnType<typeof evidenceIndex>
 
 /** 别名按本案中模块名首次出现顺序分配。相同别名不承诺二进制一致。 */
-function moduleLabels(options: Flags) {
+function moduleLabels(options: Flags, index: Index) {
   const aliases = new Map<string, string>()
   return (sample: Sample, moduleId?: string, fallback?: string) => {
     const module = sample.modules.find(m => m.id === moduleId)
@@ -86,7 +94,8 @@ function moduleLabels(options: Flags) {
     const key = raw ? raw.toLowerCase() : sample.id + '/' + moduleId
     const alias = aliases.get(key) ?? 'M' + String(aliases.size + 1).padStart(2, '0')
     aliases.set(key, alias)
-    const safe = module && /^[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,126}\.(?:sys|dll|exe|drv|ocx)$/iu.test(raw)
+    const safe = module?.name && hasModuleRecord(sample, module.id, index.lookup)
+      && /^[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,126}\.(?:sys|dll|exe|drv|ocx)$/iu.test(raw)
       && !raw.includes('..')
     return options.names && safe ? alias + ' · ' + raw : alias
   }
@@ -94,6 +103,7 @@ function moduleLabels(options: Flags) {
 type ModuleLabel = ReturnType<typeof moduleLabels>
 
 function nextFor(s: Sample) {
+  if (s.symbolSnapshot) return '按现有授权重新加载符号，再核对现场和判断。'
   if (!s.open) return '先核对转储来源、读取状态和调试组件。'
   if (powerType(s) === 3) {
     const { wait, status } = handoff(s)
@@ -106,6 +116,7 @@ function nextFor(s: Sample) {
   if (s.fault?.value.contextIP === 'mismatch' || s.fault?.value.exceptionRecord === 'mismatch') {
     return '分别核对停止参数、异常记录和上下文后再判断故障位置。'
   }
+  if (canFaultDetails(s) && !s.fault?.value.detailed) return '补查访问目标与保存范围，再追溯对象来源。'
   if (s.fault) return '核对异常上下文、对象来源与生命周期，排查更早的内存破坏。'
   if (s.open.value.code === 0x124) return '结合硬件错误记录和同机事件日志核实错误源。'
   if (s.open.value.code === 0x133) return '区分单次超时与累计耗时，结合处理器调用栈和时序跟踪复核。'
@@ -129,12 +140,16 @@ function candidateBasis(s: Sample, c: Candidate) {
   return '尚需核查该模块与故障的直接联系。'
 }
 
-function sampleView(s: Sample, f: Finding | undefined, options: Flags, moduleLabel: ModuleLabel, refs: RefBuilder) {
+function sampleView(file: CaseFile, s: Sample, f: Finding | undefined, options: Flags, moduleLabel: ModuleLabel, index: Index) {
+  const { refs, lookup } = index
   const code = s.open?.value.code
   const stop = typeof code === 'number' && Number.isInteger(code) && code >= 0 && code <= 0xffffffff
     ? stopCode(code) : '未取得停止码'
   const sub = powerType(s)
   const context = s.fault?.value
+  const target = accessModule(s)
+  const stacks = stackCoverage(file, s, lookup)
+  const limits = retainedScope(file, s, lookup).map(note => ({ ...note, refs: refs(note.ref) }))
   const facts: string[] = []
   const gaps: string[] = []
   if (!s.open) gaps.push('缺少可读的停止参数。')
@@ -157,12 +172,12 @@ function sampleView(s: Sample, f: Finding | undefined, options: Flags, moduleLab
   }
   if (sub === 4) {
     facts.push('电源切换等待 PnP 同步超时。')
-    if (!s.power?.value.threadId || !s.stacks.some(st => st.value.threadId === s.power?.value.threadId)) {
+    if (!s.power?.value.threadId || !s.stacks.some(st => st.value.threadId === s.power?.value.threadId && st.value.frames.length)) {
       gaps.push('缺少可核验的持锁线程栈。')
     }
   }
   if ((sub === 3 || sub === 4) && !s.power?.value.triageVerified) gaps.push('电源诊断结构尚未核实。')
-  const linked = linkedThread(s)
+  const linked = observedThread(s, lookup)
   if (linked) facts.push(linked.role + '为' + threadLabel(linked.state, linked.waitReason) + '。状态本身不能确定等待对象。')
   if (context) {
     const conflict = context.contextIP === 'mismatch' || context.exceptionRecord === 'mismatch'
@@ -171,21 +186,22 @@ function sampleView(s: Sample, f: Finding | undefined, options: Flags, moduleLab
     if (context.mapping !== 'unique') gaps.push('指令地址未能唯一映射。')
     const access = label({ read: '读', write: '写', execute: '执行' }, context.access, '')
     if (access) facts.push('访问类型为' + access + '。')
-    const target = accessModule(s)
-    if (target) facts.push('访问目标在 ' + moduleLabel(s, target.id) + ' 的加载范围内，无法据此推断对象来源。')
-    else if (context.targetClass === 'zero') facts.push('访问目标为零地址。')
-    else if (context.targetClass === 'low') facts.push('访问目标在非零的低 64 KiB 地址范围内。')
-    if (context.targetPage === 'captured') facts.push('调试器可读取目标处一个字节，不代表运行时权限。')
-    if (context.targetPage === 'unavailable') gaps.push('目标字节不可读，不足以判断运行时权限。')
+    if (context.detailed && canFaultDetails(s) && !conflict) {
+      if (target) facts.push('访问目标在 ' + moduleLabel(s, target.id) + ' 的加载范围内，无法据此推断对象来源。')
+      else if (context.targetClass === 'zero') facts.push('访问目标为零地址。')
+      else if (context.targetClass === 'low') facts.push('访问目标在非零的低 64 KiB 地址范围内。')
+      if (context.targetPage === 'captured') facts.push('调试器可读取目标处一个字节，不代表运行时权限。')
+      if (context.targetPage === 'unavailable') gaps.push('目标字节不可读，不足以判断运行时权限。')
+    }
   }
-  if (s.stacks.some(st => st.value.truncated)) gaps.push('至少一条栈未完整展开。')
+  gaps.push(...stacks.gaps)
   if (s.moduleCoverage !== 'complete') gaps.push('模块清单覆盖不全。')
   const candidates = (f?.candidates ?? []).map(c => {
     const m = s.modules.find(x => x.id === c.moduleId)
     return {
       module: moduleLabel(s, c.moduleId, c.name), role: label(roleNames, c.role),
       level: label(strengthNames, c.level), tone: strengthTone(c.level), symbols: symbol(m),
-      version: options.versions ? version(c.version ?? m?.version) : '',
+      version: options.versions ? version(m && hasModuleRecord(s, m.id, lookup) ? c.version ?? m.version : undefined) : '',
       basis: candidateBasis(s, c), refs: refs(...c.refs)
     }
   })
@@ -202,8 +218,9 @@ function sampleView(s: Sample, f: Finding | undefined, options: Flags, moduleLab
     stop, name: label(BUGCHECK_NAMES, stop.toLowerCase(), ''),
     build: options.versions && s.open ? numberText(s.open.value.build) : '',
     level: label(strengthNames, f?.level, '尚无判断'), tone: strengthTone(f?.level),
-    facts: facts.join(''), gaps: gaps.join(''), next: nextFor(s),
-    refs: refs(s.open?.ref, s.fault?.ref, s.power?.ref, s.waits?.ref, ...f?.refs ?? [], ...s.stacks.map(x => x.ref)),
+    facts: facts.join(''), gaps: gaps.join(''), next: nextFor(s), limits,
+    refs: refs(s.open?.ref, s.fault?.ref, s.power?.ref, s.waits?.ref, target && s.moduleRefs[target.id],
+      ...linked?.refs ?? [], ...f?.refs ?? [], ...stacks.refs),
     candidates, symbols, epoch: numberText(s.epoch),
     moduleStats: '已读在用模块 ' + loaded.length + ' 个，其中 PDB 已匹配 '
       + loaded.filter(m => m.symbolState === 'matched').length + ' 个、标识不符 '
@@ -211,7 +228,8 @@ function sampleView(s: Sample, f: Finding | undefined, options: Flags, moduleLab
   }
 }
 
-function pairView(pair: Pair, file: CaseFile, refs: RefBuilder) {
+function pairView(pair: Pair, file: CaseFile, index: Index) {
+  const { refs } = index
   const a = file.samples.find(s => s.id === pair.left)
   const b = file.samples.find(s => s.id === pair.right)
   const name = scope(pair.left) + ' / ' + scope(pair.right)
@@ -230,10 +248,13 @@ function pairView(pair: Pair, file: CaseFile, refs: RefBuilder) {
     if (comparison.target !== 'unknown') observation += '当前层请求的目标状态' + (comparison.target === 'same' ? '一致。' : '不同。')
     if (!comparison.comparable) observation += '交接方向不可直接对照。'
   }
-  if (!observation && a?.open && b?.open && pair.kind !== 'duplicate') {
-    observation = a.open.value.code === b.open.value.code ? '停止码一致。' : '停止码不同。'
-  }
-  const meaning = label({
+  const comparison = !observation && a?.open && b?.open && pair.kind !== 'duplicate'
+    ? powerComparison(a, b, index.lookup) ?? faultComparison(a, b, index.lookup) : undefined
+  if (!observation && a?.open && b?.open && pair.kind !== 'duplicate')
+    observation = comparison?.observation ?? (a.open.value.code === b.open.value.code ? '停止码一致。' : '停止码不同。')
+  const observed = isHandoff ? [a.waits?.ref, b.waits?.ref, a.power?.ref, b.power?.ref]
+    : comparison?.refs ?? (pair.kind === 'duplicate' ? pair.refs : [a?.open?.ref, b?.open?.ref])
+  const meaning = comparison?.next ?? label({
     separate: isHandoff && x?.state && y?.state && x.state !== y.state && x.state !== 'unknown' && y.state !== 'unknown'
       ? '交接差异反驳了两边都停在发送前的解释。分开复现，继续检查共同上游。'
       : '存在不同的现场记录。分开复现，继续检查共同上游。',
@@ -244,20 +265,21 @@ function pairView(pair: Pair, file: CaseFile, refs: RefBuilder) {
   }, pair.kind)
   return {
     name, result: label(pairNames, pair.kind), tone: pairTone(pair.kind),
-    observation, observationRefs: isHandoff ? refs(a.waits?.ref, b.waits?.ref, a.power?.ref, b.power?.ref) : refs(a?.open?.ref, b?.open?.ref),
+    observation, observationRefs: refs(...observed),
     text: observation + meaning, conflicts: pair.conflicts.length, missing: pair.missing.length,
-    refs: refs(...pair.refs)
+    refs: refs(...pair.refs, ...observed)
   }
 }
 
 export function project(file: CaseFile, options: ReportOptions = {}) {
   const expose = flags(options)
-  const moduleLabel = moduleLabels(expose)
-  const { refs, rows } = evidenceIndex(file)
+  const index = evidenceIndex(file)
+  const moduleLabel = moduleLabels(expose, index)
+  const { refs, rows } = index
   const latest = current(file)
-  const samples = file.samples.map(s => sampleView(s, latest?.findings.find(f => f.target === s.id), expose, moduleLabel, refs))
+  const samples = file.samples.map(s => sampleView(file, s, latest?.findings.find(f => f.target === s.id), expose, moduleLabel, index))
   const urgency = (p: Pair) => p.kind === 'separate' ? 0 : p.kind === 'joint' ? 1 : p.kind === 'similar' ? 2 : 3
-  const pairs = [...latest?.pairs ?? []].sort((a, b) => urgency(a) - urgency(b)).map(p => pairView(p, file, refs))
+  const pairs = [...latest?.pairs ?? []].sort((a, b) => urgency(a) - urgency(b)).map(p => pairView(p, file, index))
   const versions = file.judgments.map(j => ({
     version: numberText(j.version),
     findings: j.findings.map(f => scope(f.target) + ' ' + label(strengthNames, f.level)).join(' · '),
@@ -291,7 +313,7 @@ export function project(file: CaseFile, options: ReportOptions = {}) {
     : latest.findings.some(f => f.level === 'linked') ? '已有现场线索，责任归属待查'
     : '现场证据有限，暂缓归属判断'
   return {
-    expose, replay, lab, headline, samples, pairs, versions, turns, experiments, evidence: rows,
+    expose, replay, lab, handoffId: handoffId(file.id), headline, samples, pairs, versions, turns, experiments, evidence: rows,
     version: numberText(latest?.version), incomplete: rows.filter(e => e.tone !== 'ok').length
   }
 }
