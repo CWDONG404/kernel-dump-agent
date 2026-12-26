@@ -4,7 +4,8 @@ import {
   type CaseFile, type Evidence, type Sample, type Scope, type Target
 } from './case'
 import type { NativeLocation, NativeModule, NativePowerLayer } from './native'
-import { handoff } from './handoff'
+import { activeSite, handoff, requestSites } from './handoff'
+import { accessModule, callbackModule, linkedThread, targetLabel, threadLabel } from './operation'
 
 export type GraphLevel = 'fact' | 'link' | 'hypothesis' | 'conflict' | 'missing'
 export type NodeKind = 'bugcheck' | 'exception' | 'thread' | 'frame' | 'module' | 'device' | 'irp'
@@ -178,9 +179,17 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
       }
       if (hex(f.accessAddress) !== undefined) {
         const op = f.access ? ({ read: '读', write: '写', execute: '执行' })[f.access] : '访问'
+        const readable = f.targetPage === 'captured' ? '调试器能读取目标处一个字节，不能推断运行时权限。'
+          : f.targetPage === 'unavailable' ? '调试器无法读取目标字节，不能据此推断运行时权限。' : ''
         const memory = node(a, 'memory', 'memory', 2, mismatch && multi ? 7 : 2, op + '目标地址', address(f.accessAddress),
-          '现场记录中的访问目标。仅凭地址不能推出对象所有者、释放者或损坏时间。', 'fact', [faultRef.id])
+          '现场记录中的访问目标。' + readable + '仅凭地址不能推出对象所有者、释放者或损坏时间。', 'fact', [faultRef.id])
         edge(fault, memory, op + '访问', '故障指令与所访问的地址是两个不同的对象。', mismatch ? 'conflict' : 'link', [faultRef.id])
+        const target = accessModule(s)
+        if (target && modules.has(target.id)) {
+          const to = moduleNode(target, 5)
+          if (to) edge(memory, to, '访问目标落在', '访问目标在该映像的地址范围内。这条边不代表执行位置、模块间调用或责任。',
+            'fact', [faultRef.id, s.moduleRefs[target.id]!])
+        }
       }
     }
     const power = s.power?.value
@@ -208,8 +217,12 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
         linkedAddress = (subtype === 3 ? power.requestThread : power.blockedThread) ?? ''
         linkedRef = ref
         if (subtype === 3) {
-          irp = node(a, 'irp', 'irp', 1, 1, '受阻电源 IRP', address(power.irp),
-            '第 4 个停止参数指向此请求。当前请求栈位置不能单独说明哪一层负责完成。', 'fact', [ref])
+          const activeLayer = activeSite(s)?.layer
+          const target = power.detailed && activeLayer && native(s.moduleRefs[activeLayer.moduleId!]) ? targetLabel(activeLayer) : undefined
+          const targetInfo = target ? '当前层' + (activeLayer?.minor === 3 ? '查询' : '请求设置') + '的目标为 ' + target + '，不代表已经到达。' : ''
+          irp = node(a, 'irp', 'irp', 1, 1, '受阻电源 IRP' + (target ? ' · ' + target : ''), address(power.irp),
+            '第 4 个停止参数指向此请求。' + targetInfo + '当前请求栈位置不能单独说明哪一层负责完成。', 'fact',
+            target ? [ref, s.moduleRefs[activeLayer!.moduleId!]!] : [ref])
           edge(root, irp, '第 4 参数', '请求地址与本样本停止参数一致。', 'fact', [start.id, ref])
           if (s.waits && waitRef && ['manual', 'replay'].includes(waitRef.source)) {
             const manual = waitRef.source === 'manual' || s.waits.value.origin === 'manual'
@@ -225,6 +238,7 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
           }
           const devices = new Map<bigint, string>()
           const active = power.layers.filter(layer => layer.current)
+          const sites = new Set(requestSites(s).map(site => site.layer))
           function layerNode(layer: NativePowerLayer, inRequest: boolean) {
             const primary = inRequest && layer.current && active.length === 1
             const merged = mode === 'focus' && multi && !!watch && primary
@@ -246,6 +260,17 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
             const to = moduleNode(m, primary ? 4 : 10)
             if (!to) return
             const refs = [ref, s.moduleRefs[m.id]!]
+            const callback = inRequest && sites.has(layer) && callbackModule(s, layer)
+            if (callback && modules.has(callback.id)) {
+              const callbackNode = moduleNode(callback, primary ? 5 : 11)
+              if (callbackNode) {
+                const detail = '请求栈第 ' + layer.index + ' 层中的回调指针。不能据此推断回调已经执行、等待原因或完成责任。'
+                const record = node(a, 'completion-' + layer.index, 'evidence', 2, primary ? 5 : 11,
+                  '完成回调指针', address(layer.completionRoutine), detail, 'fact', refs)
+                edge(irp, record, '栈槽记录', detail, 'fact', refs)
+                edge(record, callbackNode, '回调地址落在', detail, 'fact', [...refs, s.moduleRefs[callback.id]!])
+              }
+            }
             if (device) edge(device, to, '驱动对象', '设备关联的驱动对象指向此加载模块。不能据此认定责任。', 'link', refs)
             if (inRequest && (!device || merged)) {
               edge(irp, to, primary ? '当前位置关联' : '请求关联',
@@ -297,11 +322,15 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
       const lock = viaPower && subtype === 4
       const title = isContext ? '异常上下文' : lock ? 'PnP 持锁线程' : viaPower ? '请求关联线程'
         : isCurrent || t?.current ? '当前线程' : viaWait ? '交接记录线程' : '线程 ' + id
-      const detail = isContext ? '从保存的异常上下文展开，与当前线程栈区分。'
+      const linked = viaPower ? linkedThread(s) : undefined
+      const state = viaPower ? linked && linked.refs.every(id => native(id)) && threadLabel(linked.state, linked.waitReason)
+        : row && threadLabel(t?.state, t?.waitReason)
+      const detail = (isContext ? '从保存的异常上下文展开，与当前线程栈区分。'
         : lock ? '停止参数指向持有 PnP 锁的线程，需核对它等待的对象。'
         : viaPower ? '请求引用的线程，不能据此认定它持锁或造成阻塞。'
         : viaWait ? '交接记录指向此线程。仍需核对同一请求的后续操作。'
-        : isCurrent ? '转储中当前线程的现场。' : '本机调试器记录的线程。与故障对象的关系待核对。'
+        : isCurrent ? '转储中当前线程的现场。' : '本机调试器记录的线程。与故障对象的关系待核对。') +
+        (state ? '采样时为' + state + '。状态本身不能确定等待对象或持续时间。' : '')
       const primary = lock || !irp && !bound && (isContext || isCurrent && !fault)
       const rank = primary ? (isContext && fault ? 2 : 1) : viaPower || viaWait ? 6 : 9
       const location = t && row ? t.address : viaPower ? linkedAddress : undefined
@@ -457,13 +486,17 @@ export function buildGraph(file: CaseFile, scope: Scope, mode: 'focus' | 'detail
     incoming.set(e.to, list)
   }
   const order = [...nodes.values()].sort((a, b) => ranks.get(a.id)! - ranks.get(b.id)!)
-  for (const n of order) {
-    if (chosen.size >= limit || mode === 'focus' && ranks.get(n.id)! > (multi ? 5 : 10)) break
-    if (chosen.has(n.id)) continue
-    const parents = incoming.get(n.id) ?? []
-    if (parents.length && (n.target === 'all' ? parents.every(p => chosen.has(p)) : parents.some(p => chosen.has(p)))) {
-      chosen.add(n.id)
-    }
+  // 同一模块可能先由回调、后由设备引用。每加入一个父节点都从高优先级重新寻找可连通节点，
+  // 避免同优先级的子节点因建图顺序先于父节点而永久遗失。最多选择 48 个节点。
+  const eligible = mode === 'focus' ? order.filter(n => ranks.get(n.id)! <= (multi ? 5 : 10)) : order
+  while (chosen.size < limit) {
+    const next = eligible.find(n => {
+      if (chosen.has(n.id)) return false
+      const parents = incoming.get(n.id) ?? []
+      return parents.length && (n.target === 'all' ? parents.every(p => chosen.has(p)) : parents.some(p => chosen.has(p)))
+    })
+    if (!next) break
+    chosen.add(next.id)
   }
   const kept = order.filter(n => chosen.has(n.id))
   const omitted = clipped + nodes.size - kept.length

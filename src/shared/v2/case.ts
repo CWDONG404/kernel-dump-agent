@@ -145,7 +145,7 @@ export interface Hypothesis {
   next:string
 }
 export type Strategy = 'D3'|'B+'
-export type InvestigationAction = 'threads'|'stack'|'fault'|'power'|'module'|'exception'|'lookup'|'wait'
+export type InvestigationAction = 'threads'|'stack'|'fault'|'power'|'powerDetails'|'faultDetails'|'module'|'exception'|'lookup'|'wait'
 export interface Action {
   sample:Target
   op:InvestigationAction
@@ -296,6 +296,7 @@ export const symbolNames:Record<NativeModule['symbolState'],string> = {
 }
 export const actionNames:Record<InvestigationAction,string> = {
   threads:'枚举线程',stack:'读取线程栈',fault:'核验异常现场',power:'追查电源请求',
+  powerDetails:'核对电源操作与线程状态',faultDetails:'核对访问目标与保存范围',
   module:'核对模块',exception:'展开异常上下文',lookup:'查询符号',wait:'查找队列与交接记录'
 }
 export const current = (file:CaseFile) => file.judgments.at(-1)

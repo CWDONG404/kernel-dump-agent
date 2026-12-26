@@ -6,7 +6,8 @@ import { hashFile, localDirectory, verifyStamp } from './files'
 import { Journal, requireSample } from './journal'
 import { contextFamily, faultFamily, revise, subtype } from './judgment'
 import { exerciseOpen, exerciseRead, exerciseWait } from './replay'
-import { bindHandoff } from '../../shared/v2/handoff'
+import { bindHandoff, requestSites } from '../../shared/v2/handoff'
+import { canFaultDetails, canPowerDetails, mappedModule, targetLabel, threadLabel } from '../../shared/v2/operation'
 
 export type Progress = (state:Omit<Activity,'at'>,save?:boolean)=>void
 const moduleId=z.string().regex(/^m\d{1,6}$/)
@@ -19,7 +20,7 @@ export const actionShape=z.discriminatedUnion('op',[
   z.strictObject({sample,op:z.literal('stack'),threadId:threadId.optional()}),
   z.strictObject({sample,op:z.literal('module'),moduleId}),
   z.strictObject({sample,op:z.literal('lookup'),kind:z.enum(['field','symbol','type','export']),moduleId,name,field:member.optional()}),
-  z.strictObject({sample,op:z.enum(['power','fault','exception','wait'])})
+  z.strictObject({sample,op:z.enum(['power','fault','powerDetails','faultDetails','exception','wait'])})
 ])
 export function actionKey(a:Action){
   return [a.op,a.moduleId,a.threadId,a.kind,a.name,a.field,a.offset??0].join('|')
@@ -30,6 +31,8 @@ export function allowed(s:Sample,action:Action,replay:boolean) {
   const code=s.open.value.code
   if(a.op==='power'&&![3,4].includes(subtype(s)??0))throw new Error('此电源分支与停止参数不符')
   if(a.op==='fault'&&!faultFamily(code))throw new Error('没有适用于此停止码的直接故障地址')
+  if(a.op==='powerDetails'&&(replay||!canPowerDetails(s)))throw new Error('需要已匹配内核符号及可核验的 0x9F 请求或持锁线程')
+  if(a.op==='faultDetails'&&(replay||!canFaultDetails(s)))throw new Error('需要可核验的 0x7E 访问违规记录，且保存的上下文未发生冲突')
   if(a.op==='exception'&&!contextFamily(code))throw new Error('此现场不支持按保存的异常上下文展开')
   if(a.op==='wait'&&(!replay||!s.power?.value.irp))throw new Error('此操作仅适用于附带队列记录的合成练习')
   if(a.op==='stack'&&a.threadId&&a.threadId!=='current'&&a.threadId!==s.power?.value.threadId&&!s.threads?.value.threads.some(t=>t.id===a.threadId))throw new Error('只允许使用本样本已核实的线程编号')
@@ -47,6 +50,8 @@ function toQuery(a:ReturnType<typeof allowed>):Query {
     case 'exception':return {op:'stack',threadId:'exception',limit:'64'}
     case 'power':return {op:'power'}
     case 'fault':return {op:'fault'}
+    case 'powerDetails':return {op:'power',detail:'operation'}
+    case 'faultDetails':return {op:'fault',detail:'operation'}
     case 'wait':throw new Error('没有与此回放对应的原生命令')
   }
 }
@@ -61,9 +66,19 @@ function outline<R extends NativeOp>(reply:NativeResult<R>) {
   switch(reply.op){
     case 'open':{const o=d as NativeData['open'];return [stopCode(o.code),o.dumpClass,'Build '+o.build,'已加载 '+o.loaded+' 个模块'].join(' · ')}
     case 'modules':{const o=d as NativeData['modules'];return o.modules.length===1?o.modules[0]!.name+' · '+symbolNames[o.modules[0]!.symbolState]:'本页 '+o.modules.length+' 个模块 · 总计 '+o.total+(o.missing.length?' · '+o.missing.length+' 个无法读取':'')}
-    case 'power':{const o=d as NativeData['power'];return o.subtype===3?
-      'IRP '+displayAddress(o.irp)+' · '+o.layers.length+' 个请求栈位置 · '+o.devices.length+' 个设备':'持锁线程 '+displayAddress(o.blockedThread)}
-    case 'fault':{const o=d as NativeData['fault'];return displayAddress(o.ip)+' · '+(o.mapping==='unique'&&o.module?o.module:'未唯一映射')+(o.contextIP==='mismatch'||o.exceptionRecord==='mismatch'?' · 现场冲突':'')}
+    case 'power':{
+      const o=d as NativeData['power'],layer=o.layers.find(l=>l.current)
+      const label=layer&&targetLabel(layer),state=threadLabel(o.threadState,o.threadWaitReason)
+      return [o.subtype===3?'IRP '+displayAddress(o.irp)+' · '+o.layers.length+' 个请求栈位置 · '+o.devices.length+' 个设备':'持锁线程 '+displayAddress(o.blockedThread),
+        label&&'请求目标 '+label,layer?.completionModuleId&&'完成回调映射 '+layer.completionModuleId,state].filter(Boolean).join(' · ')
+    }
+    case 'fault':{
+      const o=d as NativeData['fault']
+      return displayAddress(o.ip)+' · '+(o.mapping==='unique'&&o.module?o.module:'未唯一映射')+
+        (o.contextIP==='mismatch'||o.exceptionRecord==='mismatch'?' · 现场冲突':'')+
+        (o.detailed?' · 访问目标 '+displayAddress(o.accessAddress)+' · '+(o.targetModuleId??'没有唯一模块映射')+
+          (o.targetPage==='captured'?' · 目标处一字节可读':o.targetPage==='unavailable'?' · 目标字节不可读':' · 未读目标字节'):'')
+    }
     case 'stack':{const o=d as NativeData['stack'];return o.threadId+' · '+o.frames.length+' 帧'+(o.truncated?' · 栈已截断':'')}
     case 'threads':{const o=d as NativeData['threads'];return (o.scope==='current_only'?'仅当前线程':o.scope==='unavailable'?'线程列表不可用':'本页 '+o.threads.length+' 条线程记录')+(o.nextOffset!==null?' · 存在后续页':'')}
     case 'lookup':{const o=d as NativeData['lookup'];return o.name+(o.field?'.'+o.field:'')+(o.address?' · '+displayAddress(o.address):'')+(o.offset!==undefined?' · 偏移 '+o.offset:'')+(o.size!==undefined?' · 长度 '+o.size:'')}
@@ -135,6 +150,53 @@ function addressKey(address?:string) {
 function powerAddress(p?:NativeData['power']) {
   return addressKey(p?.subtype===4?p.blockedThread:p?.requestThread)
 }
+function checkSchedule(p:NativeData['power'],rows:NativeThreads['threads']) {
+  const row=rows.find(t=>addressKey(t.address)===powerAddress(p))
+  if(!row||!p.detailed||p.threadState===undefined||row.state===undefined)return
+  if(p.threadState!==row.state||row.state===5&&p.threadWaitReason!==undefined&&
+    row.waitReason!==undefined&&p.threadWaitReason!==row.waitReason)
+    throw new ThreadBindingError('同一线程对象的调度状态或等待原因与既有记录冲突，未采纳')
+}
+
+function checkPowerDetails(s:Sample,value:NativeData['power']) {
+  const prior=s.power?.value
+  if(!value.detailed||!canPowerDetails(s,value)||!prior||
+    value.subtype===3&&prior.requestThread&&addressKey(value.requestThread)!==addressKey(prior.requestThread)||
+    value.threadState!==undefined&&!value.threadId||value.threadWaitReason!==undefined&&value.threadState!==5)
+    throw new ThreadBindingError('追加电源操作与已核验的请求或线程不一致，未采纳')
+  checkSchedule(value,s.threads?.value.threads??[])
+  if(value.subtype!==3)return
+  const fresh=requestSites({...s,power:{ref:s.power!.ref,value}})
+  for(const {layer} of requestSites(s)) {
+    const match=fresh.find(site=>site.layer.index===layer.index)?.layer
+    if(!match||match.moduleId!==layer.moduleId||match.current!==layer.current||match.minor!==layer.minor||
+      addressKey(match.device)!==addressKey(layer.device))
+      throw new ModuleBindingError('追加的电源操作无法复核原请求槽、设备或模块身份，未采纳')
+  }
+  for(const row of value.layers) {
+    if(row.targetState!==undefined&&!targetLabel(row)||
+      (row.completionMapping==='unique')!==!!row.completionModuleId||
+      row.completionMapping==='unique'&&s.moduleCoverage==='complete'&&
+        !mappedModule(s,row.completionRoutine,row.completionMapping,row.completionModuleId)||
+      row.completionMapping!==undefined&&!addressKey(row.completionRoutine))
+      throw new ModuleBindingError('电源目标或回调指针与其映射结果不一致，未采纳')
+  }
+}
+function checkFaultDetails(s:Sample,value:NativeData['fault']) {
+  const prior=s.fault?.value
+  if(!value.detailed||!value.targetClass||!value.targetPage||!value.targetMapping||!canFaultDetails(s,value)||
+    !prior||value.access!==prior.access||BigInt(value.accessAddress!)!==BigInt(prior.accessAddress!))
+    throw new ModuleBindingError('追加目标与原异常记录或访问类型不一致，未采纳')
+  const address=BigInt(value.accessAddress!)
+  const expected=!address?'zero':address<0x10000n?'low':
+    address>=0xffff800000000000n&&address!==0xffffffffffffffffn?'kernel':'other'
+  if(expected!==value.targetClass||(expected==='kernel')===(value.targetPage==='not_checked')||
+    (value.targetMapping==='unique')!==!!value.targetModuleId||
+    value.targetMapping==='unique'&&s.moduleCoverage==='complete'&&
+      !mappedModule(s,value.accessAddress,value.targetMapping,value.targetModuleId)||
+    value.targetMapping==='missing'&&s.modules.some(m=>m.loaded&&address>=BigInt(m.base)&&address<BigInt(m.end)))
+    throw new ModuleBindingError('访问目标与地址类别、映射或字节检查结果不一致，未采纳')
+}
 
 // 保留原件、原始证据和历史判断。仅撤销旧实例签发的临时线程编号以及依赖这些编号的分页、栈和动作。
 function detachThreads(s:Sample) {
@@ -145,6 +207,7 @@ function detachThreads(s:Sample) {
     const {threadId:_,...value}=s.power.value
     s.power={ref:s.power.ref,value}
     delete s.actions[actionKey({sample:s.id,op:'power'})]
+    delete s.actions[actionKey({sample:s.id,op:'powerDetails'})]
   }
   if(s.waits?.value.thread) {
     const {thread:_,...value}=s.waits.value
@@ -189,6 +252,7 @@ function putThreads(s:Sample,o:NativeThreads,item:Evidence,query?:Query) {
   const p=s.power?.value
   const address=powerAddress(p)
   const rebound=address?identities.get(address):undefined
+  if(p)checkSchedule(p,rows)
   if(p?.threadId&&(rebound&&rebound!==p.threadId||threads.some(t=>t.id===p.threadId&&addressKey(t.address)!==address))) {
     throw new ThreadBindingError('线程编号与请求引用的对象地址冲突，拒绝合并本页')
   }
@@ -215,6 +279,7 @@ function assign(s:Sample,d:NativeResult,item:Evidence,command?:Query) {
     }
     case 'power':{
       const value={...d.data as NativeData['power']}
+      if(command?.op==='power'&&command.detail==='operation')checkPowerDetails(s,value)
       if(value.threadId) {
         const address=powerAddress(value)
         const id=qualify(s,value.threadId)
@@ -228,7 +293,12 @@ function assign(s:Sample,d:NativeResult,item:Evidence,command?:Query) {
       s.power={ref,value}
       break
     }
-    case 'fault':s.fault={ref,value:d.data as NativeData['fault']};break
+    case 'fault':{
+      const value=d.data as NativeData['fault']
+      if(command?.op==='fault'&&command.detail==='operation')checkFaultDetails(s,value)
+      s.fault={ref,value}
+      break
+    }
     case 'stack':{
       const value={...d.data as NativeData['stack']}
       const expected=command?.op==='stack'?command.threadId??'current':undefined
@@ -409,7 +479,20 @@ export class Collector {
       s.waits={value,ref:entry.id}
     }else {
       const command=toQuery(a)
-      const {item}=await this.read(s,command,a.op,title,signal,purpose,prior?.id)
+      // 基础动作的强制复查沿用已经核验的细项，避免用信息更少的快照覆盖现有证据。
+      if(command.op==='power'&&s.power?.value.detailed&&canPowerDetails(s)||
+        command.op==='fault'&&s.fault?.value.detailed&&canFaultDetails(s))command.detail='operation'
+      const previous=command.op==='power'?s.power?.ref:command.op==='fault'?s.fault?.ref:undefined
+      const {item}=await this.read(s,command,a.op,title,signal,purpose,previous??prior?.id)
+      if(command.op==='power'||command.op==='fault') {
+        if(item.coverage==='failed'||item.coverage==='cancelled')delete item.replaces
+        else {
+          s.actions[actionKey({sample:s.id,op:command.op})]=item.id
+          const detailKey=actionKey({sample:s.id,op:command.op==='power'?'powerDetails':'faultDetails'})
+          if(command.detail)s.actions[detailKey]=item.id
+          else delete s.actions[detailKey]
+        }
+      }
       entry=item
     }
     // 跨实例拒绝的动作不占用新实例的去重键。失败页可沿已验证的边界再次读取。
@@ -519,6 +602,7 @@ export class Collector {
     const old=new Map(s.modules.map(m=>[m.id,m]))
     const lookup=s.lookups
     const previousThread=s.threads
+    const powerDetails=s.power?.value.detailed,faultDetails=s.fault?.value.detailed
     const previousWaits=s.waits
     const refs=s.moduleRefs
     const changes:string[]=[]
@@ -548,10 +632,12 @@ export class Collector {
       }
       const recheck=(action:Action)=>this.run(action,'符号环境变化后复核现场',signal,true)
       if([3,4].includes(subtype(s)??0))await recheck({sample:s.id,op:'power'})
+      if(powerDetails&&canPowerDetails(s))await recheck({sample:s.id,op:'powerDetails'})
       await recheck({sample:s.id,op:'stack'})
       if(contextFamily(earlier))await recheck({sample:s.id,op:'exception'})
       if(s.power?.value.threadId)await recheck({sample:s.id,op:'stack',threadId:s.power.value.threadId})
       if(faultFamily(earlier))await recheck({sample:s.id,op:'fault'})
+      if(faultDetails&&canFaultDetails(s))await recheck({sample:s.id,op:'faultDetails'})
       if(previousThread)await recheck({sample:s.id,op:'threads'})
       const keys=new Set<string>()
       for(const entry of lookup.slice(-16).reverse()){

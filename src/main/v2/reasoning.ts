@@ -3,8 +3,9 @@ import {
   type Action,type CaseFile,type Finding,type Hypothesis,type Sample,type Scope,type Turn
 } from '../../shared/v2/case'
 import { actionKey } from './collector'
-import { compareHandoff, handoff } from '../../shared/v2/handoff'
-import { exceptionFamily,folded,isSystemPath,resolveModule,subtype } from './judgment'
+import { activeSite, compareHandoff, compareTargets, handoff } from '../../shared/v2/handoff'
+import { accessModule, canFaultDetails, canPowerDetails, linkedThread, threadLabel } from '../../shared/v2/operation'
+import { compareFaultSites,exceptionFamily,folded,isSystemPath,otherThreadHit,resolveModule,subtype } from './judgment'
 
 export type Goal='compare'|'disprove'|'deeper'|'threads'|'symbols'|'release'|'handoff'|'explain'|'choose'|'participants'|'other'
 export const goals:Record<Goal,string>={
@@ -22,7 +23,7 @@ export function intent(text:string):Goal {
     [/合并|共同|同一|相同|重复|相似|对比|比较|差异|关联|异同|几次|两次|合查|分查|compare|same|different|duplicate/i,'compare'],
     [/交接|复现|还缺|提交|缺陷单|研发|下一轮|复测方案|工单|报告|handoff/i,'handoff'],
     [/其他驱动|别的驱动|还有谁|哪些模块|上下游|哪些驱动|参与|other driver/i,'participants'],
-    [/继续|补查|深挖|深入|调查|再查|检查|队列|交接记录|investigate|dig|deeper|follow.up/i,'deeper'],
+    [/继续|补查|深挖|深入|调查|再查|检查|队列|交接记录|电源目标|目标状态|完成回调|访问目标|目标地址|investigate|dig|deeper|follow.up|power state|completion routine|access target/i,'deeper'],
     [/为什么|怎么|哪|嫌疑|分析|原因|结论|依据|解释|什么|why|what|explain/i,'explain']
   ]
   return patterns.find(([pat])=>pat.test(text))?.[1]??'other'
@@ -46,7 +47,7 @@ export function prioritize(file:CaseFile,scope:Scope,goal:Goal) {
   return selected.sort((a,b)=>value(b)-value(a))
 }
 
-export interface Option {action:Action; purpose:string; group:'交接'|'线程'|'路径'|'类型'|'版本'}
+export interface Option {action:Action; purpose:string; group:'交接'|'操作'|'线程'|'路径'|'类型'|'版本'}
 export function options(file:CaseFile,scope:Scope,query:string):Option[]{
   const list:Option[]=[]
   const goal=intent(query)
@@ -61,6 +62,10 @@ export function options(file:CaseFile,scope:Scope,query:string):Option[]{
       const peer=inScope(file,scope).find(t=>t!==s&&t.waits&&t.waits.value.state!=='unknown')
       add('交接',{op:'wait'},peer?'用本机请求验证 '+peer.id+' 的交接解释在此处是否成立':'区分请求尚未发送与已向下交接，先查覆盖充分的快照')
     }
+    if(!file.replay&&canPowerDetails(s)&&!s.power?.value.detailed)
+      add('操作',{op:'powerDetails'},subtype(s)===3?'区分当前层请求的目标状态，核对完成回调及关联线程':'核对 PnP 持锁线程当时的调度状态与等待原因码')
+    if(!file.replay&&canFaultDetails(s)&&!s.fault?.value.detailed)
+      add('操作',{op:'faultDetails'},'核对访问目标的地址类别、映像范围与转储可读性，和故障指令分别记录')
     if(!s.threads)add('线程',{op:'threads'},'检查是否保留可补查的请求相关线程')
     else if(s.threads.value.nextOffset!==null)add('线程',{op:'threads',offset:s.threads.value.nextOffset},'读取尚未覆盖的线程，避免把第一页当作完整清单')
     // 先排除已覆盖或已失败的动作，再截取候选窗口。否则前 12 个缺页线程会永久遮住后续线程。
@@ -77,7 +82,7 @@ export function options(file:CaseFile,scope:Scope,query:string):Option[]{
         subtype(s)===4?[['_ETHREAD','Tcb'],['_KTHREAD','WaitReason']]:exceptionFamily(s.open.value.code)?[['_EXCEPTION_RECORD','ExceptionAddress'],['_CONTEXT','Rip']]:[['_KTHREAD','WaitReason']]
       for(const [name,field] of checks)add('类型',{op:'lookup',moduleId:nt.id,kind:'field',name,field},'实测 '+name+'.'+field+' 是否可解析，区分类型缺失与对象页缺失')
     }
-    const ids=unique([s.fault?.value.moduleId,...(s.power?.value.layers.map(l=>l.moduleId)??[]),...s.stacks.flatMap(st=>st.value.frames.map(f=>f.moduleId)),nt?.id])
+    const ids=unique([s.fault?.value.moduleId,accessModule(s)?.id,...(s.power?.value.layers.flatMap(l=>[l.moduleId,l.completionModuleId])??[]),...s.stacks.flatMap(st=>st.value.frames.map(f=>f.moduleId)),nt?.id])
     const modules=s.modules.filter(m=>m.loaded&&(ids.includes(m.id)||query.toLowerCase().includes(m.name.toLowerCase()))&&
       !s.actions[actionKey({sample,op:'module',moduleId:m.id})])
     for(const m of modules.sort((a,b)=>Number(isSystemPath(a.name))-Number(isSystemPath(b.name))).slice(0,8)) {
@@ -106,6 +111,11 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
     return first('类型')??first('版本')
   }
   if(goal==='threads'||goal==='participants'){
+    if(goal==='participants'&&first('操作'))return first('操作')
+    if(goal==='threads'){
+      const holder=candidates.find(o=>o.group==='操作'&&selected.some(s=>s.id===o.action.sample&&subtype(s)===4&&!linkedThread(s)))
+      if(holder)return holder
+    }
     // 先给每个样本枚举机会，再读取等待线程。翻页也消耗预算。
     return candidates.find(o=>o.group==='线程'&&!o.action.offset)??first('路径')??first('线程')??(goal==='participants'?first('版本'):undefined)
   }
@@ -114,10 +124,16 @@ export function nextLocal(file:CaseFile,turn:Turn):Option|undefined {
   if(file.replay&&goal==='disprove'&&selected.every(s=>s.waits)){
     if(turn.steps.some(st=>st.action?.op==='wait'))return
   }
-  const need=selected.some(s=>s.open&&!s.waits)
-  if(!need&&goal==='compare')return
   if(goal==='compare'&&selected.length<2)return
   if(goal==='compare'&&selected.length>1&&selected.every(s=>s.file.sha256&&s.file.sha256===selected[0]!.file.sha256))return
+  if(first('操作'))return first('操作')
+  if(goal==='compare'&&selected.length===2) {
+    const [left,right]=selected as [Sample,Sample]
+    const fault=compareFaultSites(left,right)
+    if(compareTargets(left,right)==='different'||fault?.targetClassAligned===false||fault?.targetNameAligned===false)return
+  }
+  const need=selected.some(s=>s.open&&!s.waits)
+  if(!need&&goal==='compare')return
   return candidates.find(o=>o.group==='线程'&&!o.action.offset)??first('路径')??first('线程')??
     candidates.find(o=>o.group==='类型'&&!turn.steps.some(st=>st.action?.op==='lookup'&&st.sample===o.action.sample))??
     candidates.find(o=>o.group==='版本'&&!turn.steps.some(st=>st.action?.op==='module'&&st.sample===o.action.sample))
@@ -138,6 +154,25 @@ export function hypotheses(file:CaseFile,scope:Scope):Hypothesis[] {
         prediction:'两台机器都应在同一阶段保留未交接的请求和未满足的依赖。',
         verdict:!aligned?'blocked':negative.length?'challenged':pair.kind==='joint'?'supported':'open',
         support:positive,against:negative,next:pair.next})
+      if(!file.replay&&(canPowerDetails(a)||canPowerDetails(b)||a.power?.value.detailed||b.power?.value.detailed)){
+        const evidence=unique([a.open?.ref,b.open?.ref,a.power?.ref,b.power?.ref,
+          a.moduleRefs[activeSite(a)?.module.id??''],b.moduleRefs[activeSite(b)?.module.id??'']])
+        result.push({id:'D'+a.id+b.id,title:a.id+' 与 '+b.id+' 的当前请求目标状态一致',
+          prediction:'各自当前层的电源状态类别和目标编号都应相同。相同也不代表交接时序一致。',
+          verdict:comparison.target==='same'?'supported':comparison.target==='different'?'challenged':'blocked',
+          support:comparison.target==='same'?evidence:[],against:comparison.target==='different'?evidence:[],next:pair.next})
+      }
+    } else if(subtype(a)===4&&subtype(b)===4){
+      const x=linkedThread(a),y=linkedThread(b)
+      const both=x?.state===5&&y?.state===5
+      const known=both&&x.waitReason!==undefined&&y.waitReason!==undefined
+      const same=known&&x.waitReason===y.waitReason
+      const different=x?.state===2||y?.state===2||known&&!same
+      const refs=unique([a.open?.ref,b.open?.ref,...x?.refs??[],...y?.refs??[]])
+      result.push({id:'P'+a.id+b.id,title:a.id+' 与 '+b.id+' 的 PnP 持锁线程均处于相同原因码的等待态',
+        prediction:'两份现场应分别记录等待态和相同的原因码。这仍然不能证明等待对象相同。',
+        verdict:same?'supported':different?'challenged':'blocked',support:same?refs:[],against:different?refs:[],
+        next:'分别核对持锁线程的实际等待对象和阻塞时序。'})
     } else {
       result.push({id:'P'+a.id+b.id,title:a.id+' 与 '+b.id+' 的故障位置可以对齐',
         prediction:'归一化后模块映像、偏移和异常条件应相符。',verdict:pair.kind==='similar'?'supported':'blocked',
@@ -154,12 +189,31 @@ export function hypotheses(file:CaseFile,scope:Scope):Hypothesis[] {
         support:f.level==='direct'?f.refs:[],against:f.level==='conflict'?[s.fault.ref]:[],next:f.next})
       if(f.candidates.length)result.push({id:'V'+s.id,title:s.id+' 的报错点可能使用了更早被破坏的对象',
         prediction:'需要对象来源、生命周期或更早的违规记录才能区分损坏来源。',verdict:'open',support:[],against:[],next:'比较异常现场与调用者的对象来源，补充受控复现。'})
+      if(!file.replay&&canFaultDetails(s)){
+        const target=accessModule(s),location=s.fault.value
+        const refs=unique([s.open.ref,s.fault.ref,target&&s.moduleRefs[target.id]])
+        const outside=location.detailed&&location.targetMapping==='missing'&&s.moduleCoverage==='complete'
+        result.push({id:'A'+s.id,title:s.id+' 的访问目标落在已加载映像范围内',
+          prediction:'用异常记录中的访问地址和完整模块表相交。命中范围不能证明模块拥有该对象。',
+          verdict:target?'supported':outside?'challenged':'blocked',support:target?refs:[],against:outside?refs:[],next:f.next})
+      }
     } else if(subtype(s)===3&&(scope!=='all'||file.samples.length===1)){
       const wait=handoff(s).status==='linked'?s.waits:undefined
       result.push({id:'Q'+s.id,title:s.id+' 的请求尚未转交下层'+(wait?.value.origin==='manual'?'（人工标注，待复核）':''),prediction:'相同请求的队列记录应显示发送条件仍未满足。',
         verdict:wait?.value.state==='queued'?'supported':wait?.value.state==='forwarded'?'challenged':'blocked',
         support:wait?.value.state==='queued'?[wait.ref]:[],against:wait?.value.state==='forwarded'?[wait.ref]:[],next:f.next})
     }
+    if(!file.replay&&subtype(s)===4){
+      const linked=linkedThread(s),refs=unique([s.open.ref,...linked?.refs??[]])
+      result.push({id:'L'+s.id,title:s.id+' 的 PnP 持锁线程在采样时处于等待态',
+        prediction:'第 3 参数对应的线程对象应保留等待态，线程已运行则反驳当前等待，不排除此前等待。',
+        verdict:linked?.state===5?'supported':linked?.state===2?'challenged':'blocked',
+        support:linked?.state===5?refs:[],against:linked?.state===2?refs:[],next:f.next})
+    }
+    const hit=otherThreadHit(s)
+    if(hit)result.push({id:'T'+s.id,title:s.id+' 的另一线程也保留现场模块的栈帧',
+      prediction:'已枚举的另一线程应有独立栈记录，且帧地址唯一落在相同映像。',verdict:'supported',
+      support:hit.refs,against:[],next:'复核是否访问同一对象。仅在同一模块内不能证明发生并发冲突。'})
   }
   return result
 }
@@ -167,7 +221,10 @@ export function hypotheses(file:CaseFile,scope:Scope):Hypothesis[] {
 
 function threadSummary(s:Sample,refs:string[]) {
   const item=s.threads
-  if(!item)return s.id+' · 尚未取得线程清单。'
+  const linked=linkedThread(s)
+  if(linked)refs.push(...linked.refs)
+  const state=linked?linked.role+'为'+threadLabel(linked.state,linked.waitReason)+'。':''
+  if(!item)return s.id+' · '+state+'尚未取得线程清单。'
   const t=item.value
   refs.push(item.ref,...Object.values(s.threadRefs??{}))
   const rows=s.stacks.filter(st=>!['current','exception'].includes(st.value.threadId))
@@ -177,7 +234,7 @@ function threadSummary(s:Sample,refs:string[]) {
     return st.value.threadId+' '+(modules.length?'栈中出现 '+modules.join('、'):'没有可识别的额外模块')+(st.value.truncated||st.value.frames.length<2?'（栈未完整展开）':'')
   })
   const coverage=t.scope==='current_only'?'只覆盖当前线程':t.scope==='known_only'?'只覆盖已知线程':t.scope==='unavailable'?'列表不可用':'已枚举 '+t.threads.length+' 条'+(t.nextOffset!==null?'，尚有后续页':'')
-  return s.id+' · '+coverage+(paths.length?'。'+paths.slice(-4).join('，'):'。未取得其他线程栈，无法排除并发路径。')
+  return s.id+' · '+state+coverage+(paths.length?'。'+paths.slice(-4).join('，'):'。未取得其他线程栈，无法排除并发路径。')
 }
 function victimAnswer(s:Sample,f:Finding,turn:Turn,refs:string[]) {
   const query=turn.goal.toLowerCase()

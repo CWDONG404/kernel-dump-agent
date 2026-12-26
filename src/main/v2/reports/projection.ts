@@ -4,7 +4,8 @@ import {
   type Candidate, type CaseFile, type Evidence, type Finding, type Pair, type Sample, type Scope
 } from '../../../shared/v2/case'
 import type { NativeModule } from '../../../shared/v2/native'
-import { compareHandoff, handoff } from '../../../shared/v2/handoff'
+import { activeSite, compareHandoff, handoff } from '../../../shared/v2/handoff'
+import { accessModule, callbackModule, linkedThread, targetLabel, threadLabel } from '../../../shared/v2/operation'
 
 export interface ReportOptions {
   names?: boolean
@@ -33,6 +34,7 @@ const operationNames = {
   open: '读取停止参数', hash: '文件一致性核验', modules: '枚举模块', module: '读取模块',
   fault: '故障指令核验', exception: '异常上下文', threads: '枚举线程', stack: '线程栈',
   power: '电源请求', wait: '请求交接', reload: '重载符号', lookup: '符号查询',
+  powerDetails: '电源操作与关联线程', faultDetails: '访问目标与保存范围',
   manual: '人工补充', experiment: '对照复测', model: '模型请求'
 }
 
@@ -42,8 +44,8 @@ function evidenceIndex(file: CaseFile) {
   for (const e of file.evidence) counts.set(e.id, (counts.get(e.id) ?? 0) + 1)
   for (const s of file.samples) {
     if (s.open) kinds.set(s.open.ref, '读取停止参数')
-    if (s.fault) kinds.set(s.fault.ref, '故障指令核验')
-    if (s.power) kinds.set(s.power.ref, '电源请求')
+    if (s.fault) kinds.set(s.fault.ref, s.fault.value.detailed ? operationNames.faultDetails : '故障指令核验')
+    if (s.power) kinds.set(s.power.ref, s.power.value.detailed ? operationNames.powerDetails : '电源请求')
     if (s.waits) kinds.set(s.waits.ref, '请求交接')
     if (s.threads) kinds.set(s.threads.ref, '枚举线程')
     for (const stack of s.stacks) kinds.set(stack.ref, '线程栈')
@@ -118,6 +120,8 @@ function candidateBasis(s: Sample, c: Candidate) {
   }
   const layer = id && s.power?.value.layers.find(x => x.moduleId === id)
   if (layer) return layer.current ? '当前 IRP 栈位置与之相关，尚需核对谁负责完成。' : '出现在请求路径，未证明其造成阻塞。'
+  const active = activeSite(s)
+  if (id && active && callbackModule(s, active.layer)?.id === id) return '当前请求槽保存的完成回调指针指向该模块，尚不能确认有无执行。'
   if (id && s.stacks.some(st => st.value.frames.some(f => f.moduleId === id && f.mapping === 'unique'))) {
     return '栈帧可定位，需确认与故障对象的直接联系。'
   }
@@ -137,9 +141,14 @@ function sampleView(s: Sample, f: Finding | undefined, options: Flags, moduleLab
   if (sub === 3) {
     facts.push('电源请求超时。')
     const { wait, status, binding } = handoff(s)
-    const currentLayer = s.power?.value.layers.find(layer => layer.current && layer.moduleId)
-    if (currentLayer) facts.push('当前请求栈层关联 ' + moduleLabel(s, currentLayer.moduleId) + '。')
+    const active = activeSite(s)
+    if (active) facts.push('当前请求栈层关联 ' + moduleLabel(s, active.module.id) + '。')
     else gaps.push('未定位当前请求栈层。')
+    if (active && s.power?.value.detailed) {
+      const target = targetLabel(active.layer), callback = callbackModule(s, active.layer)
+      if (target) facts.push('当前层' + (active.layer.minor === 3 ? '查询' : '请求设置') + '的目标为 ' + target + '。')
+      if (callback) facts.push('完成回调指针位于 ' + moduleLabel(s, callback.id) + '，不能据此推断回调已执行。')
+    }
     if (wait && (wait.state === 'queued' || wait.state === 'forwarded')) {
       const origin = wait.origin === 'replay' ? '合成记录' : '人工标注（待复核）'
       const layer = binding ? '（请求层 ' + moduleLabel(s, binding.moduleId) + '）' : ''
@@ -153,6 +162,8 @@ function sampleView(s: Sample, f: Finding | undefined, options: Flags, moduleLab
     }
   }
   if ((sub === 3 || sub === 4) && !s.power?.value.triageVerified) gaps.push('电源诊断结构尚未核实。')
+  const linked = linkedThread(s)
+  if (linked) facts.push(linked.role + '为' + threadLabel(linked.state, linked.waitReason) + '。状态本身不能确定等待对象。')
   if (context) {
     const conflict = context.contextIP === 'mismatch' || context.exceptionRecord === 'mismatch'
     if (conflict) gaps.push('异常记录或保存的指令地址与停止参数冲突。')
@@ -160,6 +171,12 @@ function sampleView(s: Sample, f: Finding | undefined, options: Flags, moduleLab
     if (context.mapping !== 'unique') gaps.push('指令地址未能唯一映射。')
     const access = label({ read: '读', write: '写', execute: '执行' }, context.access, '')
     if (access) facts.push('访问类型为' + access + '。')
+    const target = accessModule(s)
+    if (target) facts.push('访问目标在 ' + moduleLabel(s, target.id) + ' 的加载范围内，无法据此推断对象来源。')
+    else if (context.targetClass === 'zero') facts.push('访问目标为零地址。')
+    else if (context.targetClass === 'low') facts.push('访问目标在非零的低 64 KiB 地址范围内。')
+    if (context.targetPage === 'captured') facts.push('调试器可读取目标处一个字节，不代表运行时权限。')
+    if (context.targetPage === 'unavailable') gaps.push('目标字节不可读，不足以判断运行时权限。')
   }
   if (s.stacks.some(st => st.value.truncated)) gaps.push('至少一条栈未完整展开。')
   if (s.moduleCoverage !== 'complete') gaps.push('模块清单覆盖不全。')
@@ -210,6 +227,7 @@ function pairView(pair: Pair, file: CaseFile, refs: RefBuilder) {
     if (comparison.phase === 'different') observation += '两份记录的操作阶段未对齐。'
     if (comparison.owner === 'different') observation += '两份记录指向不同请求层。'
     if (comparison.operation === 'different') observation += '请求的电源操作不同。'
+    if (comparison.target !== 'unknown') observation += '当前层请求的目标状态' + (comparison.target === 'same' ? '一致。' : '不同。')
     if (!comparison.comparable) observation += '交接方向不可直接对照。'
   }
   if (!observation && a?.open && b?.open && pair.kind !== 'duplicate') {
@@ -226,7 +244,7 @@ function pairView(pair: Pair, file: CaseFile, refs: RefBuilder) {
   }, pair.kind)
   return {
     name, result: label(pairNames, pair.kind), tone: pairTone(pair.kind),
-    observation, observationRefs: isHandoff ? refs(a.waits?.ref, b.waits?.ref) : refs(a?.open?.ref, b?.open?.ref),
+    observation, observationRefs: isHandoff ? refs(a.waits?.ref, b.waits?.ref, a.power?.ref, b.power?.ref) : refs(a?.open?.ref, b?.open?.ref),
     text: observation + meaning, conflicts: pair.conflicts.length, missing: pair.missing.length,
     refs: refs(...pair.refs)
   }

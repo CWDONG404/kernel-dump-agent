@@ -4,7 +4,8 @@ import {
   type Candidate, type CaseFile, type Finding, type Judgment, type Pair, type Sample, type Strength
 } from '../../shared/v2/case'
 import type { NativeModule } from '../../shared/v2/native'
-import { compareHandoff, handoff, requestSites } from '../../shared/v2/handoff'
+import { activeSite, compareHandoff, handoff, requestSites } from '../../shared/v2/handoff'
+import { accessModule, callbackModule, canFaultDetails, linkedThread, mappedModule, targetLabel, threadLabel } from '../../shared/v2/operation'
 
 export const folded=(n:string)=>n.toLowerCase().replace(/\.(sys|exe|dll)$/,'')
 export const moduleKey=(name:string)=>name.toLowerCase().split(/[\\/]/).at(-1)??''
@@ -15,6 +16,44 @@ export const contextFamily=(code:number)=>exceptionFamily(code)||code===0x3b
 export const faultFamily=(code:number)=>exceptionFamily(code)||[0xa,0xd1,0x3b,0x1e,0x50].includes(code)
 export const subtype=(s:Sample)=>s.open?.value.code===0x9f?Number(s.open.value.args[0]):undefined
 export const resolveModule=(s:Sample,id?:string)=>s.modules.find(m=>m.loaded&&m.id===id)
+
+// 仅投影对齐判断。构建标识、偏移和异常码不透传给模型。
+export function compareFaultSites(a:Sample,b:Sample) {
+  const x=a.fault?.value,y=b.fault?.value
+  if(!x||!y||!a.open||!b.open)return
+  const m=mappedModule(a,x.ip,x.mapping,x.moduleId),n=mappedModule(b,y.ip,y.mapping,y.moduleId)
+  if(!m||!n)return
+  const image=!!m.timestamp&&m.timestamp===n.timestamp&&m.size===n.size&&moduleKey(m.name)===moduleKey(n.name)&&
+    (!m.checksum||!n.checksum||m.checksum===n.checksum)&&(!m.pdbKey||!n.pdbKey||m.pdbKey===n.pdbKey)
+  const rva=!!x.rva&&!!y.rva&&BigInt(x.rva)===BigInt(y.rva)&&
+    BigInt(x.ip)-BigInt(m.base)===BigInt(x.rva)&&BigInt(y.ip)-BigInt(n.base)===BigInt(y.rva)
+  const status=contextFamily(a.open.value.code)&&contextFamily(b.open.value.code)?
+    (BigInt(a.open.value.args[0]!)&0xffffffffn)===(BigInt(b.open.value.args[0]!)&0xffffffffn):undefined
+  const targets=[accessModule(a),accessModule(b)] as const
+  return {imageCompatible:image,rvaAligned:rva,statusAligned:status,
+    accessAligned:x.access&&y.access?x.access===y.access:undefined,
+    targetClassAligned:x.detailed&&y.detailed&&x.targetClass&&y.targetClass?x.targetClass===y.targetClass:undefined,
+    targetNameAligned:targets[0]&&targets[1]?moduleKey(targets[0].name)===moduleKey(targets[1].name):undefined}
+}
+
+/** 只保留与已知故障位置或当前 IRP 层确实处于同一加载映像的其他线程帧。 */
+export function otherThreadHit(s:Sample) {
+  const fault=s.fault?.value
+  const site=activeSite(s)
+  const primary=fault&&fault.contextIP!=='mismatch'&&fault.exceptionRecord!=='mismatch'?
+    mappedModule(s,fault.ip,fault.mapping,fault.moduleId):site?.module
+  if(!primary||isSystemPath(primary.name)||!s.threads)return
+  if(!s.power?.value.threadId&&s.threads.value.threads.filter(t=>t.current).length!==1)return
+  for(const stack of s.stacks) {
+    const id=stack.value.threadId
+    if(id===s.power?.value.threadId||id==='current'||id==='exception'||!stack.value.contextRestored)continue
+    const row=s.threads.value.threads.find(t=>t.id===id&&!t.current)
+    if(!row)continue
+    const frame=stack.value.frames.find(f=>f.moduleId===primary.id&&mappedModule(s,f.ip,f.mapping,f.moduleId))
+    if(frame)return {module:primary,row,frame,refs:unique([s.open?.ref,site?s.power?.ref:s.fault?.ref,
+      s.moduleRefs[primary.id],s.threadRefs?.[id]??s.threads.ref,stack.ref])}
+  }
+}
 const problemSummary:Record<number,string> = {
   1:'内核返回路径中的 APC 状态不一致', 10:'在过高的中断级别访问了不可用的内存',
   0x1a:'内存管理器检测到内部不一致', 0x1e:'内核模式异常未被处理',
@@ -67,8 +106,9 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
       location=displayAddress(base.value.args[3])
       summary='第 4 参数指向受阻的电源 IRP。确定请求所在位置后，还需要查清谁在等谁。'
       next='核对当前请求栈位置与设备栈，再寻找交接记录、完成回调和等待线程。'
-      if(!p?.layers.some(l=>l.current&&l.moduleId)) gaps.push('尚未定位请求的当前栈层，不能把设备栈的任一成员当作阻塞方')
-      if(p?.irp&&p.layers.some(l=>l.current&&l.moduleId)) level='linked'
+      const active=activeSite(s)
+      if(!active) gaps.push('尚未定位请求的当前栈层，不能把设备栈的任一成员当作阻塞方')
+      else level='linked'
       if(!w || w.state==='unknown') gaps.push('没有覆盖请求交接时刻的完整记录')
       if(observation.status==='unbound'&&s.waits) {
         refs.push(s.waits.ref)
@@ -89,6 +129,17 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
         }
       }
       const rows=[...(p?.layers??[])].sort((a,b)=>Number(b.current)-Number(a.current))
+      if(active&&p?.detailed){
+        refs.push(s.moduleRefs[active.module.id]!)
+        const target=targetLabel(active.layer)
+        const callback=callbackModule(s,active.layer)
+        if(target)summary+=' 当前层'+(active.layer.minor===3?'查询':'请求设置')+'的目标为 '+target+'。'
+        else if(active.layer.minor===2||active.layer.minor===3)gaps.push('当前层的目标电源状态不可核实')
+        if(callback){
+          summary+=' 完成回调地址落在 '+callback.name+'，没有回调已执行的证据。'
+          refs.push(s.moduleRefs[callback.id]!)
+        }
+      }
       for(const layer of [...rows,...p?.devices??[]]){
         const m=resolveModule(s,layer.moduleId)
         if(!m) continue
@@ -102,6 +153,12 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
           against:bound&&w?.state==='forwarded'?(w.origin==='manual'?'人工标注称请求已交给下层，复核后可反驳请求仍留在本层的解释。':'交接记录反驳了请求留在本层的解释。'):'栈位置不能说明谁应完成请求，调用方也可能正在等待下层。',
           next,refs:unique([s.power?.ref,bound?s.waits?.ref:null])})
       }
+      if(active&&p?.detailed) {
+        const callback=callbackModule(s,active.layer)
+        add(callback,{role:callback&&isSystemPath(callback.name)?'observer':'participant',level:'limited',
+          reason:'当前请求槽记录的完成回调地址指向该模块。',against:'回调指针不能证明已执行、执行时机或完成责任。',
+          next:'核对完成条件、回调执行记录以及上游处理结果。',refs:unique([s.power?.ref])})
+      }
     } else if(sub===4) {
       location=displayAddress(base.value.args[2])
       summary='第 3 参数指向持有 PnP 锁的线程，需检查这条线程的等待对象。'
@@ -109,6 +166,12 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
       if(!p?.threadId||!s.stacks.some(st=>st.value.threadId===p.threadId)) gaps.push('尚未取得可核验的持锁线程栈')
       next='检查持有 PnP 锁的线程，核对阻塞依赖，不按 IRP 超时解释。'
     } else gaps.push('此电源子类型不适用阻塞 IRP 或 PnP 锁规则')
+    const linked=linkedThread(s)
+    if(linked) {
+      summary+=' '+linked.role+'为'+threadLabel(linked.state,linked.waitReason)+'。'
+      refs.push(...linked.refs)
+      if(linked.state===5)gaps.push('等待态本身无法定位等待对象、阻塞方或持续时间')
+    }
     if(!p?.triageVerified&&(sub===3||sub===4)) gaps.push('电源诊断结构未被核实，可能受符号或页面覆盖限制')
   } else if(faultFamily(code)) {
     const f=s.fault?.value
@@ -136,6 +199,18 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
     if(uniqueIP&&m) add(m,{role:contradiction?'possibleVictim':isSystemPath(m.name)?'observer':'site',level,
       reason:contradiction?'参数地址在模块范围内，但保存的现场互相冲突。':'故障指令地址唯一映射到此模块。'+(corroborated?'另有两项现场核验。':''),
       against:'发生异常的代码可能使用了上游传入的坏对象，现场位置不能证明损坏来源。',next,refs:[...refs]})
+    if(f?.detailed&&canFaultDetails(s)){
+      const target=accessModule(s)
+      if(target){
+        summary+=' 被访问地址位于 '+target.name+' 的加载范围，不能据此推断对象来源。'
+        refs.push(s.moduleRefs[target.id]!)
+      }else if(f.targetClass==='zero'||f.targetClass==='low') {
+        summary+=f.targetClass==='zero'?' 访问目标为零地址。':' 访问目标位于非零的低 64 KiB 地址范围。'
+        next='核对故障指令的寻址方式和基址寄存器，区分空指针、偏移错误与先前损坏。'
+      }else if(f.targetMapping==='missing'&&s.moduleCoverage==='complete')summary+=' 访问目标不在已加载模块范围内，尚未确认对象来源。'
+      if(f.targetPage==='unavailable')gaps.push('转储内目标字节不可读，不能据此推断故障时的页权限')
+      if(f.targetPage==='captured')summary+=' 调试器能读取目标处一个字节，不能推断运行时访问权限。'
+    }
   } else if(code===0x124) {
     summary='WHEA 捕获了错误，栈中的上报路径无法定位故障部件。'
     next='结合第 2 参数所指的错误记录和同机硬件事件日志定位错误源。'
@@ -167,6 +242,11 @@ function describeSample(s:Sample,incomplete?:ReadonlySet<string>):Finding {
     }
   }
   const ranks={direct:0,linked:1,conflict:2,limited:3}
+  const hit=otherThreadHit(s)
+  if(hit) {
+    summary+=' 另一线程 '+hit.row.id+' 第 '+hit.frame.index+' 帧也位于 '+hit.module.name+'，尚不能证明共享对象或时序关系。'
+    refs.push(...hit.refs)
+  }
   candidates.sort((a,b)=>ranks[a.level]-ranks[b.level]||Number(a.role==='observer')-Number(b.role==='observer'))
   const lead=candidates[0]
   if(lead) {
@@ -207,7 +287,21 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
   if(!sameCode) return {...pair,reason:overlap.length?'不同停止码只有共同参与模块，缺少共同机制证据。':'停止机制不同，缺少能联系两个现场的直接证据。'}
   if(code===0x9f) {
     if(subtype(a)!==subtype(b))return {...pair,reason:'电源故障的参数子型不同，不能仅因停止码相同而合并。'}
-    if(subtype(a)!==3)return {...pair,reason:'同为电源故障，缺少可以对齐的等待依赖。'}
+    if(subtype(a)!==3){
+      const x=linkedThread(a),y=linkedThread(b)
+      if(subtype(a)===4&&x&&y) {
+        pair.refs=unique([...pair.refs,...x.refs,...y.refs])
+        if(x.state===5&&y.state===5){
+          pair.common.push('两份持锁线程均处于等待态')
+          if(x.waitReason!==undefined&&y.waitReason!==undefined){
+            if(x.waitReason===y.waitReason)pair.common.push('等待原因码一致，不能据此匹配等待对象')
+            else pair.conflicts.push('持锁线程等待原因码不同')
+          }
+        }else if(x.state!==y.state)pair.conflicts.push('持锁线程调度状态不同')
+        pair.missing.push('持锁线程所等待的对象和等待链尚不能对齐')
+      }
+      return {...pair,reason:'同为电源故障，缺少可以对齐的等待依赖。'}
+    }
     const first=handoff(a), second=handoff(b)
     const x=first.wait, y=second.wait
     const aa=requestSites(a),bb=requestSites(b)
@@ -220,6 +314,17 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
     const shared=aa.filter(l=>!isSystemPath(l.module.name)&&bb.some(r=>moduleKey(l.module.name)===moduleKey(r.module.name)&&
       l.binding.major===r.binding.major&&l.binding.minor===r.binding.minor))
     const comparison=compareHandoff(a,b)
+    const primary=activeSite(a),other=activeSite(b)
+    if(primary&&other&&comparison.target!=='unknown'){
+      const x=targetLabel(primary.layer),y=targetLabel(other.layer)
+      pair.refs=unique([...pair.refs,a.moduleRefs[primary.module.id],b.moduleRefs[other.module.id]])
+      if(comparison.target==='different'){
+        pair.conflicts.push(a.id+' 当前请求目标 '+x+'，'+b.id+' 当前请求目标 '+y)
+        return {...pair,reason:'当前电源请求目标不同（'+a.id+' 为 '+x+'，'+b.id+' 为 '+y+'），不能直接对照交接状态或认定同一等待条件。',
+          next:'按 '+x+' 与 '+y+' 两个目标分别复现，核对上游触发条件和各自的交接时序。'}
+      }
+      pair.common.push('当前电源请求目标均为 '+x)
+    }
     if(first.binding)pair.refs=unique([...pair.refs,a.moduleRefs[first.binding.moduleId]])
     if(second.binding)pair.refs=unique([...pair.refs,b.moduleRefs[second.binding.moduleId]])
     const compareAt='核对两台设备各自请求的发送前队列和下层交接记录。'
@@ -247,6 +352,7 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
     if(comparison.phase==='different')pair.missing.push('两份交接记录的操作阶段尚未对齐')
     if(comparison.owner==='different')pair.missing.push('两份交接记录所指请求层不同')
     if(comparison.operation==='different')pair.missing.push('两个请求层的电源操作不同')
+    if(x&&y&&comparison.operation==='unknown')pair.missing.push('同一层的电源操作或目标状态尚未核实')
     if(!x||!y)pair.missing.push('仍需逐机核实请求交接状态')
     return {...pair,kind:shared.length?'similar':'unknown',reason:x&&y&&!comparison.comparable?
       '交接记录的请求层、操作或阶段未对齐，不能相互印证或反驳。':
@@ -256,13 +362,23 @@ export function compare(a:Sample,b:Sample, findings:Finding[]):Pair {
     const x=a.fault?.value, y=b.fault?.value
     const m=resolveModule(a,x?.moduleId), n=resolveModule(b,y?.moduleId)
     if(!x||!y||!m||!n||x.mapping!=='unique'||y.mapping!=='unique') { pair.missing.push('存在未唯一映射的指令地址'); return pair }
-    const sameBin=!!m.timestamp&&m.timestamp===n.timestamp&&m.size===n.size&&(!m.checksum||!n.checksum||m.checksum===n.checksum)&&(!m.pdbKey||!n.pdbKey||m.pdbKey===n.pdbKey)
-    const sameSite=!!x.rva&&x.rva===y.rva&&sameBin&&moduleKey(m.name)===moduleKey(n.name)
-    if(sameSite&&(!x.access||!y.access||x.access===y.access)&&(!contextFamily(code)||Number(BigInt(a.open.value.args[0]!)&0xffffffffn)===Number(BigInt(b.open.value.args[0]!)&0xffffffffn))){
+    const match=compareFaultSites(a,b)
+    pair.refs=unique([...pair.refs,a.moduleRefs[m.id],b.moduleRefs[n.id]])
+    if(match?.accessAligned===false)pair.conflicts.push('访问类型不同')
+    if(match?.statusAligned===false)pair.conflicts.push('异常状态码不同')
+    if(match?.targetClassAligned===false)pair.conflicts.push('访问目标所在地址类别不同')
+    if(match?.targetNameAligned!==undefined){
+      pair.refs=unique([...pair.refs,a.moduleRefs[x.targetModuleId!],b.moduleRefs[y.targetModuleId!]])
+      if(match.targetNameAligned)pair.common.push('访问目标分别位于同名模块的加载范围内')
+      else pair.conflicts.push('访问目标落在不同名称的模块内')
+    }
+    if(match?.imageCompatible&&match.rvaAligned&&match.accessAligned!==false&&match.statusAligned!==false){
       pair.common.push('模块映像标识相近，故障 RVA 一致')
+      if(match.targetClassAligned===false||match.targetNameAligned===false)
+        return {...pair,kind:'similar',reason:'故障指令位置相符，但访问目标存在差异，不能推断对象来源相同。',next:'分别核对访问目标的来源及传入路径。'}
       return {...pair,kind:'similar',reason:'故障位置相符。相同的访问点可能接收多种来源的异常对象。',next:'比较异常对象来源和上一层调用者，按相同复现条件交叉验证。'}
     }
-    pair.missing.push('缺少相同映像与可对齐的故障偏移')
+    if(!match?.imageCompatible||!match.rvaAligned)pair.missing.push('缺少相同映像与可对齐的故障偏移')
   }
   return {...pair,reason:'停止码或参与路径相似，不能单凭共现判断为重复缺陷。'}
 }

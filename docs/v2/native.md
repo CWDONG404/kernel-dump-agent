@@ -61,6 +61,22 @@
 
 0x9F/3 分开输出 `layers` 与 `devices`。前者从受阻 IRP 的当前槽开始核对主次请求、设备和驱动对象，后者从 PDO 沿附加设备链读取。只有 `DriverStart` 等于唯一已加载模块基址才报告模块。请求关联线程和当前设备层都不能单独证明故障责任。0x9F/4 的第三个参数是持有 PnP 锁的线程，字段名 `blockedThread` 沿用协议，第四个参数是 PnP 分诊结构，不按 IRP 解读。返回的工作队列指针仅表明相应字段可读，未遍历队列内容。
 
+## 按需追加操作
+
+初查只查询基础现场。调查动作 `powerDetails` 和 `faultDetails` 各消耗一次工具额度，宿主分别发送以下独立请求。实际使用时按样本类型选择其中一条。
+
+```jsonl
+{"id":"9","op":"power","detail":"operation"}
+{"id":"10","op":"fault","detail":"operation"}
+```
+
+这两条请求都拒绝用户输入的地址、线程号、槽位或调试命令。响应包括基础现场，增量字段位于 `data` 内。宿主复核请求身份后更新当前依据，保留原始请求、每次响应和前一条记录的编号。重开时，自动恢复已匹配的所需符号另记证据。改变符号环境后，已执行的细查会在前提仍成立时重新取证。
+
+- 0x9F/3 从已验证的 IRP 槽读取完整的主、次请求码与目标。仅当主功能是电源请求，次功能是设置或查询电源时，才将联合体解释为 `Parameters.Power`。设备状态 1 到 4 对应 D0 到 D3，系统状态 1 到 6 对应 S0 到 S5。查询、请求设置和实际进入该状态是不同事件。回调地址独立核对模块范围，可能与该设备的驱动不同。指针和控制位无法证明回调已经触发、请求已转交或某一层负责超时。
+- 0x9F/3 的请求关联线程和 0x9F/4 的 PnP 持锁线程按各自的对象地址读取。只有核验调度状态为等待态 5 才解释等待原因码。这些信息不能确定等待对象或持续时间。线程枚举也可能补齐同一对象的状态，引用指向实际覆盖该线程的记录页。
+- 0x7E 与 0x1000007E 只处理异常码为 `0xC0000005` 且记录与停止参数一致、访问类型已知的现场。宿主在保存的 RIP 冲突时拒绝细查。指令和访问目标分别核对模块范围。低 64 KiB 非零地址仅标为 `low`。只在内核地址尝试读取目标处一个字节，响应中没有该字节内容。`targetPage=captured` 仅表示本次读取成功，不能证明整页已保存或异常发生时具有读写权限。`unavailable` 与未检查的 `not_checked` 分开记录。
+- 模型仅接收结构化状态、样本内线程别名、模块别名、覆盖情况和证据编号等获准字段。回调与访问目标的原始指针、线程对象地址和人工阶段原文留在本地。跨样本的目标状态不同会阻止用交接标注互相证明或反驳，目标相同也不能证明同一等待条件。
+
 ## 构建与回归
 
 ```powershell
@@ -73,9 +89,13 @@ node.exe scripts/v2-native-smoke.mjs
 
 如已在本机准备 10.0.22621.382 的微软公开 PE 和 PDB，可执行 `node.exe scripts/v2-native-smoke.mjs --public-cache`。该选项只读 `.tmp/v2-public-22621`，或回退到旧版合成测试的 `.tmp/public-check/cache`，本身不联网。额外核对 0x9F/3 和 0x9F/4、线程链、无效槽、错误映像与信息流 Age 5、DBI Age 1 的真实差异。`--archive` 使用解包桌面应用下的引擎。`--no-dia` 用于单独检查运行库缺失时有明确退化提示，不能代替完整能力验收。
 
+`node.exe scripts/v2-operations.mjs` 通过真实进程、采集器、调查策略和监听 `127.0.0.1` 的临时 HTTP 服务核对 0x7E 追加调查与匿名投影。加 `--public-cache` 可验证 0x9F/3 同路径 D3 与 D0 的判断变化，以及 0x9F/4 等待态和运行态的差异。服务只按当前返回的选项目录选择动作，不接收外部模型或密钥。固定批次与逐样本策略的请求数差异取决于测试选项规则，不能外推为实际模型优劣。
+
 这些测试不含企业文件、主机内存和真实蓝屏。它们无法证明任意 Windows 版本、任意压缩形式或真实复杂现场均可顺利展开，也不构成根因准确率测试。
 
 ## 核对依据
+
+- 微软的 [I/O 栈位置](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_io_stack_location)、[电源设置请求](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/irp-mn-set-power)、[设备电源状态](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ne-wdm-_device_power_state)和[线程调度状态](https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.threadstate)用于核对追加字段的解释范围。
 
 - 微软文档解释了 [0x9F 各子类型参数](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x9f--driver-power-state-failure)、[0x7E 异常记录与上下文](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/bug-check-0x7e--system-thread-exception-not-handled)和[隐式线程与进程的差别](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/controlling-threads-and-processes)。
 - [PE 格式](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)、[符号选项](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/symbol-options)、[安全模式的范围](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/features-of-secure-mode)和 [Microsoft PDB 中的验证逻辑](https://github.com/microsoft/microsoft-pdb/blob/805655a28bd8198004be2ac27e6e0290121a5e89/PDB/dbi/pdb.cpp#L848-L884)说明身份与加载限制。

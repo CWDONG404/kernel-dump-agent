@@ -1,5 +1,6 @@
 import type { HandoffBinding, Sample, Waiting } from './case'
 import type { NativeModule, NativePowerLayer } from './native'
+import { targetLabel } from './operation'
 
 interface RequestSite {
   module: NativeModule
@@ -72,14 +73,33 @@ export function handoff(s: Sample): Handoff {
   return { status: 'unbound' }
 }
 
+export function activeSite(s: Sample) {
+  const sites = requestSites(s).filter(r => r.layer.current)
+  return sites.length === 1 && s.power?.value.layers.filter(l => l.current).length === 1 ? sites[0] : undefined
+}
+
+export function compareTargets(a: Sample, b: Sample, x = activeSite(a)?.layer, y = activeSite(b)?.layer): Relation {
+  if (!x || !y || !a.power?.value.detailed || !b.power?.value.detailed) return 'unknown'
+  return equal(targetLabel(x), targetLabel(y))
+}
+
 /** 只返回相等性。phase 是未授权外发的用户自由文本，不能返回原文或其摘要。 */
 export function compareHandoff(a: Sample, b: Sample) {
   const x = handoff(a), y = handoff(b)
   const owner = equal(x.wait?.owner?.toLowerCase(), y.wait?.owner?.toLowerCase())
   const phase = equal(x.wait?.phase, y.wait?.phase)
+  const left = requestSites(a).find(site => site.layer.index === x.binding?.slot)?.layer
+  const right = requestSites(b).find(site => site.layer.index === y.binding?.slot)?.layer
+  const target = compareTargets(a,b)
+  const bound = left && right ? compareTargets(a,b,left,right) : 'unknown'
+  const requested = !!a.power?.value.detailed || !!b.power?.value.detailed
+  // 核对标注层自身和当前活动层。任一层目标不同，或者细查后目标仍不可读，都不能据此判反例。
   const operation: Relation = !x.binding || !y.binding ? 'unknown'
-    : x.binding.major === y.binding.major && x.binding.minor === y.binding.minor ? 'same' : 'different'
+    : x.binding.major !== y.binding.major || x.binding.minor !== y.binding.minor ||
+      target === 'different' || bound === 'different' ? 'different'
+    : requested && (x.binding.minor === 2 || x.binding.minor === 3) && (bound !== 'same' || target !== 'same') ? 'unknown'
+    : 'same'
   const comparable = x.status === 'linked' && y.status === 'linked' &&
     owner === 'same' && phase === 'same' && operation === 'same'
-  return { owner, phase, operation, comparable, manual: a.waits?.value.origin === 'manual' || b.waits?.value.origin === 'manual' }
+  return { owner, phase, operation, target, comparable, manual: a.waits?.value.origin === 'manual' || b.waits?.value.origin === 'manual' }
 }

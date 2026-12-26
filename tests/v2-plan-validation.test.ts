@@ -35,6 +35,20 @@ test('中文否定、条件和待核查事项应当保留，模型可以指明�
   assert.match(check('优先核对 '+alias.toLowerCase()+' 的等待条件。').interpretation,/AsterFlt\.sys/)
 })
 
+test('单独、独立等修饰语不改变否定或肯定的方向，双重否定仍受限制',async()=>{
+  const {check,alias}=await fixture()
+  for(const [uncertain,assertion] of [
+    ['这些线索不能单独确认责任，仍需对照复现。','这些线索能单独确认责任，仍需对照复现。'],
+    ['现有观察不足以独立证明根因。','现有观察足以独立证明根因。'],
+    ['尚不能据此单独确定责任驱动。','已经据此单独确定责任驱动。'],
+    ['目前无法独立确认根因。','并非无法独立确认根因。'],
+    ['不能单独确认责任。','不能单独确认责任，但根因就是 '+alias+'。']
+  ] as const){
+    assert.doesNotThrow(()=>check(uncertain),uncertain)
+    assert.throws(()=>check(assertion),/归因/,assertion)
+  }
+})
+
 test('否定不能掩护其他分句或其他字段中的断言、双重否定和虚构概率',async()=>{
   const {check,alias}=await fixture()
   for(const text of [
