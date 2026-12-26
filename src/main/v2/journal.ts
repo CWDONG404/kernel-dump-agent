@@ -57,10 +57,13 @@ export class Journal {
   }
   recover() {
     let changed=false
+    // 早期版本会把查询失败也标记成“做过”。只清理去重索引，不重放动作或改写任何证据。
+    const rejected=new Set(this.file.evidence.filter(e=>e.coverage==='failed'||e.coverage==='cancelled').map(e=>e.id))
     for (const row of this.file.sends) {
       if(row.status==='sending'){row.status='unknown';changed=true}
     }
     for (const s of this.file.samples) {
+      for(const [key,ref] of Object.entries(s.actions))if(rejected.has(ref))delete s.actions[key]
       if(s.status==='opening'){s.status='cancelled';s.error='上次采集在完成前中断，可重新调查。';changed=true}
     }
     if(changed) {

@@ -380,9 +380,24 @@ export class Workspace {
         return
       }
       if(r.op==='tool'){
-        const step=await collector.run(r.action,'用户发起的只读查询',signal,true)
-        revise(file,step.sample+' · '+step.title)
-        return {ref:step.refs[0],detail:step.outcome}
+        const start=file.evidence.length
+        try{
+          await collector.run(r.action,'用户发起的只读查询',signal,true)
+        }catch(error){
+          if(!signal.aborted)throw error
+        }
+        // 工具强制实读一次，前后可能伴有重开、符号核验等独立记录。不能借用上一条记录或维护操作的状态。
+        const rows=file.evidence.slice(start).filter(e=>e.target===r.action.sample)
+        const item=rows.find(e=>e.op===r.action.op)
+        if(item)revise(file,item.target+' · '+item.title)
+        if(signal.aborted){
+          const cancelled=rows.findLast(e=>e.coverage==='cancelled')
+          const kept=item&&(item.coverage==='complete'||item.coverage==='partial')
+          return {ok:false,coverage:'cancelled',ref:cancelled?.id,
+            detail:kept?'已保留查询记录 '+item.id+'，后续复核已停止。':'已停止查询，现有记录保留。'}
+        }
+        if(!item)throw new Error('未取得本次查询记录，请检查调试会话')
+        return {ok:item.coverage==='complete'||item.coverage==='partial',coverage:item.coverage,ref:item.id,detail:item.detail}
       }
       if(!('sample' in r))throw new Error('无效操作')
       const s=requireSample(file,r.sample as Target)

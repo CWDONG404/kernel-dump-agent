@@ -4,7 +4,7 @@ import { dirname, join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { Investigator } from '../src/main/v2/agent'
 import type { EnginePool, Query } from '../src/main/v2/bridge'
-import { Collector } from '../src/main/v2/collector'
+import { actionKey, Collector } from '../src/main/v2/collector'
 import { inspect } from '../src/main/v2/files'
 import { addSample, Journal, newCase } from '../src/main/v2/journal'
 import { SymbolManagement } from '../src/main/v2/symbol-management'
@@ -46,7 +46,7 @@ async function prepare(t: TestContext, change?: (page: NativeModules) => void) {
     build: 26100, processors: 1, dumpClass: 'Kernel', symbolPath: '', loaded: 3, unloaded: 1
   }
   const state = { open: true, instance: 'old', deferred: false, drift: false, differentCount: false,
-    changedPdb: false, otherField: false, delayedSymbol: false, cancelRefresh: false }
+    changedPdb: false, otherField: false, delayedSymbol: false, cancelRefresh: false, empty: false }
   const control = new AbortController()
   const calls: Query[] = []
   const result = (op: string, data: unknown, complete = true) =>
@@ -85,11 +85,12 @@ async function prepare(t: TestContext, change?: (page: NativeModules) => void) {
         case 'stack':
           return result(q.op, {
             threadId: q.threadId, contextRestored: true, truncated: false,
-            frames: [0, 1].map(index => ({ index, stack: '0xfffff8010000' + index + '000',
+            frames: state.empty ? [] : [0, 1].map(index => ({ index, stack: '0xfffff8010000' + index + '000',
               ip: moduleAt(index).base, moduleId: 'm' + index, mapping: 'unique', returnAddress: '0x1',
               symbol: state.delayedSymbol && index ? 'Driver1!example' : undefined }))
           }, false)
         case 'threads':
+          if (state.empty) return result(q.op, { scope: 'unavailable', threads: [], offset: 0, total: 0, nextOffset: null }, false)
           return result(q.op, { scope: 'current_only', threads: [
             { id: 't0', address: '0x3333', current: true }
           ], offset: 0, total: 1, nextOffset: null })
@@ -337,6 +338,30 @@ test('拒接另一个字段的值，不写入成功列表', async t => {
   assert.equal(file.evidence.at(-1)?.coverage, 'failed')
 })
 
+test('复查时没有可用帧或线程，保留上一次可读记录；显式 current 和默认当前线程共享缓存', async t => {
+  const { collector, sample, file, signal, state } = await prepare(t)
+  const threads = { sample: 'A', op: 'threads' } as const
+  const stack = { sample: 'A', op: 'stack', threadId: 'current' } as const
+  await collector.run(threads, '首次枚举', signal)
+  const before = structuredClone(sample)
+  state.empty = true
+  for (const action of [stack, threads]) {
+    const empty = await collector.run(action, '未取得记录', signal, true)
+    assert.equal(file.evidence.at(-1)?.coverage, 'absent')
+    assert.equal(file.evidence.at(-1)?.replaces, undefined)
+    const old = await collector.run(action, '复用此前可读数据', signal)
+    assert.equal(old.source, 'existing')
+    assert.notEqual(old.refs[0], empty.refs[0])
+    assert.equal(old.refs[0], action.op === 'threads' ? before.threads!.ref : before.stacks[0]!.ref)
+  }
+  assert.deepEqual(sample, before)
+  state.empty = false
+  const again = await collector.run(stack, '再次取栈', signal, true)
+  assert.equal(file.evidence.at(-1)?.replaces, before.stacks[0]!.ref)
+  assert.equal(file.evidence.at(-1)?.coverage, 'partial')
+  assert.equal(sample.actions[actionKey({ sample: 'A', op: 'stack' })], again.refs[0])
+})
+
 for (const abort of [true, false]) {
   test('追加栈触发延迟符号复核，保留栈的原始结果 · ' + (abort ? '复核中断' : '复核成功'), async t => {
     const { sample, file, collector, calls, signal, state } = await prepare(t)
@@ -353,5 +378,7 @@ for (const abort of [true, false]) {
       [['stack', 'partial'], ['symbol-refresh', abort ? 'cancelled' : 'complete']])
     assert.equal(sample.modules[1]!.symbolState, abort ? 'deferred' : 'matched')
     assert.equal(sample.stacks.at(-1)!.ref, file.evidence[count]!.id)
+    assert.equal(sample.actions[actionKey({ sample: 'A', op: 'stack' })], file.evidence[count]!.id)
+    if (abort) assert.equal(file.evidence.at(-1)?.replaces, undefined)
   })
 }

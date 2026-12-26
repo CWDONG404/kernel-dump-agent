@@ -23,7 +23,9 @@ export const actionShape=z.discriminatedUnion('op',[
   z.strictObject({sample,op:z.enum(['power','fault','powerDetails','faultDetails','exception','wait'])})
 ])
 export function actionKey(a:Action){
-  return [a.op,a.moduleId,a.threadId,a.kind,a.name,a.field,a.offset??0].join('|')
+  // 首轮自动取栈省略 current，工具页显式传 current，两次观察必须归入同一个槽位。
+  const thread=a.op==='stack'&&a.threadId==='current'?undefined:a.threadId
+  return [a.op,a.moduleId,thread,a.kind,a.name,a.field,a.offset??0].join('|')
 }
 export function allowed(s:Sample,action:Action,replay:boolean) {
   const a=actionShape.parse(action)
@@ -258,6 +260,10 @@ function putThreads(s:Sample,o:NativeThreads,item:Evidence,query?:Query) {
     throw new ThreadBindingError('线程编号与请求引用的对象地址冲突，拒绝合并本页')
   }
   // 完成全部一致性检查后再更新当前视图，错误响应只进入证据历史。
+  if(item.coverage==='partial'&&!threads.length){
+    item.coverage='absent'
+    if(s.threads?.value.threads.length)return
+  }
   if(!o.offset) {
     s.threadRefs={}
     for(const key of Object.keys(s.actions))if(key.startsWith('threads|'))delete s.actions[key]
@@ -310,6 +316,11 @@ function assign(s:Sample,d:NativeResult,item:Evidence,command?:Query) {
         throw new ThreadBindingError('调试器返回了其他线程的栈，未采纳')
       }
       if(!specialStack(value.threadId))value.threadId=qualify(s,value.threadId)
+      if(!d.complete&&!value.frames.length){
+        // 调试器可成功执行取栈请求但未读到任何帧。不能用空结果替换已取得的栈。
+        item.coverage='absent'
+        break
+      }
       s.stacks=s.stacks.filter(st=>st.value.threadId!==value.threadId)
       s.stacks.push({value,ref})
       break
@@ -334,6 +345,8 @@ function assign(s:Sample,d:NativeResult,item:Evidence,command?:Query) {
 const rowToStep=(e:Evidence,cache:boolean,action:Action,purpose:string):Step=>({
   sample:e.target,title:e.title,purpose,outcome:e.detail,source:cache?'existing':e.source==='replay'?'replay':'new',refs:[e.id],ms:cache?0:e.elapsedMs,action
 })
+// 合成快照中明确未保存的交接区间可复用，避免在同一份回放上重复查询。
+const reusable=(e:Evidence)=>e.coverage==='complete'||e.coverage==='partial'||e.op==='wait'&&e.coverage==='absent'
 
 export interface CollectorConfig {
   pool?:EnginePool
@@ -381,8 +394,8 @@ export class Collector {
       // 原始响应已由 Journal 保留。不能把拒绝合并的一次查询记为一条成功加一条失败。
       item.coverage='failed'
       item.detail=error.message
-      delete item.replaces
     }
+    if(!reusable(item))delete item.replaces
     return item
   }
   private async connect(s:Sample,signal:AbortSignal,initial=false) {
@@ -456,7 +469,7 @@ export class Collector {
     maintenance?:Engine):Promise<{item:Evidence,result?:NativeResult}> {
     signal.throwIfAborted()
     let instance=''
-    let recorded=false
+    let recorded:Evidence|undefined
     const start=Date.now()
     try {
       const engine=maintenance??await this.connect(s,signal)
@@ -467,7 +480,7 @@ export class Collector {
       if(engine)await verifyStamp(s.file)
       if(result.op==='reload'&&result.ok&&s.threadInstance)detachThreads(s)
       const item=this.record(s,op,title,result,instance,purpose,replaces,command)
-      recorded=true
+      recorded=item
       if(result.op==='stack'&&result.ok&&engine){
         const stack=result.data as NativeData['stack']
         if(!stack.contextRestored)this.options.pool?.close(s.id)
@@ -476,8 +489,11 @@ export class Collector {
       return {item,result:item.coverage==='failed'&&result.ok?undefined:result}
     } catch(error) {
       // 栈已经取回且留证后，随后的自动复核若被取消，不得再生成一条虚假的栈失败记录。
-      if(recorded)throw error
-      const item=this.journal.add(s.id,{op,title,purpose,replaces:error instanceof ThreadBindingError||error instanceof ModuleBindingError?undefined:replaces,instance,source:this.file.replay?'replay':'dbgeng',
+      if(recorded){
+        if(signal.aborted)return {item:recorded}
+        throw error
+      }
+      const item=this.journal.add(s.id,{op,title,purpose,instance,source:this.file.replay?'replay':'dbgeng',
         detail:errorText(error),coverage:signal.aborted?'cancelled':'failed',elapsedMs:Date.now()-start},{command,error:errorText(error)})
       if(signal.aborted)throw error
       return {item,result:undefined}
@@ -488,7 +504,8 @@ export class Collector {
     const s=requireSample(this.file,action.sample)
     const a=allowed(s,action,!!this.file.replay)
     const key=actionKey(a)
-    const prior=this.file.evidence.find(e=>e.id===s.actions[key])
+    const prior=this.file.evidence.find(e=>e.id===s.actions[key]&&reusable(e))
+    if(!prior)delete s.actions[key]
     if(!force&&prior)return rowToStep(prior,true,a,purpose)
     const title=actionNames[a.op]
     this.progress(s.id,title)
@@ -506,21 +523,20 @@ export class Collector {
         command.op==='fault'&&s.fault?.value.detailed&&canFaultDetails(s))command.detail='operation'
       const previous=command.op==='power'?s.power?.ref:command.op==='fault'?s.fault?.ref:undefined
       const {item}=await this.read(s,command,a.op,title,signal,purpose,previous??prior?.id)
-      if(command.op==='power'||command.op==='fault') {
-        if(item.coverage==='failed'||item.coverage==='cancelled')delete item.replaces
-        else {
-          s.actions[actionKey({sample:s.id,op:command.op})]=item.id
-          const detailKey=actionKey({sample:s.id,op:command.op==='power'?'powerDetails':'faultDetails'})
-          if(command.detail)s.actions[detailKey]=item.id
-          else delete s.actions[detailKey]
-        }
+      if((command.op==='power'||command.op==='fault')&&reusable(item)) {
+        s.actions[actionKey({sample:s.id,op:command.op})]=item.id
+        const detailKey=actionKey({sample:s.id,op:command.op==='power'?'powerDetails':'faultDetails'})
+        if(command.detail)s.actions[detailKey]=item.id
+        else delete s.actions[detailKey]
       }
       entry=item
     }
-    // 跨实例拒绝的动作不占用新实例的去重键。失败页可沿已验证的边界再次读取。
+    // 失败只留下审计记录，既不覆盖已取得的证据，也不阻止之后重试。
     const staleStack=a.op==='stack'&&a.threadId&&!specialStack(a.threadId)&&!a.threadId.startsWith(generation(s))
-    if(staleStack||a.op==='threads'&&entry.coverage==='failed')delete s.actions[key]
-    else s.actions[key]=entry.id
+    if(staleStack)delete s.actions[key]
+    else if(reusable(entry))s.actions[key]=entry.id
+    // 若中断发生在栈后的符号复核，先同步已取得的栈，再向调查方传播取消。
+    signal.throwIfAborted()
     return rowToStep(entry,false,a,purpose)
   }
   private async modules(s:Sample,signal:AbortSignal) {

@@ -1,4 +1,4 @@
-import type { Action, AskScope, Experiment, GrantInput, ManualEntry, Replay, Snapshot, Strategy, Target } from './case'
+import type { Action, AskScope, Coverage, Experiment, GrantInput, ManualEntry, Replay, Snapshot, Strategy, Target } from './case'
 import type { ModelSettings, SaveModelSettings } from './model'
 
 export interface ReportOptions {names?:boolean;versions?:boolean;notes?:boolean}
@@ -24,7 +24,8 @@ export type Request =
   | {op:'reload';sample:Target;moduleId?:string}
   | {op:'export'|'copy';caseId:string;token:string}
   | {op:'enhance';source:'download'|'file'}
-export type CommandResult={ok:boolean;detail?:string;ref?:string}
+/** 手动调试有记录时保留其编号。只有完整或部分取到数据的工具结果可用于切换目标。 */
+export type CommandResult={ok:boolean;detail?:string;ref?:string;coverage?:Coverage}
 export type Viewport='minimize'|'maximize'|'close'
 export interface Desktop {
   snapshot:()=>Promise<Snapshot>
