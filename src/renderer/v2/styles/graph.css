@@ -7,7 +7,7 @@
 }
 .canvas {
   position: relative;
-  overflow: hidden;
+  overflow: clip;
   flex: 1;
 }
 .map {
@@ -20,7 +20,7 @@
 .graph-toolbar {
   display: flex;
   align-items: center;
-  padding: 12px var(--pad);
+  padding: 8px var(--pad);
   gap: 15px;
   flex: none;
   border-bottom: 1px solid var(--line);
@@ -42,7 +42,7 @@
   background-size: 20px 20px;
   cursor: grab;
   touch-action: none;
-  min-height: 180px;
+  min-height: 170px;
   user-select: none;
 }
 .canvas.dragging,
@@ -99,75 +99,62 @@
 .edge.dim {
   opacity: 0.17;
 }
-.edge-caption,
-.focus-back,
-.canvas-buttons,
-.legend {
-  position: absolute;
+.graph-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  flex: none;
+  border-top: 1px solid var(--line);
+}
+.graph-controls,
+.inspection {
+  grid-column: 1;
+  min-width: 0;
+}
+.graph-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  cursor: auto;
-  gap: 4px;
-  padding: 4px;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+  gap: 4px 15px;
+  padding: 4px var(--pad);
+  background: var(--rail);
 }
 .canvas-buttons {
-  left: 16px;
-  bottom: 14px;
-  box-shadow: 0 2px 9px #03051014;
+  display: flex;
+  align-items: center;
   gap: 1px;
+}
+.graph-controls .canvas-buttons .button {
+  min-height: 27px;
 }
 .canvas-buttons button:not(.button) {
   width: 44px;
+  height: 27px;
   font: 12px var(--mono);
   color: var(--muted);
+  border-radius: 5px;
 }
-.canvas-buttons .button:last-child {
-  margin-left: 4px;
-  border-left: 1px solid var(--line);
+.canvas-buttons button:not(.button):hover {
+  color: var(--text);
+  background: var(--hover);
 }
 .legend {
-  bottom: 17px;
-  right: 17px;
-  padding: 7px 11px;
-  gap: 14px;
+  display: flex;
+  flex-wrap: wrap;
+  margin-left: auto;
+  gap: 4px 14px;
   color: var(--muted);
-  font-size: 11.5px;
-  pointer-events: none;
+  font-size: 12px;
 }
 .legend span {
   display: flex;
   align-items: center;
   gap: 6px;
+  white-space: nowrap;
 }
-.legend i {
-  display: inline-block;
-  border-top: 2px solid var(--wire);
-  width: 16px;
-}
-.legend :is(.edge-link, .edge-hypothesis, .edge-conflict) {
-  border-style: dashed;
-  border-width: 2px 0 0;
-}
-.legend .edge-missing {
-  border-top-style: dotted;
-}
-.edge-caption {
-  padding: 6px 10px;
-  pointer-events: none;
-  top: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  font-size: 12px;
-  box-shadow: 0 4px 12px #0002;
-}
-.focus-back.button {
-  left: 15px;
-  top: 13px;
-  cursor: pointer;
-  background: var(--selected);
+.legend path {
+  stroke: var(--wire);
+  stroke-dasharray: var(--dash, none);
+  stroke-width: 2;
 }
 .color-coral {
   --node: var(--red);
@@ -269,11 +256,10 @@
   border-top: 1px solid var(--line);
   max-height: min(230px, 28vh);
   overflow: auto;
-  flex: none;
 }
 .inspect-guide,
 .inspect-data {
-  padding: 15px var(--pad);
+  padding: 10px var(--pad);
 }
 .inspect-guide {
   display: flex;
@@ -291,7 +277,7 @@
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
+  gap: 6px;
 }
 .inspect-data > .inline:first-child {
   width: 100%;
@@ -316,18 +302,11 @@
     display: none;
   }
   .legend {
-    gap: 10px;
-    font-size: 11px;
-  }
-  .legend i {
-    width: 9px;
+    gap: 4px 10px;
   }
   .graph-toolbar {
     gap: 8px;
   }
-}
-.canvas {
-  overflow: clip;
 }
 .graph-toggle,
 .graph-jumps button {
@@ -353,33 +332,34 @@
   background: var(--accent-soft);
   color: var(--accent);
 }
-.graph-locator,
-.graph-jumps {
-  position: absolute;
-  padding: 6px;
-  border: 1px solid var(--edge);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--bar) 93%, transparent);
-  box-shadow: 0 3px 10px #06081121;
-  backdrop-filter: blur(10px);
-}
 .graph-locator {
-  right: 14px;
-  top: 12px;
+  grid-area: 1 / 2 / 3 / 3;
+  position: relative;
+  width: clamp(96px, 13cqw, 152px);
+  border-left: 1px solid var(--line);
+  background: var(--rail);
 }
 .graph-jumps {
-  left: 14px;
-  top: 12px;
   display: flex;
-  flex-direction: column;
-  padding: 3px;
+  align-items: center;
+  border-left: 1px solid var(--line);
+  gap: 3px;
+  padding-left: 13px;
+  font-size: 12px;
+  color: var(--muted);
 }
 .graph-jumps button {
   font: 600 12px var(--mono);
   min-width: 26px;
   height: 26px;
+  color: var(--text);
+  background: var(--card);
 }
 .graph-locator svg {
+  position: absolute;
+  inset: 6px;
+  width: calc(100% - 12px);
+  height: calc(100% - 12px);
   display: block;
   cursor: crosshair;
   touch-action: none;
@@ -474,9 +454,6 @@
   }
 }
 @container work (max-width:580px) {
-  .legend {
-    display: none;
-  }
   .graph-toolbar .search-input {
     min-width: 70px;
   }
@@ -484,23 +461,37 @@
     display: none;
   }
 }
-@container work (max-width:660px) {
-  .legend {
-    gap: 6px;
-    right: 10px;
-    padding-inline: 7px;
+@container work (max-width:750px) {
+  .graph-controls {
+    grid-column: 1 / -1;
+    padding-inline: 12px;
+    column-gap: 10px;
   }
-  .legend i {
-    width: 4px;
+  .graph-locator {
+    grid-row: 2;
+    width: 84px;
+    border-top: 1px solid var(--line);
+  }
+  .graph-jumps {
+    padding-left: 10px;
+  }
+  .graph-jumps > span {
+    display: none;
+  }
+  .legend {
+    gap: 4px 8px;
   }
   .legend span {
-    gap: 3px;
+    gap: 4px;
   }
-  .canvas-buttons {
-    bottom: 13px;
-    left: 10px;
+}
+@container work (max-width:580px) {
+  .graph-controls {
+    justify-content: space-between;
+    padding-bottom: 7px;
   }
-  .canvas-buttons .button {
-    min-height: 24px;
+  .legend {
+    flex-basis: 100%;
+    justify-content: space-between;
   }
 }

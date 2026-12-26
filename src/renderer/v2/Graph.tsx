@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent
+} from 'react'
 import {
   ArrowLeftRight,
   ArrowRight,
@@ -33,6 +41,7 @@ import {
 import { buildGraph, type GraphNode, type NodeKind, type GraphLevel } from '../../shared/v2/graph'
 import { layoutGraph, W, H, type Scene, type Placed, type Position } from '../../shared/v2/layout'
 import { detailFrame } from '../../shared/v2/viewport'
+import { locatePoint, revealNode } from './graph-camera'
 import { Button, cn, Empty, Hint, Refs, useCase, type Tone } from './common'
 
 const types: Record<NodeKind, [string, LucideIcon, string]> = {
@@ -76,12 +85,12 @@ function Navigator({
 }) {
   const { width, height, paths, placed } = scene
   const { z, x, y } = camera
-  const unit = Math.min(142 / width, (size.h < 400 ? 102 : 164) / height)
   function move(e: PointerEvent<SVGSVGElement>) {
-    const r = e.currentTarget.getBoundingClientRect()
-    const cx = ((e.clientX - r.left) / r.width) * width,
-      cy = ((e.clientY - r.top) / r.height) * height
-    pan({ z, x: size.w / 2 - cx * z, y: size.h / 2 - cy * z })
+    // 全景与详情共用底栏。按 SVG 的真实比例换算，避免把留白也算作图谱坐标。
+    const matrix = e.currentTarget.getScreenCTM()
+    if (!matrix) return
+    const point = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse())
+    pan(locatePoint(size, scene, z, point))
   }
   return (
     <div className="graph-locator">
@@ -90,8 +99,7 @@ function Navigator({
         aria-label="图谱全景，点选或拖动以定位"
         role="img"
         viewBox={'0 0 ' + width + ' ' + height}
-        width={width * unit}
-        height={height * unit}
+        preserveAspectRatio="xMidYMid meet"
         onPointerDown={(e) => {
           e.stopPropagation()
           e.currentTarget.setPointerCapture(e.pointerId)
@@ -171,7 +179,8 @@ export function Graph() {
     (whole = false) => {
       if (!size.w || !size.h) return
       const wide = Math.min(1.16, size.w / view.width)
-      const all = Math.max(0.08, Math.min(wide, (size.h - 46) / view.height))
+      // 控件位于画布之外，ResizeObserver 返回的宽高都可以用于布局。
+      const all = Math.max(0.08, Math.min(wide, size.h / view.height))
       const frame =
         !whole && !focus && mode === 'focus' && selection && all < 0.78
           ? detailFrame(view, selection, size)
@@ -184,10 +193,10 @@ export function Graph() {
       const detailed = !whole && mode === 'detail' && !focus
       const z = detailed ? Math.max(0.84, wide) : all
       const x = Math.max(0, (size.w - view.width * z) / 2)
-      const y = Math.max(0, (size.h - 40 - view.height * z) / 2)
-      setCamera({ x, y, z })
+      const y = Math.max(0, (size.h - view.height * z) / 2)
+      setCamera(detailed && selected ? revealNode({ x, y, z }, size, selected) : { x, y, z })
     },
-    [size, view, mode, focus, selection]
+    [size, view, mode, focus, selection, selected]
   )
   useEffect(() => {
     setSelection(undefined)
@@ -249,10 +258,7 @@ export function Graph() {
     return () => el.removeEventListener('wheel', wheel)
   }, [zoom])
   function begin(e: PointerEvent<HTMLDivElement>) {
-    if (
-      (e.button !== 0 && e.button !== 1) ||
-      (e.target as Element).closest('button,[data-edge],.graph-locator,.edge,input')
-    )
+    if ((e.button !== 0 && e.button !== 1) || (e.target as Element).closest('button,[data-edge],.edge,input'))
       return
     e.currentTarget.setPointerCapture(e.pointerId)
     drag.current = { pointer: e.pointerId, x: e.clientX, y: e.clientY, start: camera }
@@ -282,14 +288,25 @@ export function Graph() {
   }
   function jump(n: Placed) {
     const z = Math.min(1.1, Math.max(0.84, size.w / view.width))
-    const y = Math.min((size.h - 44) * 0.42, (n.y + H / 2) * z) - (n.y + H / 2) * z
+    const y = Math.min(size.h * 0.42, (n.y + H / 2) * z) - (n.y + H / 2) * z
     pan({ x: Math.max(0, (size.w - view.width * z) / 2), y, z })
     setSelection(n.id)
   }
   function ensure(n: Placed) {
     const x = camera.x + n.x * camera.z,
       y = camera.y + n.y * camera.z
-    if (x < 0 || x + W * camera.z > size.w || y < 0 || y + H * camera.z > size.h - 45) center(n)
+    if (x < 4 || x + W * camera.z > size.w - 4 || y < 4 || y + H * camera.z > size.h - 4) center(n)
+  }
+  function navigate(e: KeyboardEvent<HTMLDivElement>) {
+    const direction = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key]
+    if (direction) {
+      e.preventDefault()
+      pan({ ...camera, x: camera.x + direction[0]! * 70, y: camera.y + direction[1]! * 70 })
+    }
+    if (e.key === 'Escape') {
+      setSelection(undefined)
+      setFocus(undefined)
+    }
   }
   const pair =
     selected?.kind === 'comparison'
@@ -378,17 +395,7 @@ export function Graph() {
         onPointerUp={end}
         onPointerCancel={end}
         style={{ backgroundPosition: camera.x + 'px ' + camera.y + 'px' }}
-        onKeyDown={(e) => {
-          const direction = { ArrowLeft: [1, 0], ArrowRight: [-1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key]
-          if (direction) {
-            e.preventDefault()
-            pan({ ...camera, x: camera.x + direction[0]! * 70, y: camera.y + direction[1]! * 70 })
-          }
-          if (e.key === 'Escape') {
-            setSelection(undefined)
-            setFocus(undefined)
-          }
-        }}
+        onKeyDown={navigate}
       >
         <div
           className="map"
@@ -454,7 +461,9 @@ export function Graph() {
                     strokeWidth={15}
                     data-edge={e.id}
                     role="button"
-                    aria-label={view.map.get(e.from)!.title + ' · ' + e.label + ' · ' + view.map.get(e.to)!.title}
+                    aria-label={
+                      view.map.get(e.from)!.title + ' · ' + e.label + ' · ' + view.map.get(e.to)!.title
+                    }
                     tabIndex={0}
                     onFocus={(event) => {
                       if (event.currentTarget.matches(':focus-visible')) ensure(view.map.get(e.to)!)
@@ -489,7 +498,10 @@ export function Graph() {
                   'level-' + n.level,
                   selection === n.id && 'selected',
                   latest && changed(n) && 'changed',
-                  n.kind === 'comparison' && pairKey === n.title.replace(' / ', '') && !selection && 'tracked',
+                  n.kind === 'comparison' &&
+                    pairKey === n.title.replace(' / ', '') &&
+                    !selection &&
+                    'tracked',
                   dim && 'dim',
                   !!query && matches(n) && 'found'
                 )}
@@ -514,138 +526,167 @@ export function Graph() {
             )
           })}
         </div>
-        {focus && (
-          <Button kind="soft" className="focus-back" icon={RotateCcw} onClick={() => setFocus(undefined)}>
-            还原全图
-          </Button>
-        )}
-        {activeEdge && <div className="edge-caption">{activeEdge.label}</div>}
-        {clipped && !focus && !framed && size.h > 195 && (
-          <Navigator scene={view} size={size} camera={camera} selection={selection} pan={pan} />
-        )}
-        {mode === 'detail' && view.bands.length > 1 && !focus && (
-          <div className="graph-jumps">
-            {view.bands.map((b) => (
-              <button type="button" key={b.id} title={'定位样本 ' + b.id} onClick={() => jump(b.anchor)}>
-                {b.id}
-              </button>
-            ))}
-          </div>
-        )}
-        <div className="canvas-buttons">
-          <Button kind="ghost" size="sm" title="缩小" icon={Minus} onClick={() => zoom(0.82)} />
-          <button onClick={() => zoom(1 / camera.z)} title="原始大小">
-            {Math.round(camera.z * 100)}%
-          </button>
-          <Button kind="ghost" size="sm" title="放大" icon={Plus} onClick={() => zoom(1.22)} />
-          <Button
-            kind="ghost"
-            size="sm"
-            title="适应窗口"
-            icon={Maximize}
-            onClick={() => {
-              manual.current = false
-              setOverview(true)
-              fit(true)
-            }}
-          />
-        </div>
-        <div className="legend">
-          {Object.entries(levels)
-            .filter(
-              ([key]) => graph.nodes.some((n) => n.level === key) || graph.edges.some((e) => e.level === key)
-            )
-            .map(([k, [label]]) => (
-              <span key={k}>
-                <i className={'edge-' + k} />
-                {label}
-              </span>
-            ))}
-        </div>
       </div>
-      <div className="inspection">
-        {info ? (
-          <div className="inspect-data">
-            <div className="inline wrap">
-              <Hint tone={levels[info.level][1]}>{levels[info.level][0]}</Hint>
-              <b>{selected?.title ?? selectedEdge?.label}</b>
-              <div className="grow" />
-              {framed && (
-                <Button
-                  size="sm"
-                  kind="soft"
-                  icon={RotateCcw}
-                  onClick={() => {
-                    manual.current = false
-                    setSelection(undefined)
-                    setHover(undefined)
-                    setOverview(false)
-                  }}
+      <div className="graph-footer">
+        <div
+          className="graph-controls"
+          data-testid="graph-controls"
+          role="group"
+          aria-label="图谱视图"
+          onKeyDown={navigate}
+        >
+          <div className="canvas-buttons">
+            <Button kind="ghost" size="sm" title="缩小" icon={Minus} onClick={() => zoom(0.82)} />
+            <button onClick={() => zoom(1 / camera.z)} title="原始大小">
+              {Math.round(camera.z * 100)}%
+            </button>
+            <Button kind="ghost" size="sm" title="放大" icon={Plus} onClick={() => zoom(1.22)} />
+            <Button
+              kind="ghost"
+              size="sm"
+              title="适应窗口"
+              icon={Maximize}
+              onClick={() => {
+                manual.current = false
+                setOverview(true)
+                fit(true)
+              }}
+            />
+          </div>
+          {focus && (
+            <Button size="sm" kind="soft" icon={RotateCcw} onClick={() => setFocus(undefined)}>
+              还原全图
+            </Button>
+          )}
+          {mode === 'detail' && view.bands.length > 1 && !focus && (
+            <div className="graph-jumps" role="group" aria-label="定位样本">
+              <span>定位</span>
+              {view.bands.map((b) => (
+                <button
+                  type="button"
+                  key={b.id}
+                  title={'定位样本 ' + b.id}
+                  aria-label={'定位样本 ' + b.id}
+                  onClick={() => jump(b.anchor)}
                 >
-                  返回全览
-                </Button>
-              )}
-              {pair && (
+                  {b.id}
+                </button>
+              ))}
+            </div>
+          )}
+          <div className="legend" role="group" aria-label="证据图例" data-testid="graph-legend">
+            {Object.entries(levels)
+              .filter(
+                ([key]) =>
+                  graph.nodes.some((n) => n.level === key) || graph.edges.some((e) => e.level === key)
+              )
+              .map(([k, [label]]) => (
+                <span key={k}>
+                  <svg width="22" height="6" className={'edge-' + k} aria-hidden="true">
+                    <path d="M0 3H22" />
+                  </svg>
+                  {label}
+                </span>
+              ))}
+          </div>
+        </div>
+        <div className="inspection">
+          {info ? (
+            <div className="inspect-data">
+              <div className="inline wrap">
+                <Hint tone={levels[info.level][1]}>{levels[info.level][0]}</Hint>
+                <b>{selected?.title ?? selectedEdge?.label}</b>
+                <div className="grow" />
+                {framed && (
+                  <Button
+                    size="sm"
+                    kind="soft"
+                    icon={RotateCcw}
+                    onClick={() => {
+                      manual.current = false
+                      setSelection(undefined)
+                      setHover(undefined)
+                      setOverview(false)
+                    }}
+                  >
+                    返回全览
+                  </Button>
+                )}
+                {pair && (
+                  <Button
+                    size="sm"
+                    kind="soft"
+                    icon={ArrowLeftRight}
+                    onClick={() => go('compare', 'all', pair.left + pair.right)}
+                  >
+                    对比 {pair.left} / {pair.right}
+                  </Button>
+                )}
+                {selected && moduleItem && selected.target !== 'all' && (
+                  <Button
+                    size="sm"
+                    kind="soft"
+                    onClick={() =>
+                      modal('module', moduleItem.id, selected.target === 'all' ? undefined : selected.target)
+                    }
+                  >
+                    核对模块
+                  </Button>
+                )}
+                {selected && (
+                  <Button
+                    icon={Focus}
+                    size="sm"
+                    kind="ghost"
+                    onClick={() => setFocus(selected.id === focus ? undefined : selected.id)}
+                  >
+                    {selected.id === focus ? '还原' : '聚焦关联'}
+                  </Button>
+                )}
+                {selected?.target && selected.target !== 'all' && scope === 'all' && (
+                  <Button size="sm" kind="ghost" onClick={() => select(selected.target)}>
+                    进入样本 {selected.target}
+                  </Button>
+                )}
                 <Button
-                  size="sm"
-                  kind="soft"
-                  icon={ArrowLeftRight}
-                  onClick={() => go('compare', 'all', pair.left + pair.right)}
-                >
-                  对比 {pair.left} / {pair.right}
-                </Button>
-              )}
-              {selected && moduleItem && selected.target !== 'all' && (
-                <Button
-                  size="sm"
-                  kind="soft"
-                  onClick={() =>
-                    modal('module', moduleItem.id, selected.target === 'all' ? undefined : selected.target)
-                  }
-                >
-                  核对模块
-                </Button>
-              )}
-              {selected && (
-                <Button
-                  icon={Focus}
                   size="sm"
                   kind="ghost"
-                  onClick={() => setFocus(selected.id === focus ? undefined : selected.id)}
-                >
-                  {selected.id === focus ? '还原' : '聚焦关联'}
-                </Button>
-              )}
-              {selected?.target && selected.target !== 'all' && scope === 'all' && (
-                <Button size="sm" kind="ghost" onClick={() => select(selected.target)}>
-                  进入样本 {selected.target}
-                </Button>
-              )}
-              <Button size="sm" kind="ghost" title="取消选择" icon={X} onClick={() => setSelection(undefined)} />
-            </div>
-            {selectedEdge && (
-              <div className="inline edge-endpoints">
-                <Link2 size={14} />
-                <button className="link" onClick={() => center(view.map.get(selectedEdge.from)!)}>
-                  {view.map.get(selectedEdge.from)?.title}
-                </button>
-                <ArrowRight size={14} />
-                <button className="link" onClick={() => center(view.map.get(selectedEdge.to)!)}>
-                  {view.map.get(selectedEdge.to)?.title}
-                </button>
+                  title="取消选择"
+                  icon={X}
+                  onClick={() => setSelection(undefined)}
+                />
               </div>
-            )}
-            <p>{info.detail}</p>
-            <Refs ids={info.refs} limit={10} />
-          </div>
-        ) : (
-          <div className="inspect-guide">
-            <MousePointer2 size={20} />
-            <div>
-              <b>选择节点或连线，查看它的依据</b>
-              <p>拖动平移，滚轮缩放，双击定位。箭头从记录指向它描述的对象，不能单独证明因果。</p>
+              {selectedEdge && (
+                <div className="inline edge-endpoints">
+                  <Link2 size={14} />
+                  <button className="link" onClick={() => center(view.map.get(selectedEdge.from)!)}>
+                    {view.map.get(selectedEdge.from)?.title}
+                  </button>
+                  <ArrowRight size={14} />
+                  <button className="link" onClick={() => center(view.map.get(selectedEdge.to)!)}>
+                    {view.map.get(selectedEdge.to)?.title}
+                  </button>
+                </div>
+              )}
+              <p>{info.detail}</p>
+              <Refs ids={info.refs} limit={10} />
             </div>
-          </div>
+          ) : (
+            <div className="inspect-guide">
+              <MousePointer2 size={20} />
+              <div>
+                <b>
+                  {activeEdge
+                    ? levels[activeEdge.level][0] + ' · ' + activeEdge.label
+                    : '选择节点或连线，查看它的依据'}
+                </b>
+                <p>拖动平移，滚轮缩放，双击定位。箭头从记录指向它描述的对象，不能单独证明因果。</p>
+              </div>
+            </div>
+          )}
+        </div>
+        {clipped && !focus && !framed && (
+          <Navigator scene={view} size={size} camera={camera} selection={selection} pan={pan} />
         )}
       </div>
     </div>

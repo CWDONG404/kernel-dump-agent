@@ -158,7 +158,25 @@ async function check(d, scale) {
     const graph = page.locator('.canvas')
     assert((await graph.locator('[data-node]').count()) >= 8)
     await page.mouse.move(12, 9)
+    const checkLegend = async (expected) => {
+      const bounds = await graph.boundingBox(), controls = await page.locator('.graph-controls').boundingBox()
+      assert(controls.y >= bounds.y + bounds.height - 1, '图例和操作区不能覆盖任何节点')
+      const legend = test('graph-legend')
+      const style = await legend.locator('svg path').evaluateAll(nodes => nodes.map(path => {
+        const line = getComputedStyle(path), box=path.parentElement.getBoundingClientRect()
+        return [line.stroke, line.strokeDasharray, box.width>0 && box.height>0]
+      }))
+      const present = await graph.locator('.graph-node,.edge').evaluateAll(nodes =>
+        Array.from(new Set(nodes.flatMap(el=>[...el.classList]).filter(k=>/^(level|edge)-/.test(k)).map(k=>k.split('-')[1]))).sort()
+      )
+      assert.deepEqual(await legend.locator('svg').evaluateAll(nodes => nodes.map(el => el.getAttribute('class').slice(5)).sort()), present)
+      assert.equal(style.length,expected)
+      assert.equal(new Set(style.map(row=>row.slice(0,2).join('/'))).size,expected)
+      assert(style.every(row=>row[0]!=='none' && row[2]))
+      assert(await legend.evaluate(el=>el.clientWidth>=el.scrollWidth-1))
+    }
     await screen('graph' + suffix)
+    await checkLegend(4)
     if (!suffix) {
       assert.ok((await graph.locator('.route-label').count()) >= 8)
       await btn('显示连线文字').click()
@@ -224,6 +242,12 @@ async function check(d, scale) {
     await page.getByTitle('定位样本 C').click()
     await page.locator('[data-node="graph-C-stop"].selected').waitFor()
     const transform = () => graph.locator('.map').evaluate((el) => el.style.transform)
+    const centered = await transform()
+    // 重开后显示下一次手工核验的判断，已不含上一轮助手提出的假设。
+    await checkLegend(suffix ? 4 : 5)
+    await page.getByTitle('定位样本 C').press('ArrowLeft')
+    assert.notEqual(await transform(),centered)
+    assert.equal(await graph.locator('[data-node="graph-C-stop"].selected').count(),1)
     const previous = await transform()
     const mini = await test('graph-locator').boundingBox()
     await page.mouse.move(mini.x + mini.width * 0.5, mini.y + mini.height * 0.45)
