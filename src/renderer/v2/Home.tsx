@@ -1,0 +1,276 @@
+import { useState } from 'react'
+import {
+  ArrowDownToLine,
+  ArrowRight,
+  ArrowUpRight,
+  BookOpen,
+  ChevronDown,
+  FileStack,
+  Files,
+  FolderOpen,
+  History,
+  Layers3,
+  MonitorCog,
+  ShieldCheck,
+  Sparkles,
+  Trash2
+} from 'lucide-react'
+import { type IndexRow, type Replay } from '../../shared/v2/case'
+import { Button, cn, DemoLabel, Hint, Note, stamp, useUI } from './common'
+
+// 切片示意只出现在导入页。单文件标记与分层视图共用相同的几何构造。
+function MemorySlices() {
+  return (
+    <svg className="memory-slices" role="presentation" viewBox="0 0 352 214" fill="none">
+      <defs>
+        <pattern id="dots" width="12" height="12" patternUnits="userSpaceOnUse">
+          <circle cx="1" cy="1" r=".82" fill="currentColor" opacity=".34" />
+        </pattern>
+      </defs>
+      <rect x="22" y="4" width="323" height="208" fill="url(#dots)" />
+      <g stroke="currentColor" opacity=".44" strokeDasharray="3 4">
+        <path d="M48 64 238 169H321M36 141 238 28H304M37 111 145 171 298 89M113 59V139M245 45V124" />
+      </g>
+      {[2, 1, 0].map((layer) => (
+        <g key={layer} transform={`translate(0 ${layer * 24})`}>
+          <path
+            d="M82 82 185 28Q189 26 194 28L279 72V80Q279 84 275 86L176 139Q171 142 165 140L85 97Q82 95 82 92Z"
+            fill={layer ? 'var(--art-side)' : 'var(--accent-deep)'}
+            stroke="currentColor"
+            strokeWidth="1.2"
+          />
+          <path
+            d="M85 79 185 25Q189 23 194 25L276 69Q282 73 275 77L176 130Q171 133 165 130L85 88Q78 83 85 79Z"
+            fill={layer ? 'var(--art-base)' : 'var(--art-top)'}
+            stroke={layer ? 'currentColor' : 'var(--bright)'}
+            strokeWidth="1.35"
+          />
+          {layer > 0 && <path d="M103 87 184 43 254 79" stroke="currentColor" opacity=".5" />}
+          <path d="M188 128 221 110 M228 106 237 101" stroke="currentColor" strokeWidth="2" />
+        </g>
+      ))}
+      <g transform="matrix(.84 -.45 .84 .45 109 80)">
+        <rect x="9" y="5" width="70" height="7" fill="#e3ddff" opacity=".55" rx="1.5" />
+        <rect x="82" y="5" width="19" height="7" fill="#e3ddff" opacity=".32" rx="1.5" />
+        <path
+          d="M10 45H32L39 32 47 68 55 17 64 53 70 41 74 45H101"
+          stroke="#faf9ff"
+          strokeWidth="4.2"
+          strokeLinejoin="round"
+          strokeLinecap="round"
+        />
+        {Array.from({ length: 12 }, (_, i) => (
+          <rect
+            key={i}
+            x={10 + i * 7.8}
+            y="75"
+            width="5.3"
+            height="7"
+            rx=".8"
+            fill="#ece6ff"
+            opacity={i % 4 === 3 ? 0.34 : 0.62}
+          />
+        ))}
+      </g>
+      <g fill="var(--art-base)" stroke="currentColor" strokeWidth="1.6">
+        {[
+          [48, 64],
+          [36, 141],
+          [304, 28],
+          [321, 169]
+        ].map(([x, y], i) => (
+          <circle key={i} cx={x} cy={y} r="3.25" />
+        ))}
+      </g>
+    </svg>
+  )
+}
+export const branchNames: Record<Replay, string> = {
+  counterexample: '寻找反例',
+  similar: '共同依赖',
+  partial: '关键缺页'
+}
+export function DemoLauncher({ compact = false }: { compact?: boolean }) {
+  const { send, state } = useUI()
+  const [branch, setBranch] = useState<Replay>('counterexample')
+  return (
+    <section className={cn('demo-launch', compact && 'compact')}>
+      <div className="demo-icon">
+        <svg viewBox="0 0 72 66" fill="none" aria-hidden="true">
+          <path
+            d="M14 13C39 13 32 33 55 33M14 33H55M14 53C39 53 32 33 55 33"
+            stroke="currentColor"
+            strokeWidth="1.4"
+          />
+          {[13, 33, 53].map((y, i) => (
+            <g key={y}>
+              <rect x="3" y={y - 6} width={13} height={13} rx={3} fill="var(--art-base)" stroke="currentColor" />
+              <circle cx={9.5} cy={y + 0.5} r={2} fill={['#af9fff', '#69d5bd', '#ffb45f'][i]} />
+            </g>
+          ))}
+          <path d="M57 22L68 33 57 44 46 33Z" fill="var(--art-top)" stroke="currentColor" />
+          <circle cx="57" cy="33" r="3" fill="var(--bright)" />
+        </svg>
+      </div>
+      <div className="grow">
+        <div className="inline">
+          <h3>三台设备，一次故障？</h3>
+          <DemoLabel />
+        </div>
+        <p>对比三份 0x9F 快照，追查电源请求的去向。</p>
+      </div>
+      <div className="inline demo-controls">
+        <div className="select-wrap">
+          <select aria-label="合成练习分支" value={branch} onChange={(e) => setBranch(e.target.value as Replay)}>
+            {Object.entries(branchNames).map(([v, t]) => (
+              <option key={v} value={v}>
+                {t}
+              </option>
+            ))}
+          </select>
+          <ChevronDown size={14} />
+        </div>
+        <Button
+          kind="soft"
+          disabled={!!state.task}
+          onClick={() => send({ op: 'demo', branch })}
+          data-testid="demo"
+        >
+          打开练习
+          <ArrowRight size={15} />
+        </Button>
+      </div>
+    </section>
+  )
+}
+export function CaseList({ rows }: { rows: IndexRow[] }) {
+  const { state, send, modal } = useUI()
+  return (
+    <div className="case-list">
+      {rows.map((row) => (
+        <div key={row.id} className={cn('case-row', state.file?.id === row.id && 'active')}>
+          <button className="case-link" disabled={!!state.task} onClick={() => send({ op: 'open', id: row.id })}>
+            <span className="case-link-icon">{row.count > 1 ? <Files size={19} /> : <FileStack size={19} />}</span>
+            <span className="case-title">
+              <strong>{row.title}</strong>
+              <small>{row.summary}</small>
+            </span>
+            <span className="case-code mono">{[...new Set(row.codes)].join(' / ')}</span>
+            {row.replay ? <DemoLabel /> : <Hint>{row.count} 份转储</Hint>}
+            <time>{stamp(row.updated)}</time>
+          </button>
+          <Button
+            icon={Trash2}
+            kind="ghost"
+            size="sm"
+            title={'移除案件 ' + row.title}
+            disabled={!!state.task}
+            onClick={() => modal('delete', row.id)}
+          />
+        </div>
+      ))}
+    </div>
+  )
+}
+export function Home() {
+  const { state, send, modal } = useUI()
+  const { history, task } = state
+  const recent = history.slice(0, 4)
+  return (
+    <main className="home scroll" data-testid="home">
+      <div className="home-content">
+        <div className="home-heading">
+          <div>
+            <span className="eyebrow">
+              KERNEL DUMP AGENT <i>/</i> 02
+            </span>
+            <h1>开始调查</h1>
+          </div>
+          <Button icon={BookOpen} kind="ghost" onClick={() => modal('guide')}>
+            快速指南 <ArrowUpRight size={14} />
+          </Button>
+        </div>
+        <section className="dropzone" aria-label="转储导入区域">
+          <MemorySlices />
+          <div className="drop-inner">
+            <div className="inline">
+              <ArrowDownToLine size={22} />
+              <h2>将转储文件拖到这里</h2>
+            </div>
+            <p>支持 1 – 3 份 Windows x64 内核转储，文件格式为 .dmp</p>
+            <Button
+              icon={FolderOpen}
+              kind="solid"
+              size="lg"
+              data-testid="import"
+              disabled={!state.engine}
+              loading={!!task}
+              onClick={() => send({ op: 'pick', append: false })}
+            >
+              选择文件 <kbd>Ctrl O</kbd>
+            </Button>
+          </div>
+        </section>
+        <div className="privacy-line">
+          <ShieldCheck size={15} />
+          原始转储仅在本机读取，使用模型前需单独授权。
+        </div>
+        {(!state.engine || state.temporary || state.locked > 0) && (
+          <Note tone="attention">
+            {state.engineIssue ??
+              (state.temporary
+                ? '系统凭据保护不可用，本次案件仅在当前会话保留。'
+                : state.locked + ' 个历史案件无法解锁，已保留原始数据。')}
+          </Note>
+        )}
+        {recent.length > 0 && (
+          <div className="home-section">
+            <div className="block-title">
+              <History size={17} />
+              <h3>最近案件</h3>
+              <div className="tail">
+                <Button size="sm" kind="ghost" onClick={() => modal('history')}>
+                  全部案件 <ArrowRight size={13} />
+                </Button>
+              </div>
+            </div>
+            <CaseList rows={recent} />
+          </div>
+        )}
+        <div className="home-section">
+          <div className="block-title">
+            <Layers3 size={17} />
+            <h3>体验联合调查</h3>
+          </div>
+          <DemoLauncher />
+        </div>
+        {!recent.length && (
+          <div className="setup-row">
+            <button onClick={() => modal('settings', 'runtime')}>
+              <MonitorCog />
+              <span>
+                <strong>调试环境</strong>
+                <small>
+                  {state.engine
+                    ? state.dia
+                      ? 'DbgEng 与 DIA 已就绪'
+                      : '基础引擎已就绪，可选装 DIA'
+                    : '调试引擎不可用'}
+                </small>
+              </span>
+              <ArrowUpRight size={15} />
+            </button>
+            <button onClick={() => modal('settings', 'model')}>
+              <Sparkles />
+              <span>
+                <strong>模型与访问</strong>
+                <small>可选本机或云端模型，支持纯离线调查</small>
+              </span>
+              <ArrowUpRight size={15} />
+            </button>
+          </div>
+        )}
+      </div>
+    </main>
+  )
+}

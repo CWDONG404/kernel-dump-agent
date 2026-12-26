@@ -1,0 +1,561 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  ArrowRight,
+  ArrowUp,
+  ChevronDown,
+  ChevronRight,
+  CircleCheck,
+  CirclePause,
+  Cpu,
+  History,
+  ListChecks,
+  LoaderCircle,
+  LockKeyhole,
+  MessageCircle,
+  Microscope,
+  Orbit,
+  PanelRightClose,
+  ScanSearch,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Square
+} from 'lucide-react'
+import { type GrantInput, type Scope, type Turn, formatSize } from '../../shared/v2/case'
+import { cn, Button, Dot, Field, Hint, hour, Note, Refs, Surface, Switch, useCase, when } from './common'
+export interface Prompt {
+  goal: string
+  scope?: Scope
+}
+function Transcript({ turn, working = false }: { turn: Turn; working?: boolean }) {
+  const [open, setOpen] = useState(false)
+  const { go } = useCase()
+  const changed = turn.endVersion !== turn.startVersion
+  const newSteps = turn.steps.filter((s) => s.source === 'new' || s.source === 'replay')
+  const historical = turn.steps.filter((s) => s.source === 'existing')
+  return (
+    <div className="turn" data-testid={working ? 'working-turn' : 'completed-turn'}>
+      <div className="author-line">
+        <span>{turn.scope === 'all' ? '全案' : '样本 ' + turn.scope}</span> · {hour(turn.at)}
+      </div>
+      <div className="question">{turn.goal}</div>
+      <div className="agent-name">
+        {working ? <LoaderCircle className="spin" size={16} /> : <Orbit size={17} />}
+        <strong>{turn.method === 'local' ? '本地调查' : (turn.modelName ?? '模型辅助')}</strong>
+        <small>
+          {turn.method === 'model' ? turn.strategy + ' · ' : ''}
+          {when(turn.elapsedMs)}
+        </small>
+      </div>
+      {!!turn.steps.length && (
+        <div className="trace">
+          <button className="trace-head" onClick={() => setOpen(!open)} aria-expanded={open || working}>
+            <ListChecks size={14} />
+            <span>
+              {working ? '正在核查' : turn.steps.length + ' 步'}
+              {newSteps.length
+                ? ' · ' + newSteps.length + ' 次' + (newSteps[0]?.source === 'replay' ? '回放' : '查询')
+                : ''}
+              {historical.length ? ' · 复用 ' + historical.length : ''}
+            </span>
+            {turn.calls > 0 && <small>{turn.calls} 次请求</small>}
+            {open || working ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+          </button>
+          {(open || working) && (
+            <div className="trace-list">
+              {turn.steps.map((step, i) => (
+                <div key={i} className="trace-item">
+                  <span>
+                    <Dot
+                      tone={
+                        step.source === 'denied'
+                          ? 'bad'
+                          : step.source === 'model'
+                            ? 'purple'
+                            : step.source === 'existing'
+                              ? 'neutral'
+                              : 'ok'
+                      }
+                    />
+                    <b>
+                      {step.sample === 'all' ? '全案' : step.sample} · {step.title}
+                    </b>
+                  </span>
+                  <p>{step.purpose}</p>
+                  <small>{step.outcome}</small>
+                  <Refs ids={step.refs} limit={3} />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {working ? (
+        <p className="thinking">根据新记录核对当前解释…</p>
+      ) : (
+        <>
+          {changed && (
+            <button className="revision-link" onClick={() => go('versions')}>
+              <History size={14} />
+              判断已更新 · v{turn.startVersion} → v{turn.endVersion}
+              <ChevronRight size={13} />
+            </button>
+          )}
+          <div className="answer">{turn.answer}</div>
+          <Refs ids={turn.refs} limit={5} />
+          {turn.modelNote && (
+            <div className="model-note">
+              <span>模型意见 · 需复核</span>
+              <p>{turn.modelNote}</p>
+              <Refs ids={turn.modelRefs ?? []} />
+            </div>
+          )}
+          {turn.hypotheses.length > 0 && (
+            <details className="hypotheses">
+              <summary>
+                <Microscope size={15} />
+                假设与反证 · {turn.hypotheses.length}
+                <ChevronDown size={14} />
+              </summary>
+              {turn.hypotheses.map((h) => (
+                <div key={h.id}>
+                  <b>{h.title}</b>
+                  <p>{h.prediction}</p>
+                  <div className="inline wrap">
+                    <Hint
+                      tone={h.verdict === 'challenged' ? 'bad' : h.verdict === 'supported' ? 'ok' : 'attention'}
+                    >
+                      {
+                        { challenged: '有反证', supported: '有支持', blocked: '证据不足', open: '待验证' }[
+                          h.verdict
+                        ]
+                      }
+                    </Hint>
+                    <Refs ids={[...h.against, ...h.support]} />
+                  </div>
+                  <small>{h.next}</small>
+                </div>
+              ))}
+            </details>
+          )}
+          <small className={cn('stop-text', turn.steps.some((s) => s.source === 'denied') && 'attention')}>
+            <CirclePause size={13} />
+            {turn.stop}
+          </small>
+        </>
+      )}
+    </div>
+  )
+}
+
+export function Chat({ prompt, consumed }: { prompt?: Prompt; consumed: () => void }) {
+  const { file, sample, page, scope, select, state, settings, showAgent, send, modal, busy, agentOpen } = useCase()
+  const [value, setValue] = useState('')
+  const [useModel, setUseModel] = useState(false)
+  const [strategy, setStrategy] = useState<'D3' | 'B+'>('D3')
+  const [pending, setPending] = useState<Prompt>()
+  const [configure, setConfigure] = useState(false)
+  const [grant, setGrant] = useState<GrantInput>({
+    fields: { names: false, question: false, versions: false },
+    pause: false,
+    requests: 6,
+    bytes: 160000
+  })
+  const [turns, setTurns] = useState(10)
+  const [menu, setMenu] = useState(false)
+  const log = useRef<HTMLDivElement>(null)
+  const input = useRef<HTMLTextAreaElement>(null)
+  const busyRef = useRef(false)
+  const multi = file.samples.length > 1
+  const model = useModel && !!settings?.capabilities
+  const granted =
+    settings?.configId === file.grant?.configId &&
+    file.grant &&
+    Date.parse(file.grant.expires) > Date.now() &&
+    file.grant.remaining > 0 &&
+    (scope === 'all'
+      ? file.samples.every((s) => file.grant?.scope.includes(s.id))
+      : file.grant.scope.includes(scope))
+  const consent = granted ? file.grant : undefined
+  const investigate = async (draft: Prompt, permission?: GrantInput) => {
+    if (!draft.goal.trim() || busy || busyRef.current) return
+    const target = draft.scope ?? scope
+    if (model && !permission && (!granted || target !== scope || configure)) {
+      setPending(draft)
+      return
+    }
+    busyRef.current = true
+    setValue('')
+    setPending(undefined)
+    setMenu(false)
+    setConfigure(false)
+    try {
+      const result = await send({
+        op: 'ask',
+        input: {
+          goal: draft.goal.trim(),
+          scope: target,
+          method: model ? 'model' : 'local',
+          strategy,
+          grant: permission
+        }
+      })
+      if (!result.ok) setValue(draft.goal)
+    } finally {
+      busyRef.current = false
+      input.current?.focus()
+    }
+  }
+  useEffect(() => {
+    if (!prompt) return
+    if (!busy) {
+      consumed()
+      void investigate(prompt)
+    }
+  }, [prompt, busy])
+  useEffect(() => {
+    if (!agentOpen) return
+    const el = log.current
+    const last = el?.querySelector<HTMLElement>('.turn:last-child')
+    if (el && last) {
+      // 保留新一轮问题和回答的开头，长答复允许用户自行向下核查。
+      const top = last.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop - 15
+      el.scrollTop = state.draft ? el.scrollHeight : Math.max(0, top)
+    }
+  }, [file.turns.length, state.draft?.steps.length, state.draft?.id, agentOpen])
+  useEffect(() => {
+    const el = input.current
+    if (el) {
+      el.style.height = 'auto'
+      el.style.height = Math.min(144, Math.max(50, el.scrollHeight)) + 'px'
+    }
+  }, [value, agentOpen])
+  const questions =
+    multi && scope === 'all'
+      ? [
+          '这几次蓝屏是同一个问题吗？',
+          '请寻找能够推翻共同缺陷的证据',
+          '哪份样本最值得进一步分析？',
+          '目前交给研发还缺什么证据？'
+        ]
+      : [
+          '为什么优先检查这个驱动？',
+          '尝试推翻当前判断，它可能只是受害者吗？',
+          '继续检查其他线程',
+          '当前符号能支持这个判断吗？'
+        ]
+  const draft = state.draft
+  const ready = !!file.judgments.length
+  return (
+    <aside className={cn('copilot', !agentOpen && 'hidden')} aria-label="调查助手">
+      <header>
+        <Orbit size={19} className="purple" />
+        <h3>调查助手</h3>
+        <div className="grow" />
+        <Button
+          icon={SlidersHorizontal}
+          kind="ghost"
+          title="调查方式和授权"
+          size="sm"
+          onClick={() => setMenu(!menu)}
+        />
+        <Button
+          icon={PanelRightClose}
+          kind="ghost"
+          title="收起调查助手"
+          size="sm"
+          onClick={() => showAgent(false)}
+        />
+      </header>
+      {menu && (
+        <div className="chat-menu">
+          <div className="inline">
+            <strong>调查方式</strong>
+            <div className="grow" />
+            <button className="link" onClick={() => modal('settings', 'model')}>
+              配置模型 <ArrowRight size={13} />
+            </button>
+          </div>
+          <button
+            className={cn('mode-button', !model && 'active')}
+            disabled={busy}
+            onClick={() => {
+              setUseModel(false)
+              setMenu(false)
+            }}
+          >
+            <Cpu size={16} />
+            <div>
+              <b>本地规则</b>
+              <small>只用本地工具与专业检查，不调用模型</small>
+            </div>
+          </button>
+          <button
+            className={cn('mode-button', model && 'active')}
+            disabled={busy}
+            onClick={() => {
+              if (!settings?.capabilities) return modal('settings', 'model')
+              setUseModel(true)
+            }}
+          >
+            <Sparkles size={16} />
+            <div>
+              <b>{settings?.capabilities ? settings.model : '模型辅助'}</b>
+              <small>{settings?.capabilities ? '由模型选择已授权的调查动作' : '需先配置并测试连接'}</small>
+            </div>
+          </button>
+          {model && (
+            <>
+              <Field label="三轮内的动作选择">
+                <select
+                  value={strategy}
+                  disabled={busy}
+                  onChange={(e) => setStrategy(e.target.value as 'D3' | 'B+')}
+                >
+                  <option value="D3">D3 · 自主组合调查路径</option>
+                  <option value="B+">B+ · 选择固定检查批次</option>
+                </select>
+              </Field>
+              <Switch label="下次提问时重设授权" checked={configure} onChange={setConfigure} />
+              {file.grant && (
+                <Button size="sm" onClick={() => send({ op: 'revoke' })}>
+                  撤销案件授权
+                </Button>
+              )}
+            </>
+          )}
+          <small>每个问题最多 8 个动作、90 秒。模型模式另限 3 次请求。</small>
+        </div>
+      )}
+      <div className="chat-log scroll" ref={log}>
+        {file.turns.length > turns && (
+          <Button kind="ghost" size="sm" onClick={() => setTurns(turns + 10)}>
+            显示更早的调查
+          </Button>
+        )}
+        {!file.turns.length && !draft && (
+          <div className="chat-intro">
+            <div className="agent-name">
+              <span className="orbit-icon">
+                <Orbit size={22} />
+              </span>
+              <div>
+                <h3>{ready ? '继续调查' : '正在读取现场'}</h3>
+                <small>
+                  {file.evidence.length} 条本案记录 · {file.samples.length} 个样本
+                </small>
+              </div>
+            </div>
+            <p>
+              {file.replay
+                ? '这是合成练习。试着追问交接状态，观察新证据如何改变判断。'
+                : model
+                  ? '模型可在授权范围内选择样本、调用只读工具并核对假说。'
+                  : '当前使用本地规则。可解释已有证据，也可针对线程、现场或符号发起补查。'}
+            </p>
+            <div className="questions">
+              {questions.map((q, i) => (
+                <button
+                  key={q}
+                  disabled={busy || !ready}
+                  data-testid={'suggestion-' + i}
+                  onClick={() => investigate({ goal: q })}
+                >
+                  {i === 1 ? <ScanSearch size={15} /> : <MessageCircle size={15} />}
+                  <span>{q}</span>
+                  <ArrowRight size={14} />
+                </button>
+              ))}
+            </div>
+            {!model && (
+              <button
+                className="link connect-link"
+                onClick={() => (settings?.capabilities ? setUseModel(true) : modal('settings', 'model'))}
+              >
+                <Sparkles size={14} />
+                {settings?.capabilities ? '使用已测试的模型' : '接入自己的模型'}
+              </button>
+            )}
+          </div>
+        )}
+        {file.turns.slice(-turns).map((t) => (
+          <Transcript key={t.id} turn={t} />
+        ))}
+        {draft && <Transcript key={draft.id} working turn={draft} />}
+      </div>
+      <div className="composer-box">
+        {file.turns.length > 0 && !busy && (
+          <div className="quick-row">
+            {[questions[1]!, questions.at(-1)!].map((q, i) => (
+              <button key={q} onClick={() => investigate({ goal: q })}>
+                {i === 0 ? '寻找反例' : scope === 'all' && multi ? '交接缺口' : '核对符号'}
+              </button>
+            ))}
+            <button onClick={() => modal('tool', undefined, sample.id)}>只读工具</button>
+          </div>
+        )}
+        <div className="composer">
+          {page === 'symbols' && scope === 'all' && multi && (
+            <div className="scope-hint">
+              正在核对 {sample.id}，提问范围为全案。
+              <button className="link" onClick={() => select(sample.id)}>
+                只问 {sample.id}
+              </button>
+            </div>
+          )}
+          <div className="composer-top">
+            <span className="scope-select">
+              <TargetGlyph />
+              <select
+                aria-label="提问范围"
+                disabled={busy}
+                value={multi ? scope : sample.id}
+                onChange={(e) => select(e.target.value as Scope)}
+              >
+                {multi && <option value="all">全案 · {file.samples.length} 份</option>}
+                {file.samples.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    样本 {s.id}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown size={11} />
+            </span>
+            {model && consent && (
+              <small>
+                {consent.remaining} 次 · {formatSize(consent.byteBalance)}
+              </small>
+            )}
+          </div>
+          <textarea
+            ref={input}
+            rows={2}
+            disabled={!ready}
+            value={value}
+            placeholder={scope === 'all' && multi ? '询问这些样本，或提出新的假设…' : '询问现场、驱动或继续补查…'}
+            aria-label="调查问题"
+            maxLength={2400}
+            onChange={(e) => setValue(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                void investigate({ goal: value })
+              }
+            }}
+          />
+          <div className="inline composer-actions">
+            <button className="method" title="切换调查方式" onClick={() => setMenu(!menu)}>
+              {model ? <Sparkles size={14} /> : <Cpu size={14} />}
+              <span>{model ? settings?.model : '本地规则'}</span>
+              <ChevronDown size={12} />
+            </button>
+            <div className="grow" />
+            {busy && draft ? (
+              <Button
+                icon={Square}
+                size="sm"
+                kind="danger"
+                title="停止调查"
+                onClick={() => send({ op: 'cancel' })}
+              />
+            ) : (
+              <Button
+                data-testid="send"
+                icon={ArrowUp}
+                kind="solid"
+                title="发送问题"
+                disabled={busy || !value.trim()}
+                onClick={() => investigate({ goal: value })}
+              />
+            )}
+          </div>
+        </div>
+        <div className="composer-security">
+          <LockKeyhole size={12} />
+          {model ? '仅发送已授权的字段 · 每轮至多 3 次请求' : '仅本机处理 · 不调用模型'}
+        </div>
+      </div>
+      {pending && (
+        <Surface
+          title="本案模型授权"
+          icon={ShieldCheck}
+          sub={settings?.model}
+          onClose={() => {
+            setValue(pending.goal)
+            setPending(undefined)
+          }}
+          foot={
+            <>
+              <Button
+                onClick={() => {
+                  setValue(pending.goal)
+                  setPending(undefined)
+                }}
+              >
+                取消
+              </Button>
+              <Button kind="solid" onClick={() => investigate(pending, grant)}>
+                查看完整请求 <ArrowRight size={16} />
+              </Button>
+            </>
+          }
+        >
+          <div className="form-stack">
+            <Note>
+              授权仅覆盖{(pending.scope ?? scope) === 'all' ? '当前全案样本' : '样本 ' + (pending.scope ?? scope)}
+              。默认发送问题类型、停止码、模块别名与符号状态、提取的现场特征、记录编号和可选动作。授权最长 8 小时。
+            </Note>
+            {(['names', 'versions', 'question'] as const).map((k, i) => (
+              <Switch
+                key={k}
+                label={['模块名称', '系统与模块版本', '问题原文'][i]!}
+                detail={
+                  ['保留可识别的模块基础名', '允许对照驱动版本和系统构建', '可能包含敏感文字，每个新问题单独确认'][
+                    i
+                  ]
+                }
+                checked={grant.fields[k]}
+                onChange={(v) => setGrant({ ...grant, fields: { ...grant.fields, [k]: v } })}
+              />
+            ))}
+            <div className="form-grid">
+              <Field label="案件请求次数">
+                <select
+                  value={grant.requests}
+                  onChange={(e) => setGrant({ ...grant, requests: Number(e.target.value) })}
+                >
+                  {[1, 3, 6, 12, 30].map((n) => (
+                    <option key={n} value={n}>
+                      {n} 次
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="正文总量上限">
+                <select
+                  value={grant.bytes}
+                  onChange={(e) => setGrant({ ...grant, bytes: Number(e.target.value) })}
+                >
+                  {[32000, 72000, 160000, 512000, 1000000].map((n) => (
+                    <option key={n} value={n}>
+                      {formatSize(n)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+            <Switch
+              label="每次补查后均暂停确认"
+              detail="关闭时，后续请求可在本案的授权范围内自动发送。实际正文逐次留存。"
+              checked={grant.pause}
+              onChange={(pause) => setGrant({ ...grant, pause })}
+            />
+          </div>
+        </Surface>
+      )}
+    </aside>
+  )
+}
+function TargetGlyph() {
+  return <CircleCheck size={13} />
+}
