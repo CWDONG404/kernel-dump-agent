@@ -1,0 +1,545 @@
+// 只接受代码生成的材料。正式窗口不注册测试后门，操作经过生产 preload 与真实的 DbgEng。
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdirSync, readFileSync, writeFileSync, existsSync, lstatSync, realpathSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { fixtureDump } from './fixture-dump.mjs'
+import { powerFixture } from './v2-native-fixture.mjs'
+import { createDesktopRun, disposeDesktopRun, launchDesktop, createDesktopModel } from './v2-desktop-driver.mjs'
+
+const archive = process.argv.includes('--archive')
+const directory = archive ? 'installer' : 'desktop'
+const report = {
+  artifact: directory,
+  material: 'generated-only',
+  model: 'mock-loopback',
+  screens: [],
+  results: []
+}
+let folder = realpathSync('.')
+for (const leaf of ['release', 'verification', directory]) {
+  folder = join(folder, leaf)
+  if (!existsSync(folder)) mkdirSync(folder)
+  assert(lstatSync(folder).isDirectory() && realpathSync.native(folder).toLowerCase() === folder.toLowerCase())
+}
+function result(label) {
+  report.results.push(label)
+  console.log('✔ ' + label)
+}
+const hash = (a) => createHash('sha256').update(a).digest('hex')
+function output(name) {
+  assert.match(name, /^[\w-]+\.(?:png|json|html)$/)
+  const path = join(folder, name)
+  if (existsSync(path)) assert(lstatSync(path).isFile() && lstatSync(path).nlink === 1)
+  return path
+}
+const root = createDesktopRun('ui')
+const mock = await createDesktopModel()
+const native = fixtureDump()
+const trials = [
+  ['合成 · 线程异常.dmp', native],
+  ['合成 · 多设备电源.dmp', powerFixture()],
+  ['合成 · 完全重复.dmp', native],
+  ['合成 · 损坏的转储.dmp', Buffer.alloc(2048)]
+].map(([name, data]) => {
+  const path = join(root, name)
+  writeFileSync(path, data, { flag: 'wx' })
+  return { path, hash: hash(data) }
+})
+async function check(d, scale) {
+  const { app, page } = d
+  const links = []
+  page.setDefaultTimeout(7500)
+  page.on('request', (r) => {
+    if (/^https?:|^wss?:/i.test(r.url())) links.push(r.url().split(':')[0])
+  })
+  const test = (id) => page.getByTestId(id)
+  const btn = (name) => page.getByRole('button', { name, exact: true })
+  const text = (t) => page.getByText(t, { exact: true })
+  const key = (key) => page.keyboard.press(key)
+  const nav = (k) => test('nav-' + k).click()
+  const idle = async () => d.waitForState((s) => !s.task)
+  const close = async () => {
+    const before = await page.locator('dialog[open]').count()
+    assert(before)
+    await key('Escape')
+    await page.waitForFunction((n) => document.querySelectorAll('dialog[open]').length < n, before)
+  }
+  const resize = async (w, h) => {
+    await app.evaluate(
+      ({ BrowserWindow }, [w, h]) => {
+        const b = BrowserWindow.getAllWindows()[0]
+        if (b.isMaximized()) b.unmaximize()
+        b.setContentSize(w, h)
+      },
+      [w, h]
+    )
+    await page.waitForFunction(([w, h]) => Math.abs(innerWidth - w) < 2 && Math.abs(innerHeight - h) < 2, [w, h])
+  }
+  const screen = async (name, delay = 225) => {
+    if (delay) await page.waitForTimeout(delay)
+    const metrics = await page.evaluate(() => {
+      const overs = []
+      for (const el of document.querySelectorAll(
+        '.shell,.top-bar,.page-header,.workspace,.stage,.page-content,.home,.chat-log,.composer-box,.copilot,.status-bar,.surface[open],.surface-body,.settings-body,.form-stack,.raw-layout,.graph-toolbar,.report-view,.dialog-pad,.scene-list,.module-table,.matrix-wrap,.symbol-config,.nav-upper'
+      )) {
+        const rect = el.getBoundingClientRect()
+        if (!rect.width || !rect.height) continue
+        if (el.scrollWidth > el.clientWidth + 3 || rect.left < -2 || rect.right > innerWidth + 2)
+          overs.push([el.className, el.scrollWidth, el.clientWidth, rect.left, rect.right])
+      }
+      return {
+        w: innerWidth,
+        h: innerHeight,
+        dpr: devicePixelRatio,
+        overs,
+        theme: document.documentElement.dataset.theme
+      }
+    })
+    const image = await page.screenshot({ path: output(name + '.png'), animations: 'disabled', scale: 'device' })
+    assert.ok(image.length > 5000, '截图异常')
+    assert.ok(Math.abs(metrics.dpr - scale) < 0.02)
+    report.screens.push({ name, ...metrics, sha256: hash(image) })
+    assert.deepEqual(metrics.overs, [], name + ' 横向溢出')
+  }
+  const drag = async (files) => {
+    for (const file of files) assert(trials.some((x) => x.path === file))
+    const cdp = await page.context().newCDPSession(page)
+    try {
+      for (const type of ['dragEnter', 'dragOver', 'drop']) {
+        await cdp.send('Input.dispatchDragEvent', {
+          type,
+          x: 440,
+          y: 300,
+          data: { files, items: [], dragOperationsMask: 1 }
+        })
+      }
+    } finally {
+      await cdp.detach()
+    }
+  }
+  const idleToast = async () => {
+    const toast = page.locator('.toast')
+    if (await toast.isVisible()) await toast.click()
+  }
+  const openDemo = async (branch) => {
+    await page.getByLabel('合成练习分支').selectOption(branch)
+    await test('demo').click()
+    if (branch === 'counterexample' && scale === 1) {
+      await page.locator('.progress-item').waitFor()
+      await screen('analysis', 25)
+    }
+    const { file } = await d.waitForState((s) => s.file?.replay === branch && !s.task)
+    assert(file.samples.length === 3 && file.judgments.length)
+    return file
+  }
+  const reviewGraph = async (suffix) => {
+    await nav('graph')
+    await page.locator('[data-node]').first().waitFor()
+    const graph = page.locator('.canvas')
+    assert((await graph.locator('[data-node]').count()) >= 8)
+    await page.mouse.move(12, 9)
+    await screen('graph' + suffix)
+    const choice = graph.locator('[data-node].level-conflict').first()
+    await choice.click()
+    await page.locator('.inspect-data .refs').waitFor()
+    await screen('graph-selected' + suffix)
+    await btn('聚焦关联').click()
+    assert((await graph.locator('[data-node]').count()) < 10)
+    await page.locator('.inspection button.ref').first().click()
+    await test('raw-content').waitFor()
+    await close()
+    await btn('还原全图').click()
+    await btn('取消选择').click()
+    await btn('展开细节').click()
+    await page.waitForFunction(() => document.querySelectorAll('[data-node]').length >= 19)
+    await screen('graph-detail' + suffix)
+    const find = page.getByPlaceholder('查找节点或编号')
+    await find.fill('AsterFlt')
+    await find.press('Enter')
+    await page.locator('[data-node].found.selected').waitFor()
+    await btn('放大').click()
+    await btn('缩小').click()
+    await btn('适应窗口').click()
+    await find.clear()
+    await btn('关键路径').click()
+    await page.locator('[data-edge]').first().focus()
+    await key('Enter')
+    await page.locator('.edge-endpoints').waitFor()
+    await page.locator('.inspection button.ref').first().click()
+    await test('raw-content').waitFor()
+    await close()
+  }
+  await test('home').waitFor()
+  if (scale !== 1) {
+    await resize(892, 612)
+    await screen('small-' + scale * 100)
+    await test('history').click()
+    await page.locator('dialog .case-link').filter({ hasText: '已复查的待机调查' }).first().click()
+    await d.waitForState((s) => s.file?.title === '已复查的待机调查' && !s.task)
+    await screen('small-results-' + scale * 100)
+    await test('show-agent').click()
+    await screen('small-chat-' + scale * 100)
+    await btn('收起调查助手').click()
+    await nav('compare')
+    await screen('small-compare-' + scale * 100)
+    await reviewGraph('-' + scale * 100)
+    await nav('symbols')
+    await screen('small-symbols-' + scale * 100)
+    await key('Control+,')
+    await screen('small-settings-' + scale * 100)
+    await close()
+    await test('report').click()
+    await btn('离线报告').click()
+    await screen('small-report-' + scale * 100)
+    await close()
+    assert.deepEqual(links, [])
+    assert.deepEqual(d.errors, [])
+    result('窗口 ' + scale * 100 + '% · 历史、助手、对比、图谱、符号、设置、报告')
+    return
+  }
+  await resize(1440, 900)
+  const initial = await d.snapshot()
+  assert.equal(initial.engine, true)
+  assert.equal(initial.dia, !archive)
+  await screen('home')
+  await test('history').click()
+  await text('还没有案件').waitFor()
+  await screen('empty')
+  await close()
+  await key('Control+k')
+  await page.getByPlaceholder('输入操作、页面或案件名称…').fill('快速指南')
+  await key('Enter')
+  await page.locator('dialog.guide,dialog .guide').waitFor()
+  await screen('guide')
+  await close()
+  await btn('切换至浅色').click()
+  await screen('home-light')
+  await btn('切换至深色').click()
+  await resize(905, 625)
+  await screen('small-home')
+  await resize(1440, 900)
+  result('首次打开 · 空历史、快捷键、明暗主题与窄窗口')
+  const before = await openDemo('counterexample')
+  const pair = (f) => f.judgments.at(-1).pairs.find((p) => p.left === 'B' && p.right === 'C')
+  assert.notEqual(pair(before).kind, 'separate')
+  await screen('overview')
+  await test('suggestion-1').click()
+  await test('completed-turn').waitFor()
+  const { file } = await d.waitForState((s) => s.file?.turns.length === 1 && !s.task)
+  assert.equal(pair(file).kind, 'separate')
+  const added = file.evidence.slice(before.evidence.length).filter((e) => e.op === 'wait')
+  assert.deepEqual(added.map((e) => e.target).sort(), ['B', 'C'])
+  const direct = await page.locator('.finding-header .refs .ref').allTextContents()
+  assert.ok(added.every((e) => direct.includes(e.id)))
+  await screen('result')
+  await page.locator('.trace-head').first().click()
+  await page.locator('.trace-item').first().waitFor()
+  await screen('chat')
+  await page.locator('.trace-head').first().click()
+  await page.locator('.hypotheses summary').first().click()
+  assert((await page.locator('.hypotheses[open]>div').count()) > 0)
+  await page.locator('.finding-header .refs .ref').first().click()
+  await test('raw-content').waitFor()
+  await page.getByPlaceholder('在完整原文中查找').fill('state')
+  await page.locator('mark').waitFor()
+  await screen('evidence')
+  await close()
+  await nav('compare')
+  await screen('compare')
+  await page.getByLabel('仅显示差异').check()
+  await page.locator('.matrix tbody tr.different').first().waitFor()
+  assert.equal(await page.locator('tbody tr:not(.different)').count(), 0)
+  assert(
+    !(await page
+      .locator('tbody')
+      .innerText()
+      .then((text) => /0xffff/i.test(text)))
+  )
+  await screen('differences')
+  await page.locator('.pair-picker button').last().click()
+  await page.getByLabel('仅显示差异').uncheck()
+  await reviewGraph('')
+  result('联合查证 · B / C 从初判到反例，直达两份新记录和图谱连线')
+  await nav('symbols')
+  await screen('symbols')
+  await page.getByLabel('查找模块').fill('HorizonHid')
+  await page.locator('button.module-row').first().click()
+  await text('PDB 身份与来源').waitFor()
+  await screen('module')
+  await close()
+  await nav('records')
+  await screen('records')
+  await page.getByLabel('筛选记录').selectOption('missing')
+  assert((await page.locator('.record').count()) > 0)
+  await page.getByLabel('搜索记录').fill('无法匹配的编号-ZZ')
+  await text('未找到相符记录').waitFor()
+  await page.getByLabel('筛选记录').selectOption('')
+  await page.getByLabel('搜索记录').clear()
+  await btn('只读工具').first().click()
+  await screen('tool')
+  await btn('执行查询').click()
+  await test('raw-content').waitFor()
+  await close()
+  await idleToast()
+  await nav('lab')
+  await screen('lab')
+  await btn('添加复测').click()
+  await page.getByLabel('构建或驱动版本').fill('build-lab-42')
+  await page.getByLabel('场景与触发条件').fill('合成练习的唤醒观察')
+  await page.getByLabel('相同结果的次数').fill('12')
+  await page.getByLabel('控制变量与备注').fill('仅用于验收 <sample> & 合成备注')
+  await screen('trial')
+  await btn('保存复测').click()
+  await d.waitForState((s) => s.file?.experiments.length === 1 && !s.task)
+  await idleToast()
+  await nav('versions')
+  await screen('versions')
+  await page.getByTitle('重命名案件').click()
+  await page.getByLabel('案件名称').fill('已复查的待机调查')
+  await btn('保存').click()
+  await d.waitForState((s) => s.file?.title === '已复查的待机调查' && !s.task)
+  result('模块和完整调试记录 · 范围筛选、只读补查、复测和历史版本')
+
+  await test('report').click()
+  await test('summary').waitFor()
+  const summary = await test('summary').innerText()
+  assert(!summary.includes('AsterFlt') && !summary.includes('合成备注'))
+  await screen('summary')
+  await test('copy-report').click()
+  await idle()
+  assert.equal(await d.copied(), summary)
+  await idleToast()
+  await btn('离线报告').click()
+  const frame = page.frameLocator('iframe')
+  await frame.locator('h1').waitFor()
+  await screen('report')
+  await d.queueSave(join(root, 'offline.html'))
+  await test('export-report').click()
+  await d.waitForState((s) => !s.task && existsSync(join(root, 'offline.html')))
+  const html = readFileSync(join(root, 'offline.html'), 'utf8')
+  assert(html.includes('内核崩溃调查报告') && html.includes('合成回放') && !/<script\b/i.test(html))
+  assert(!html.includes('AsterFlt') && !html.includes('合成备注') && !html.includes(root))
+  writeFileSync(output('example-report.html'), html)
+  await idleToast()
+  await page.getByRole('switch', { name: /显示模块名/ }).click()
+  await frame.locator('body').getByText('AsterFlt.sys', { exact: false }).first().waitFor()
+  await page.getByRole('switch', { name: /复测原文/ }).click()
+  await frame
+    .getByText(/仅用于验收 <sample> & 合成备注/)
+    .first()
+    .waitFor()
+  await page.getByRole('switch', { name: /显示模块名/ }).click()
+  await frame.getByText('AsterFlt.sys', { exact: false }).first().waitFor({ state: 'hidden' })
+  await frame
+    .getByText(/仅用于验收 <sample> & 合成备注/)
+    .first()
+    .waitFor()
+  await frame.locator('h1').waitFor()
+  await close()
+  await test('history').click()
+  await screen('history')
+  await close()
+  result('交接 · 摘要和 HTML 分开预览，模拟剪贴板、默认脱敏与模块名可见性')
+  await page.getByTitle('开始页', { exact: true }).click()
+  await test('home').waitFor()
+  await d.queueOpen([trials[3].path])
+  await test('import').click()
+  await page.locator('.toast.bad').waitFor()
+  await screen('error')
+  await page.locator('.toast.bad').click()
+  await page.locator('.toast.bad').waitFor({ state: 'hidden' })
+  await drag([trials[0].path])
+  const one = await d.waitForState((s) => s.file?.samples[0]?.open?.value.code === 0x7e && !s.task)
+  assert(!one.file.replay && one.file.evidence.some((e) => e.source === 'dbgeng'))
+  await screen('single')
+  await btn('WinDbg 接管').click()
+  await page.getByLabel('记录标题').fill('人工核对 · 合成文件')
+  const note = 'a'.repeat(28000) + ' 分段查找唯一锚点 ' + '后续观察'.repeat(17560)
+  await page.locator('dialog textarea').fill(note)
+  await btn('保存补证').click()
+  await d.waitForState((s) => !s.task && s.file.evidence.some((e) => e.op === 'manual'))
+  await idleToast()
+  await page.locator('.trial-list .ref').first().click()
+  await page.getByPlaceholder('在完整原文中查找').fill('分段查找唯一锚点')
+  await page.locator('mark').waitFor()
+  await screen('long-record')
+  await btn('下一段').click()
+  await close()
+  await nav('symbols')
+  await screen('symbols-native')
+  await nav('overview')
+  await page.getByLabel('调查问题').fill('帮我继续检查其他线程')
+  await test('send').click()
+  const follow = await d.waitForState((s) => s.file.turns.length && !s.task)
+  assert(follow.file.evidence.some((e) => e.op === 'threads' && e.source === 'dbgeng'))
+  await screen('deep-local')
+  await drag([trials[1].path, trials[2].path])
+  await btn('追加到当前案件').click()
+  const three = await d.waitForState((s) => s.file.samples.length === 3 && !s.task)
+  assert.equal(three.file.judgments.at(-1).pairs.find((p) => p.left === 'A' && p.right === 'C').kind, 'duplicate')
+  await nav('compare')
+  await screen('native-comparison')
+  await nav('overview')
+  await test('select-B').click()
+  await nav('symbols')
+  await btn('微软公共符号').click()
+  await test('deny').waitFor()
+  assert.ok(['pdb', 'image'].includes((await d.snapshot()).preview?.kind))
+  await screen('symbols-permission')
+  await test('deny').click()
+  await idle()
+  await idleToast()
+  for (let i = 0; i < 88; i++) {
+    const response = await d.send({
+      op: 'manual',
+      entry: { sample: 'B', title: '压力回填 ' + (i + 1), text: '本地生成的观察 ' + i }
+    })
+    assert(response.ok)
+  }
+  await nav('records')
+  const more = page.getByRole('button', { name: /加载后续记录/ })
+  await more.click()
+  assert((await page.locator('.record').count()) > 80)
+  await page.getByLabel('搜索记录').fill('压力回填 88')
+  await page.locator('.record').first().click()
+  await test('raw-content').waitFor()
+  assert((await test('raw-content').innerText()).includes('本地生成的观察 87'))
+  await close()
+  result('原生读盘 · 异常输入、实际拖放、单案追问、联查查重、手工长文与分页')
+  await key('Control+n')
+  await test('home').waitFor()
+  await openDemo('counterexample')
+  await test('settings').click()
+  await screen('settings')
+  await test('setting-runtime').click()
+  await screen('runtime')
+  await test('setting-model').click()
+  const { profile } = mock
+  await test('provider').selectOption(profile.provider)
+  await test('endpoint').fill(profile.baseUrl)
+  await test('model-name').fill(profile.model)
+  await page
+    .locator('select')
+    .filter({ has: page.locator('option[value="responses"]') })
+    .selectOption('chat')
+  await test('api-key').fill(profile.apiKey)
+  await test('save-model').click()
+  await page.waitForFunction(async () => (await window.kda.settings()).keyState === 'memory')
+  assert.equal(mock.probes.length, 0)
+  await idleToast()
+  await test('probe').click()
+  await test('consent').waitFor()
+  assert.equal(mock.probes.length, 0)
+  await test('consent').click()
+  await page.locator('.probe-results').waitFor()
+  assert.equal(mock.probes.length, 3)
+  await idleToast()
+  await close()
+  await btn('使用已测试的模型').click()
+  const secretText = '合成提问 · 请反驳共同缺陷意见 本行不应上传'
+  await page.getByLabel('调查问题').fill(secretText)
+  await test('send').click()
+  await text('本案模型授权').waitFor()
+  await screen('grant')
+  await page.getByRole('button', { name: '查看完整请求' }).click()
+  await test('consent').waitFor()
+  assert.equal(mock.requests.length, 0)
+  const preview = await page.locator('.consent-text').textContent()
+  assert(!preview.includes('本行不应上传') && !preview.includes('AsterFlt') && !preview.includes(profile.apiKey))
+  await screen('permission')
+  await test('consent').click()
+  const investigation = await d.waitForState((s) => s.file.turns.length && !s.task)
+  assert.equal(mock.requests.length, 3)
+  assert.equal(mock.requests[0].body, preview)
+  assert.equal(pair(investigation.file).kind, 'separate')
+  assert.equal(investigation.file.turns[0].actions, 2)
+  assert(mock.requests.every((x) => !x.body.includes('本行不应上传') && !x.body.includes('AsterFlt')))
+  await page.locator('.model-note').waitFor()
+  await screen('model-result')
+  await test('settings').click()
+  await test('setting-privacy').click()
+  await screen('privacy')
+  await btn('撤销本案授权').click()
+  await d.waitForState((s) => !s.file.grant)
+  await close()
+  await idleToast()
+  assert.deepEqual(mock.failures, [])
+  result('受控回环 · 真实 HTTP 探测、案件授权、预览字节、两步补查和撤销')
+  await resize(1280, 720)
+  await nav('compare')
+  await screen('medium-compare')
+  await btn('切换至浅色').click()
+  await nav('overview')
+  await screen('overview-light')
+  await nav('graph')
+  await page.mouse.move(12, 9)
+  await screen('graph-light')
+  await btn('切换至深色').click()
+  await resize(1080, 660)
+  await nav('overview')
+  await screen('compact')
+  await nav('symbols')
+  await screen('compact-symbols')
+  await resize(860, 580)
+  await screen('minimum')
+  await key('Control+k')
+  await screen('palette')
+  await close()
+  assert.deepEqual(d.errors, [])
+  assert.deepEqual(links, [], '渲染页面不应有外部网络请求')
+  result('窗口 · 1440×900、1280×720、1080×660、905×625、860×580，渲染页未发起外部请求')
+}
+try {
+  for (const scale of [1, 1.25, 1.5]) {
+    const d = await launchDesktop(root, { archive, scale })
+    try {
+      await check(d, scale)
+    } catch (error) {
+      console.error('未处理异常', d.errors)
+      for (const f of d.page.frames()) {
+        console.error(
+          '状态',
+          await f
+            .evaluate(() => {
+              const el = document.querySelector('iframe') ?? document.querySelector('main') ?? document.body
+              return [
+                document.visibilityState,
+                innerWidth,
+                innerHeight,
+                el.clientWidth,
+                el.clientHeight,
+                getComputedStyle(el).visibility,
+                document.querySelector('dialog[open]')?.ariaLabel,
+                document.activeElement?.tagName,
+                document.readyState,
+                location.protocol,
+                document.body.textContent?.includes('AsterFlt'),
+                [document.documentElement, document.body, el].map((x) => [
+                  x?.tagName,
+                  x?.offsetWidth,
+                  x?.offsetHeight,
+                  getComputedStyle(x).display,
+                  getComputedStyle(x).contentVisibility,
+                  x.getBoundingClientRect().y
+                ])
+              ]
+            })
+            .catch(() => null)
+        )
+      }
+      await d.page.screenshot({ path: output('failure.png') }).catch(() => {})
+      throw error
+    } finally {
+      await d.close()
+    }
+  }
+  for (const t of trials) assert.equal(hash(readFileSync(t.path)), t.hash)
+  result('所有输入内容与导入前一致')
+  report.complete = true
+  console.log('真实截图 ' + report.screens.length + ' 张 · ' + directory)
+} finally {
+  writeFileSync(output('ui-results.json'), JSON.stringify(report, null, 2) + '\n')
+  mock.close()
+  await disposeDesktopRun(root)
+}

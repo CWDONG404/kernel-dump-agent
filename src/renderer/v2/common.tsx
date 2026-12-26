@@ -414,6 +414,7 @@ export function Surface({
   useEffect(() => {
     const el = dialog.current!
     el.showModal()
+    el.querySelector<HTMLElement>('[data-autofocus]')?.focus({ preventScroll: true })
     return () => {
       el.close()
     }

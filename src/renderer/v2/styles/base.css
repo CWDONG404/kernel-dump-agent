@@ -957,11 +957,11 @@ kbd {
 .collapsed .sidebar :is(.nav-item, .new-case, .sample-link) {
   justify-content: center;
   padding: 0;
-  min-width: 33px;
+  min-width: 32px;
 }
 .collapsed .nav-upper,
 .collapsed .nav-bottom {
-  padding-inline: 10px;
+  padding-inline: 6px;
 }
 .collapsed .nav-heading {
   border-top: 1px solid var(--line);
@@ -1433,5 +1433,19 @@ progress::-webkit-progress-value {
   }
   .nav-bottom {
     padding-block: 6px;
+  }
+  .collapsed .nav-upper {
+    gap: 2px;
+    padding-block: 8px;
+  }
+  .collapsed .nav-heading {
+    margin-top: 5px;
+    min-height: 5px;
+  }
+  .collapsed .sample-link {
+    height: 30px;
+  }
+  .collapsed .new-case {
+    margin-bottom: 3px;
   }
 }

@@ -111,18 +111,18 @@ export function Consent({ data }: { data: PermissionPreview }) {
 function Report() {
   const { file, send, close, busy } = useCase()
   const [opts, set] = useState<ReportOptions>({ names: false, versions: false, notes: false })
-  const [preview, setPreview] = useState<ReportPreview>()
+  const [preview, setPreview] = useState<{ data: ReportPreview; opts: ReportOptions; rev: number }>()
   const [issue, error] = useState(false)
   const [rev, reload] = useState(0)
   const [show, select] = useState<'summary' | 'html'>('summary')
+  const ready = preview?.opts === opts && preview.rev === rev && !issue
   useEffect(() => {
     let dead = false
-    setPreview(undefined)
     error(false)
     window.kda
       .report(file.id, opts)
       .then((p) => {
-        if (!dead) setPreview(p)
+        if (!dead) setPreview({ data: p, opts, rev })
       })
       .catch(() => {
         if (!dead) error(true)
@@ -132,8 +132,8 @@ function Report() {
     }
   }, [file.id, opts, rev])
   const output = async (op: 'copy' | 'export') => {
-    if (!preview || busy) return
-    await send({ op, caseId: file.id, token: preview.token })
+    if (!ready || busy) return
+    await send({ op, caseId: file.id, token: preview.data.token })
     reload((n) => n + 1)
   }
   return (
@@ -151,7 +151,7 @@ function Report() {
             <>
               <Button onClick={() => select('html')}>预览离线报告</Button>
               <Button
-                disabled={!preview || busy}
+                disabled={!ready || busy}
                 icon={Copy}
                 kind="solid"
                 data-testid="copy-report"
@@ -164,7 +164,7 @@ function Report() {
             <>
               <Button onClick={() => select('summary')}>查看缺陷摘要</Button>
               <Button
-                disabled={!preview || busy}
+                disabled={!ready || busy}
                 icon={FileDown}
                 kind="solid"
                 data-testid="export-report"
@@ -209,7 +209,7 @@ function Report() {
             <span>{file.judgments.length} 版判断</span>
           </div>
         </div>
-        <div className="report-view">
+        <div className="report-view" aria-busy={!ready && !issue}>
           <div className="segmented">
             {(['summary', 'html'] as const).map((k) => (
               <button key={k} className={cn(k === show && 'selected')} onClick={() => select(k)}>
@@ -227,10 +227,16 @@ function Report() {
             <p>正在生成…</p>
           ) : show === 'summary' ? (
             <pre className="summary-view" data-testid="summary">
-              {preview.summary}
+              {ready ? preview.data.summary : '正在生成…'}
             </pre>
           ) : (
-            <iframe sandbox="" title="离线报告预览" srcDoc={preview.html} />
+            <iframe
+              sandbox=""
+              title="离线报告预览"
+              srcDoc={preview.data.html}
+              style={{ opacity: ready ? 1 : 0 }}
+              inert={!ready}
+            />
           )}
         </div>
       </div>
@@ -643,7 +649,7 @@ function Palette() {
     <Surface title="查找操作与案件" icon={Search} onClose={close}>
       <div className="palette">
         <input
-          autoFocus
+          data-autofocus
           placeholder="输入操作、页面或案件名称…"
           value={q}
           onChange={(e) => {
@@ -652,7 +658,10 @@ function Palette() {
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return
-            if (e.key === 'Enter') commands[index]?.run()
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              commands[index]?.run()
+            }
             if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
               e.preventDefault()
               choose((index + commands.length + (e.key === 'ArrowDown' ? 1 : -1)) % (commands.length || 1))
@@ -690,7 +699,7 @@ function HistoryView() {
       <div className="dialog-pad">
         <input
           type="search"
-          autoFocus
+          data-autofocus
           placeholder="按案件名、判断或停止码查找…"
           value={q}
           onChange={(e) => change(e.target.value)}
@@ -733,13 +742,16 @@ function Rename() {
       <div className="dialog-pad">
         <Field label="案件名称">
           <input
-            autoFocus
+            data-autofocus
             onFocus={(e) => e.currentTarget.select()}
             maxLength={80}
             value={title}
             onChange={(e) => update(e.target.value)}
             onKeyDown={(e) => {
-              if (!e.nativeEvent.isComposing && e.key === 'Enter') submit()
+              if (!e.nativeEvent.isComposing && e.key === 'Enter') {
+                e.preventDefault()
+                submit()
+              }
             }}
           />
         </Field>

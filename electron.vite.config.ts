@@ -7,7 +7,7 @@ export default defineConfig({
     build: {
       externalizeDeps: false,
       rolldownOptions: {
-        input: resolve(__dirname, 'src/main/index.ts')
+        input: resolve(__dirname, 'src/main/v2/index.ts')
       }
     }
   },
@@ -15,7 +15,7 @@ export default defineConfig({
     build: {
       externalizeDeps: false,
       rolldownOptions: {
-        input: resolve(__dirname, 'src/preload/index.ts'),
+        input: resolve(__dirname, 'src/preload/v2/index.ts'),
         output: {
           format: 'cjs',
           entryFileNames: 'index.cjs'
@@ -25,11 +25,11 @@ export default defineConfig({
   },
   renderer: {
     base: './',
-    root: resolve(__dirname, 'src/renderer'),
+    root: resolve(__dirname, 'src/renderer/v2'),
     plugins: [react()],
     build: {
       rolldownOptions: {
-        input: resolve(__dirname, 'src/renderer/index.html')
+        input: resolve(__dirname, 'src/renderer/v2/index.html')
       }
     }
   }
