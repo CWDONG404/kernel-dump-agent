@@ -14,7 +14,9 @@ import { createRedactor, displayArgument, redactEvidence } from './redaction'
 import { commandFailed, instructionModule } from './triage'
 import { diagnose } from './diagnosis'
 import { BUGCHECK_NAMES } from '../shared/bugcheck'
-import { version } from '../../package.json'
+
+// 独立保留 v0.5.0 的报告生成器。V2 包版本不能改写旧引擎的归属和历史示例。
+const legacyAnalyzerVersion = '0.5.0'
 
 function normalizeBugcheck(code: string): string {
   const digits = code.toLowerCase().replace(/^0x/, '').replace(/^0+/, '')
@@ -90,7 +92,7 @@ export function buildLocalReport(
     brief,
     sessionId,
     generatedAt: nowIso(),
-    analyzerVersion: version,
+    analyzerVersion: legacyAnalyzerVersion,
     source: 'local',
     dump,
     bugcheck,
